@@ -146,7 +146,7 @@ Optional soft dep on [VanillaBackport](https://modrinth.com/mod/vanilla-backport
 - `minecraft:dappled_forest` — Scottish Highlands/islands, Pennines, Lake District, NI uplands
 - `minecraft:sulfur_caves` — underground in Wales (stronger in Vale of Glamorgan / S Wales sulfate core)
 
-Safe vegetal path (biome feature decoration stays off by default): pale oaks / poplars via `pale_garden_vegetation` / `trees_dappled_forest` (not birch+oak/taiga stand-ins). Woodlands stay dense; non-woodland UKGeo biomes get no tree features. Sulfur features use throttled `ukgeo` placed_feature copies (spike ~8–16, cluster ~4–8, pool 12) to avoid VB’s multi-hundred counts killing chunkgen; all place without biome check once the chunk is gated by `sulfur_caves`. Sulfur wins over lush in Wales (defaults: Vale noise >0.20, soft Wales >0.40). Disable with `-Dukgeo.disableSulfurCaveDecoration=true`.
+Safe vegetal path (biome feature decoration stays off by default): pale oaks / poplars via `pale_garden_vegetation` / `trees_dappled_forest` (not birch+oak/taiga stand-ins). Woodlands stay dense; non-woodland UKGeo biomes get no tree features. Sulfur features use throttled `ukgeo` placed_feature copies (spike ~8–16, cluster ~4–8, pool 12) to avoid VB’s multi-hundred counts killing chunkgen; all place without biome check once the chunk is gated by `sulfur_caves`. Sulfur wins over lush in Wales (defaults: Vale noise >0.20, soft Wales >0.40). Chunky pregen must generate the same full content as play — do not skip or disable sulfur (or other) features for speed. `-Dukgeo.sulfurCaveAutoDisableMs` and `-Dukgeo.fullBiomeDecorationAutoDisableMs` default to / should be `0` so a slow chunk cannot permanently disable decoration for the session. Emergency only: `-Dukgeo.disableSulfurCaveDecoration=true`.
 
 Runtime forest expand (no tile rebuild) promotes vegetation classes 3–9 toward woodland in those priority boxes plus densest IE/NI belts. Nautiluses are disabled via instance `config/vanillabackport-common.toml` (`has_nautilus = false`), not a biome modifier.
 
@@ -165,7 +165,7 @@ cd tools/ukgeo-tools
   --dilate 4
 ```
 
-Copy `ores_metals.csv` into the server’s `config/chunky/` directory, then in-game (after pausing/cancelling any rectangle task):
+Copy `ores_metals.csv` into the server’s `config/chunky/` directory, then in-game (after pausing/cancelling any rectangle/square task):
 
 ```text
 chunky pause
@@ -174,7 +174,20 @@ chunky pattern csv ores_metals
 chunky start
 ```
 
+Do **not** set a square/circle radius on the CSV task (radius clipping can mark the task finished early). Prefer deploy pregen JVM args (`config/server/pregen/user_jvm_args.txt`) for cache/IO opts only — pregen must still place full worldgen content (same as play), including sulfur caves.
+
 `--dilate 4` expands ~64 blocks (Chebyshev) so shores/access aren’t razor-thin. Optional `--mca-snap` expands to full 32×32 MCA regions (fatter).
+
+## Chunky pregen performance (content-preserving)
+
+Pregen generation must match normal play. Optimize with caches and IO only — never skip or permanently disable worldgen features. Deploy profile (`config/server/pregen/user_jvm_args.txt`) keeps:
+
+- FIFO empty-origin `BoundedCache` (soft-cap-without-eviction removed; recent empties stay useful under churn)
+- Larger ore caches (`maxOreVeinPlanCache` / `maxOreSliceBagCache` / `maxOreEmptyOriginCache` / `maxOreRegionIndexEntries`)
+- Packed region reads use partial FileChannel I/O by default (`ukgeo.regionFileCacheEntries=0`); full-file cache is an opt-in escape hatch only (height `.r16rg` files are ~20MB+ and thrash humongous GC under CSV pregen)
+- Mineral score=0 empty-origin skip (content-preserving: score 0 means no veins forever, so bag rebuild is skipped)
+- `-Dukgeo.sulfurCaveAutoDisableMs=0` and `-Dukgeo.fullBiomeDecorationAutoDisableMs=0` so slow chunks cannot permanently disable features
+- Chunky watchdog resume fix (`continueTask` after cache clear / failed mid-pause recover)
 
 ## Chunky pregen watchdog
 
@@ -193,7 +206,7 @@ Tunables (defaults shown):
 -Dukgeo.chunkyWatchdog.pauseMillis=3000
 ```
 
-When progress rate stays below `lowRate` for `badSamples` consecutive samples (or empty-origin cache is ≥90% full while rate is low), the watchdog pauses the Chunky task for that world, clears vein-plan / slice-bag / empty-origin / region-index caches, waits `pauseMillis`, then continues the task. Manual ops: `/ukgeo pregen-recover [world]` (permission 2; default world is the current dimension id).
+When progress rate stays below `lowRate` for `badSamples` consecutive samples, the watchdog pauses the Chunky task for that world, clears vein-plan / slice-bag / empty-origin / region-index caches, waits `pauseMillis`, then **continues** the task (never cancel). Empty-origin cache is FIFO-bounded and normally sits near its max during healthy pregen, so size alone is not a recover trigger. Manual ops: `/ukgeo pregen-recover [world]` (permission 2; default world is the current dimension id). If recover fails mid-pause, UKGeo still attempts `continueTask` so Chunky is not left paused.
 
 ## Distant Horizons (LOD)
 
@@ -240,3 +253,7 @@ Runtime `uk_world_data` targets `axis_scale` **2.0** (~13 m/block, world ~68462�
 ## Create zinc
 
 The mod does not compile against Create. Zinc ore block ids are resolved by registry id at runtime. If `create:zinc_ore` or `create:deepslate_zinc_ore` is absent, zinc placement is skipped and a warning is logged. In a final modpack, make Create required in your pack manifest or loader metadata if zinc generation is required.
+
+## BlueMap UK border markers
+
+The live web map's UK outline is generated from the height layer by `tools/ukgeo-tools/scripts/export_bluemap_uk_border.py`. Setup, sync and `/bluemap reload` steps: [`config/server/README.md`](../../config/server/README.md#bluemap-live-web-map).

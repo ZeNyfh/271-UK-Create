@@ -121,11 +121,10 @@ public final class ChunkyPregenWatchdog {
             }
 
             int bad = BAD_SAMPLE_COUNT.incrementAndGet();
-            int emptySize = UkGeoChunkGenerator.pregenEmptyOriginCacheSize();
-            int emptyMax = UkGeoChunkGenerator.pregenEmptyOriginCacheMax();
-            boolean earlyEmpty = emptyMax > 0 && emptySize >= (int) (emptyMax * 0.9) && rate < LOW_RATE;
+            // Empty-origin cache is FIFO-bounded and stays near max during healthy pregen — do not
+            // treat size alone as a stall signal (that caused pause/clear loops).
             boolean samplesReached = bad >= BAD_SAMPLES;
-            if (!(samplesReached || earlyEmpty)) {
+            if (!samplesReached) {
                 return;
             }
             if (System.currentTimeMillis() < COOLDOWN_UNTIL_MS.get()) {
@@ -153,6 +152,7 @@ public final class ChunkyPregenWatchdog {
             RECOVERING.set(false);
             return;
         }
+        boolean paused = false;
         try {
             if (manual) {
                 UkGeoMod.LOGGER.warn("UKGeo Chunky watchdog: manual recover for world={}", world);
@@ -165,6 +165,7 @@ public final class ChunkyPregenWatchdog {
                 );
             }
             pauseTask.invoke(apiRef, world);
+            paused = true;
             UkGeoChunkGenerator.clearPregenCaches();
             Thread sleeper = new Thread(() -> {
                 try {
@@ -172,22 +173,29 @@ public final class ChunkyPregenWatchdog {
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
                 }
-                s.execute(() -> {
-                    try {
-                        continueTask.invoke(apiRef, world);
-                        UkGeoMod.LOGGER.info("UKGeo Chunky watchdog: resumed world={} after cache clear", world);
-                    } catch (Throwable ex) {
-                        UkGeoMod.LOGGER.warn("UKGeo Chunky watchdog: continueTask failed: {}", ex.toString());
-                    } finally {
-                        COOLDOWN_UNTIL_MS.set(System.currentTimeMillis() + COOLDOWN_MS);
-                        RECOVERING.set(false);
-                    }
-                });
+                s.execute(() -> resumeAfterRecovery(apiRef, world));
             }, "ukgeo-chunky-watchdog");
             sleeper.setDaemon(true);
             sleeper.start();
         } catch (Throwable ex) {
             UkGeoMod.LOGGER.warn("UKGeo Chunky watchdog: recovery failed: {}", ex.toString());
+            if (paused) {
+                // Never leave Chunky paused/cancelled after a failed clear — always try continue.
+                s.execute(() -> resumeAfterRecovery(apiRef, world));
+            } else {
+                RECOVERING.set(false);
+            }
+        }
+    }
+
+    private static void resumeAfterRecovery(Object apiRef, String world) {
+        try {
+            continueTask.invoke(apiRef, world);
+            UkGeoMod.LOGGER.info("UKGeo Chunky watchdog: resumed world={} after cache clear", world);
+        } catch (Throwable ex) {
+            UkGeoMod.LOGGER.warn("UKGeo Chunky watchdog: continueTask failed: {}", ex.toString());
+        } finally {
+            COOLDOWN_UNTIL_MS.set(System.currentTimeMillis() + COOLDOWN_MS);
             RECOVERING.set(false);
         }
     }

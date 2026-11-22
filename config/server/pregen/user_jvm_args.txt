@@ -24,12 +24,20 @@
 -Dukgeo.slowApplyBiomeDecorationWarnMs=500
 -Dukgeo.slowPlanWarnMs=500
 
--Dukgeo.maxOreVeinPlanCache=65536
--Dukgeo.maxOreSliceBagCache=65536
--Dukgeo.maxOreRegionIndexEntries=8192
+# Larger ore caches than play: CSV jumps across deposits; 65k thrashed (veinPlanHitRate~0.1%).
+-Dukgeo.maxOreVeinPlanCache=262144
+-Dukgeo.maxOreSliceBagCache=262144
+-Dukgeo.maxOreEmptyOriginCache=131072
+-Dukgeo.maxOreRegionIndexEntries=16384
+# 0 = partial FileChannel reads (avoid caching 20MB+ .r16rg blobs)
+-Dukgeo.regionFileCacheEntries=0
 
 -Dukgeo.enableTravelPrefetch=false
 
 -Dukgeo.enableDhLodGenerator=false
+
+# Pregen must match play: never permanently auto-disable slow decoration features.
+-Dukgeo.sulfurCaveAutoDisableMs=0
+-Dukgeo.fullBiomeDecorationAutoDisableMs=0
 
 -Dukgeo.chunkyWatchdog=true
