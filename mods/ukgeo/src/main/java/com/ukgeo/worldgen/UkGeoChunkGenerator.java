@@ -209,7 +209,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     /** 8×8-chunk regions map ore → origins whose SliceBag AABB overlaps the region (safer than dense voxel bags). */
     private static final boolean ENABLE_ORE_REGION_INDEX = !Boolean.getBoolean("ukgeo.disableOreRegionIndex");
     private static final int ORE_REGION_CHUNK_SIZE = Math.max(2, Integer.getInteger("ukgeo.oreRegionChunkSize", 8));
-    private static final int MAX_ORE_EMPTY_ORIGIN_CACHE = Integer.getInteger("ukgeo.maxOreEmptyOriginCache", 262144);
+    // ponytail: ceiling 131072 recent empties — upgrade to sharded LRU if CSV pregen still rebuild-storms.
+    private static final int MAX_ORE_EMPTY_ORIGIN_CACHE = Integer.getInteger("ukgeo.maxOreEmptyOriginCache", 131072);
     private static final int MAX_ORE_REGION_INDEX_ENTRIES = Integer.getInteger("ukgeo.maxOreRegionIndexEntries", 16384);
     private static final VeinPlan[] NO_ORE_VEIN_PLANS = new VeinPlan[0];
     private static final OreSliceBag EMPTY_ORE_SLICE_BAG = new OreSliceBag(
@@ -220,8 +221,11 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     private static final BoundedCache<OriginOreKey, VeinPlan[]> ORE_VEIN_PLAN_CACHE = new BoundedCache<>(MAX_ORE_VEIN_PLAN_CACHE);
     /** Terrain-independent vein slice centers per origin+ore — walk path once, expand ellipses only for target chunk. */
     private static final BoundedCache<OriginOreKey, OreSliceBag> ORE_SLICE_BAG_CACHE = new BoundedCache<>(MAX_ORE_SLICE_BAG_CACHE);
-    /** Sticky set of origins that built an empty SliceBag — soft-capped, no BoundedCache thrash. */
-    private static final Set<Long> ORE_EMPTY_ORIGINS = ConcurrentHashMap.newKeySet();
+    /**
+     * Recent empty origins (FIFO-bounded). Soft-cap-without-eviction previously stopped remembering
+     * once full, which forced rebuild storms as CSV pregen walked new terrain (veinPlanHitRate ~0%).
+     */
+    private static final BoundedCache<Long, Boolean> ORE_EMPTY_ORIGINS = new BoundedCache<>(MAX_ORE_EMPTY_ORIGIN_CACHE);
     private static final ConcurrentHashMap<String, Integer> ORE_EMPTY_ORIGIN_NAME_IDS = new ConcurrentHashMap<>();
     private static final AtomicInteger ORE_EMPTY_ORIGIN_NEXT_ID = new AtomicInteger();
     /** regionRx/Rz + oreName → packed origin chunk coords that can affect that region. */
@@ -286,6 +290,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     private static final double LUSH_CAVE_MARKER_NOISE_THRESHOLD = Double.parseDouble(System.getProperty("ukgeo.lushCavesNoiseThreshold", "0.68"));
     private static final boolean ENABLE_LUSH_CAVE_DECORATION = !Boolean.getBoolean("ukgeo.disableLushCaveDecoration");
     private static final boolean ENABLE_SULFUR_CAVE_DECORATION = !Boolean.getBoolean("ukgeo.disableSulfurCaveDecoration");
+    // Default 0 = never auto-disable (pregen must match play). Opt-in threshold via -Dukgeo.sulfurCaveAutoDisableMs.
+    private static final long SULFUR_CAVE_AUTO_DISABLE_MS = Long.getLong("ukgeo.sulfurCaveAutoDisableMs", 0L);
+    private static final AtomicBoolean SULFUR_CAVE_RUNTIME_DISABLED = new AtomicBoolean();
     private static final int LUSH_CAVE_MAX_BLOCK_EDITS_PER_CHUNK = Integer.getInteger("ukgeo.lushCaveMaxBlockEditsPerChunk", 1600);
     private static final int LUSH_CAVE_MAX_AXOLOTLS_PER_CHUNK = Integer.getInteger("ukgeo.lushCaveMaxAxolotlsPerChunk", 2);
     private static final ResourceKey<PlacedFeature> PALE_GARDEN_VEGETATION = ResourceKey.create(
@@ -1788,6 +1795,12 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                     if (!originCanReachChunk(chunk, originChunkX, originChunkZ, maxTravelBlocks)) {
                         continue;
                     }
+                    // Mineral ores have baseAttempts=0 — score 0 at origin means empty forever (skip bag rebuild).
+                    if (mineralVeinOre && scoreLayer != null
+                        && scoreLayer.sampleOrDefault(originChunkX * 16 + 8, originChunkZ * 16 + 8, 0) == 0) {
+                        rememberEmptyOrigin(originChunkX, originChunkZ, ore.name());
+                        continue;
+                    }
                     acceptedCenters += placeOreVeinsFromOrigin(
                         placements,
                         ore,
@@ -2125,15 +2138,12 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     }
 
     private static boolean isRememberedEmptyOrigin(int ox, int oz, String oreName) {
-        return ORE_EMPTY_ORIGINS.contains(packEmptyOriginKey(ox, oz, oreName));
+        return ORE_EMPTY_ORIGINS.get(packEmptyOriginKey(ox, oz, oreName)) != null;
     }
 
     /** @return true if newly remembered */
     private static boolean rememberEmptyOrigin(int ox, int oz, String oreName) {
-        if (ORE_EMPTY_ORIGINS.size() >= MAX_ORE_EMPTY_ORIGIN_CACHE) {
-            return false; // soft cap: stop remembering new empties rather than thrashing
-        }
-        return ORE_EMPTY_ORIGINS.add(packEmptyOriginKey(ox, oz, oreName));
+        return ORE_EMPTY_ORIGINS.putIfAbsent(packEmptyOriginKey(ox, oz, oreName), Boolean.TRUE) == null;
     }
 
     private static int unpackOriginChunkX(long packed) {
@@ -3797,9 +3807,13 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     }
 
     private void placeSulfurCaveFeatures(WorldGenLevel level, ChunkAccess chunk) {
-        if (!ENABLE_SULFUR_CAVE_DECORATION || !chunkHasSulfurCaves(chunk)) {
+        if (!ENABLE_SULFUR_CAVE_DECORATION || SULFUR_CAVE_RUNTIME_DISABLED.get()) {
             return;
         }
+        if (!chunkHasSulfurCaves(chunk)) {
+            return;
+        }
+        long startNanos = System.nanoTime();
         Registry<PlacedFeature> registry = level.registryAccess().registryOrThrow(Registries.PLACED_FEATURE);
         ChunkPos chunkPos = chunk.getPos();
         SectionPos sectionPos = SectionPos.of(chunkPos, level.getMinSection());
@@ -3830,6 +3844,18 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 level.setCurrentlyGenerating(null);
             }
             featureIndex++;
+        }
+        long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
+        if (SULFUR_CAVE_AUTO_DISABLE_MS > 0L
+            && elapsedMs >= SULFUR_CAVE_AUTO_DISABLE_MS
+            && SULFUR_CAVE_RUNTIME_DISABLED.compareAndSet(false, true)) {
+            UkGeoMod.LOGGER.warn(
+                "UKGeo sulfur cave decoration auto-disabled after slow chunk={} elapsed={}ms threshold={}ms. "
+                    + "Default threshold is 0 (never). Emergency only: -Dukgeo.disableSulfurCaveDecoration=true.",
+                chunkPos,
+                elapsedMs,
+                SULFUR_CAVE_AUTO_DISABLE_MS
+            );
         }
     }
 

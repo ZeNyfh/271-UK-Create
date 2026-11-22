@@ -32,3 +32,22 @@ Do **not** blindly overwrite remote `server.properties`. Merge by hand from:
 
 - `pregen/server.properties.overrides.txt` — `max-tick-time=-1`, VD 6 / SD 4
 - `play/server.properties.overrides.txt` — `max-tick-time=300000`, VD 10 / SD 8
+
+## BlueMap (live web map)
+
+- Mod jar: `bluemap-5.7-neoforge` (drop in server `mods/`).
+- Web UI: port **8100** — `http://<laptop-hostname>:8100`. Open the firewall: `sudo ufw allow 8100/tcp`.
+- Config lives in `config/server/bluemap/` (`core.conf`, `webserver.conf`, `maps/world.conf`). Sync it to the server's `config/bluemap/`:
+
+```bash
+cp -r config/server/bluemap/. ~/laptop_home/uk-create-server/config/bluemap/
+```
+
+- Regenerate the UK border into a **complete** `maps/world.conf` (header + inlined `marker-sets`; no HOCON include — BlueMap 5.7 bare include is classpath-only) from the height layer (land != NODATA, stride 64, Douglas-Peucker simplified). Default `--out` is `config/server/bluemap/maps/world.conf`:
+
+```bash
+cd tools/ukgeo-tools && python3 scripts/export_bluemap_uk_border.py
+```
+
+  Flags: `--stride`, `--epsilon`, `--min-points`, `--dry-run`, `--fixture` (synthetic test shape; overwrites `--out`, so don't commit its output).
+- Then run `/bluemap reload` in the server console. Toggle **UK Border** under the marker sets in the BlueMap UI.
