@@ -180,7 +180,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     private static final double ALLOW_STEEP_RAPIDS_ONLY_ABOVE_SLOPE = 1.8;
     private static final int WATER_EDGE_SMOOTHING_RADIUS = 16;
     private static final int WATER_EDGE_SAMPLE_STEP = 4;
-    private static final int WATER_EDGE_MAX_LAND_HEIGHT_ABOVE_SEA = 24;
     private static final int SHALLOW_WATER_DEPTH = 2;
     private static final int OCEAN_DEEP_FLOOR_DEPTH = Integer.getInteger("ukgeo.oceanDeepFloorDepth", 100);
     // Gentler open-water shelf without the heavy per-column scan cost of the previous 128/4 setting.
@@ -750,13 +749,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             waterRadius = riverChannelRadius(distance, slope, riverOrder);
         }
         double blocks = distance.found() ? distance.blocks() : waterRadius + 1.0;
-        // Soften polygonal channel edges from quantized distance stamps.
-        // Mountain stamps skip occupancy jitter — it reads as triangular facets
-        // on diagonal corridors inside the shallow incision budget.
+        // Occupancy is raw distance; edge jitter was neutralized (noisy shallow shelves).
         double occupancy = blocks;
-        if (!RiverBankFit.isMountainStamp(originalSurfaceY, rawWater)) {
-            occupancy += RiverChannelForm.edgeOccupancyJitter(x, z);
-        }
         boolean inChannel = distance.found() && occupancy <= waterRadius;
         double edgeDistance = inChannel ? Math.max(0.5, waterRadius + 0.5 - occupancy) : Math.max(0.5, occupancy - waterRadius);
         int depth = inChannel
@@ -1380,7 +1374,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             }
         }
         int depth = rawRiverDepth(x, z, edgeDistance, slope, halfWidth, order);
-        depth = Math.clamp(depth, 1, riverMaxDepth(edgeDistance, slope, order));
+        depth = Math.clamp(depth, 1, riverMaxDepth(slope, order));
         if (cache != null) {
             cache.riverDepths.put(key, depth);
         }
@@ -1388,13 +1382,18 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     }
 
     private int rawRiverDepth(int x, int z, double edgeDistance, double slope, int halfWidth, int order) {
-        int maxDepth = riverMaxDepth(edgeDistance, slope, order);
+        int maxDepth = riverMaxDepth(slope, order);
         return RiverWaterPlane.smoothBowlDepth(edgeDistance, halfWidth, maxDepth);
     }
 
-    private int riverMaxDepth(double edgeDistance, double slope, int order) {
-        int widthDepth = edgeDistance <= 1.0 ? 2 : edgeDistance <= 2.0 ? 3 : edgeDistance <= 3.0 ? 4 : edgeDistance <= 4.0 ? 5 : 6;
-        widthDepth = Math.max(widthDepth, Math.min(riverCarveDepth, 6));
+    /**
+     * Channel max depth from slope/order only. Lateral profile is entirely
+     * {@link RiverChannelForm#bowlDepth01} — no edgeDistance terrace rings.
+     * Steep-bank shallowing is only for low-order brooks: using local slope on
+     * carved valley walls of large rivers created a depth-2 shelf then a jump to
+     * full order depth (upside-down sombrero).
+     */
+    private int riverMaxDepth(double slope, int order) {
         int orderDepth = switch (Math.max(1, order)) {
             case 1 -> 3;
             case 2 -> 4;
@@ -1402,16 +1401,14 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             case 4 -> 6;
             default -> 8;
         };
-        widthDepth = Math.min(widthDepth, orderDepth);
-        // Steep / mountain rivers: shallower, never deeper. Flat valleys keep width/order depth.
-        if (slope >= 2.0) {
-            widthDepth = Math.min(widthDepth, 2);
-        } else if (slope >= 1.0) {
-            int floor = edgeDistance <= 1.0 ? 1 : 2;
-            int cut = order <= 2 ? 3 : 2;
-            widthDepth = Math.max(floor, widthDepth - cut);
+        int depth = Math.max(Math.min(riverCarveDepth, 6), Math.min(orderDepth, 8));
+        int ord = Math.max(1, order);
+        if (ord <= 2 && slope >= 2.0) {
+            depth = Math.min(depth, 2);
+        } else if (ord <= 3 && slope >= 1.0) {
+            depth = Math.max(2, depth - (ord <= 2 ? 3 : 2));
         }
-        return widthDepth;
+        return depth;
     }
 
     private double nearestRiverBank(RuntimeData data, int x, int z, int radius, WaterShapeCache cache) {
@@ -2720,21 +2717,18 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
 
     private int waterSmoothedSurfaceY(RuntimeData data, HeightTileWindow heightWindow, int x, int z, int decimetres, int rawSurfaceY, WaterShapeCache cache) {
         if (decimetres <= 0) {
-            return waterFloorY(data, heightWindow, x, z, Math.min(rawSurfaceY, seaLevelY - SHALLOW_WATER_DEPTH), cache);
+            // DEM at/below sea: bowl toward open-ocean depth. Do NOT cap deepFloor at sea-2
+            // (that froze every sea column as a depth-2 shelf / upside-down sombrero).
+            return waterFloorY(data, heightWindow, x, z, oceanDeepFloorY(), cache);
         }
-        int heightAboveSea = rawSurfaceY - seaLevelY;
-        if (heightAboveSea <= 0 || heightAboveSea > WATER_EDGE_MAX_LAND_HEIGHT_ABOVE_SEA) {
+        if (rawSurfaceY <= seaLevelY) {
             return rawSurfaceY;
         }
         Optional<WaterDistance> nearestWater = nearestHeightWater(heightWindow, x, z, WATER_EDGE_SMOOTHING_RADIUS, cache);
         if (nearestWater.isEmpty()) {
             return rawSurfaceY;
         }
-        double shoreWeight = 1.0 - smoothstep(nearestWater.get().blocks() / WATER_EDGE_SMOOTHING_RADIUS);
-        double lowLandWeight = 1.0 - Math.clamp(heightAboveSea / (double) WATER_EDGE_MAX_LAND_HEIGHT_ABOVE_SEA, 0.0, 1.0);
-        double amount = shoreWeight * lowLandWeight;
-        int shoreSurfaceY = seaLevelY + 1;
-        return Math.round((float) lerp(rawSurfaceY, shoreSurfaceY, amount));
+        return RiverBankFit.shoreSurfaceY(rawSurfaceY, seaLevelY, nearestWater.get().blocks(), WATER_EDGE_SMOOTHING_RADIUS);
     }
 
     private int waterFloorY(RuntimeData data, HeightTileWindow heightWindow, int x, int z, int deepFloorY) {
@@ -2749,6 +2743,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         }
 
         double distanceFraction = Math.clamp(nearestLand.get().blocks() / Math.max(1.0, OCEAN_FLOOR_SLOPE_RADIUS), 0.0, 1.0);
+        // curve < 1 deepens sooner from shore (less long flat shelf); avoid vertical rim cliff.
         double slopeWeight = Math.pow(smoothstep(distanceFraction), Math.max(0.2D, OCEAN_FLOOR_SLOPE_CURVE));
         int shoreFloorY = seaLevelY - SHALLOW_WATER_DEPTH;
         return Math.round((float) lerp(shoreFloorY, targetDeepFloorY, slopeWeight));
@@ -3673,6 +3668,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                             .forEach(start -> {
                                 if (shouldPlaceStructureStart(level, chunk, registry.getResourceKey(structure).orElse(null))) {
                                     start.placeInChunk(level, structureManager, this, random, writableArea(chunk), chunkPos);
+                                    StructureFoundation.stretchUnderStart(level, chunk, start);
                                 }
                             });
                     } catch (Exception exception) {
@@ -5880,19 +5876,19 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         } else if (DEBUG_CAVES) {
             UkGeoMod.LOGGER.info("UKGeo cave debug skipped vanilla delegate carvers chunk={} step={}", chunk.getPos(), carving);
         }
+        long planKey = chunk.getPos().toLong();
+        ChunkTerrainPlanner.Plan plan = decorationWaterPlans.get(planKey);
+        if (plan == null) {
+            plan = chunkPlans.get(planKey);
+        }
         if (ENABLE_NOISE_CAVES && carving == GenerationStep.Carving.AIR) {
-            applyNoiseCaves(seed, chunk);
+            applyNoiseCaves(seed, chunk, plan);
         }
         if (ENABLE_DEEP_CARVERS && carving == GenerationStep.Carving.AIR) {
             applyDeepCaves(seed, chunk);
         }
         if (carving == GenerationStep.Carving.AIR) {
             stripFloatingCaveVeins(chunk, chunk.getMinBuildHeight(), chunk.getMaxBuildHeight() - 1);
-            long key = chunk.getPos().toLong();
-            ChunkTerrainPlanner.Plan plan = decorationWaterPlans.get(key);
-            if (plan == null) {
-                plan = chunkPlans.get(key);
-            }
             if (plan != null) {
                 ChunkTerrainPlanner.enforceWaterColumns(plan, chunk);
                 ChunkTerrainPlanner.stripStrayCaveWaterAfterCarving(plan, chunk);
@@ -5900,7 +5896,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         }
     }
 
-    private void applyNoiseCaves(long seed, ChunkAccess chunk) {
+    private void applyNoiseCaves(long seed, ChunkAccess chunk, ChunkTerrainPlanner.Plan plan) {
         int minY = Math.max(chunk.getMinBuildHeight() + NOISE_CAVE_BOTTOM_MARGIN, NOISE_CAVE_MIN_Y);
         int maxY = Math.min(chunk.getMaxBuildHeight() - 1, NOISE_CAVE_MAX_Y);
         if (minY > maxY || NOISE_CAVE_MAX_BLOCK_EDITS_PER_CHUNK <= 0) {
@@ -5992,6 +5988,18 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         smoothingEdits = afterSmoothingCount - carvedCount;
         carvedCount = afterSmoothingCount;
         edits += smoothingEdits;
+        // Caves carved under planned river/lake/sea water flood like vanilla instead of staying dry.
+        if (plan != null) {
+            for (int i = 0; i < carvedCount; i++) {
+                int index = carvedIndices[i];
+                int relY = index / 256;
+                int column = index - relY * 256;
+                int plannedSurface = ChunkTerrainPlanner.plannedWaterSurfaceY(plan.columns()[column], plan.seaLevelY());
+                if (plannedSurface != Integer.MIN_VALUE && minY + relY <= plannedSurface) {
+                    caveTypes[index] = CAVE_TYPE_FLOOD;
+                }
+            }
+        }
         int aquiferDemoteEdits = demoteExposedAquifers(caveTypes, carvedIndices, carvedCount, minY, height);
 
         for (int i = 0; i < carvedCount; i++) {
@@ -6006,7 +6014,10 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 continue;
             }
             cursor.set(localX, y, localZ);
-            if (type == CAVE_TYPE_WATER) {
+            if (type == CAVE_TYPE_FLOOD) {
+                chunk.setBlockState(cursor, Blocks.WATER.defaultBlockState(), false);
+                waterCount++;
+            } else if (type == CAVE_TYPE_WATER) {
                 boolean exposed = hasDryCaveNeighbor(caveTypes, localX, y, localZ, minY, height)
                     || hasExistingDryAirNeighbor(chunk, cursor, localX, y, localZ);
                 cursor.set(localX, y, localZ);
@@ -6069,6 +6080,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     private static final byte CAVE_TYPE_AIR = 1;
     private static final byte CAVE_TYPE_WATER = 2;
     private static final byte CAVE_TYPE_LAVA = 3;
+    /** Cave cell under planned surface water: always water, never demoted or stripped. */
+    private static final byte CAVE_TYPE_FLOOD = 4;
 
     private static int caveIndex(int localX, int y, int localZ, int minY, int height) {
         return ((y - minY) * 16 + localZ) * 16 + localX;
@@ -6564,7 +6577,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             if (nx < 0 || nx >= 16 || nz < 0 || nz >= 16 || ny < minY || ny >= minY + height) {
                 continue;
             }
-            if (caveTypes[caveIndex(nx, ny, nz, minY, height)] == CAVE_TYPE_WATER) {
+            byte type = caveTypes[caveIndex(nx, ny, nz, minY, height)];
+            if (type == CAVE_TYPE_WATER || type == CAVE_TYPE_FLOOD) {
                 return true;
             }
         }
@@ -7052,7 +7066,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         BlockState surfaceRock = defaultBaseRock(seaLevelY);
         BlockState exposedSurfaceRock = ChunkTerrainPlanner.exposedSurfaceRock(x, z, surfaceRock);
         if (decimetres == R16HeightTileLayer.NODATA || decimetres <= 0) {
-            int floorY = Math.max(minBuildY + 1, Math.min(oceanDeepFloorY(), seaLevelY - SHALLOW_WATER_DEPTH));
+            int floorY = Math.max(minBuildY + 1, waterFloorY(data, null, x, z, oceanDeepFloorY()));
             RiverShape water = new RiverShape(true, true, floorY, seaLevelY, Blocks.GRAVEL.defaultBlockState());
             return new BaseColumnPlan(seaLevelY, 0, water, surfaceRock, exposedSurfaceRock);
         }

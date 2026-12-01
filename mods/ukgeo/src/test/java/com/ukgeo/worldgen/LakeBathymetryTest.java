@@ -14,9 +14,11 @@ class LakeBathymetryTest {
         int deep = LakeBathymetry.depthBlocks(18.0, 1000, 2000);
         assertEquals(1, shore);
         assertTrue(near >= shore);
-        assertTrue(mid >= near - 1);
-        assertTrue(deep >= mid - 1);
+        assertTrue(mid >= near - 1, "soup-bowl mid=" + mid + " near=" + near);
+        assertTrue(deep >= mid - 1, "soup-bowl deep=" + deep + " mid=" + mid);
         assertTrue(deep <= LakeBathymetry.MAX_DEPTH);
+        // No shelf terrace: by ~BASIN_BLOCKS/2 depth should already be well above shore.
+        assertTrue(mid >= 5, "semicircle mid should leave shallow shelf, mid=" + mid);
     }
 
     @Test
@@ -24,7 +26,7 @@ class LakeBathymetryTest {
         int prev = LakeBathymetry.depthBlocks(0.5, 50, 50);
         for (int d = 1; d <= 20; d++) {
             int depth = LakeBathymetry.depthBlocks(d, 50, 50);
-            assertTrue(Math.abs(depth - prev) <= 2, "d=" + d + " prev=" + prev + " depth=" + depth);
+            assertTrue(Math.abs(depth - prev) <= 3, "d=" + d + " prev=" + prev + " depth=" + depth);
             prev = depth;
         }
     }

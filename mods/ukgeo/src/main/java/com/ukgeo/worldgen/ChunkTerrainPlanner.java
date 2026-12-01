@@ -1,6 +1,7 @@
 package com.ukgeo.worldgen;
 
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.concurrent.ForkJoinPool;
@@ -70,6 +71,7 @@ final class ChunkTerrainPlanner {
             int worldZ = chunkMinZ + gz - BORDER;
             surfaceGrid[index] = generator.computeSurfaceY(data, heightWindow, worldX, worldZ);
         });
+        despikeShoreGrid(surfaceGrid, gridSize, generator.seaLevel());
         long surfaceElapsedNanos = System.nanoTime() - surfaceStartNanos;
         logTiming("ChunkTerrainPlanner.surfaceGrid", chunk, surfaceStartNanos);
 
@@ -314,6 +316,49 @@ final class ChunkTerrainPlanner {
     }
 
     /**
+     * Drop 1–2 block shore spikes/comb teeth near water. Uses a snapshot so order does not matter.
+     * Skips the outer 3 cells so the 2-cell water probe stays inside the BORDER=4 halo.
+     */
+    static void despikeShoreGrid(int[] grid, int gridSize, int seaLevelY) {
+        int[] snapshot = Arrays.copyOf(grid, grid.length);
+        int margin = 3;
+        for (int gz = margin; gz < gridSize - margin; gz++) {
+            for (int gx = margin; gx < gridSize - margin; gx++) {
+                if (!nearWaterInGrid(snapshot, gridSize, gx, gz, seaLevelY, 2)) {
+                    continue;
+                }
+                int index = gz * gridSize + gx;
+                int west = snapshot[gz * gridSize + (gx - 1)];
+                int east = snapshot[gz * gridSize + (gx + 1)];
+                int north = snapshot[(gz - 1) * gridSize + gx];
+                int south = snapshot[(gz + 1) * gridSize + gx];
+                grid[index] = RiverBankFit.despikeShoreY(snapshot[index], west, east, north, south);
+            }
+        }
+    }
+
+    private static boolean nearWaterInGrid(int[] grid, int gridSize, int gx, int gz, int seaLevelY, int radius) {
+        for (int dz = -radius; dz <= radius; dz++) {
+            for (int dx = -radius; dx <= radius; dx++) {
+                int x = gx + dx;
+                int z = gz + dz;
+                if (x < 0 || z < 0 || x >= gridSize || z >= gridSize) {
+                    continue;
+                }
+                if (grid[z * gridSize + x] <= seaLevelY) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Water above the planned surface, or any water on dry land, is stray; caves flooded below a river/lake/sea surface are not. */
+    static boolean isStrayCaveWater(int y, int plannedSurfaceY, boolean dryLand) {
+        return dryLand || (plannedSurfaceY != Integer.MIN_VALUE && y > plannedSurfaceY);
+    }
+
+    /**
      * After noise caves, remove aquifer/cave water outside the planned surface column.
      * QA probes count highest water in a vertical scan — sealed cave pools and pockets above
      * the reach surface inflate top_span even when the channel plane is flat.
@@ -329,22 +374,11 @@ final class ChunkTerrainPlanner {
                 ColumnPlan column = plan.columns[localZ * CHUNK_SIZE + localX];
                 int landTop = Math.max(column.terrainTop(), column.originalSurfaceY());
                 int plannedSurface = plannedWaterSurfaceY(column, seaLevelY);
-                int scanTop = maxBuildY;
-                if (plannedSurface != Integer.MIN_VALUE) {
-                    int bed = column.river().terrainSurfaceY();
-                    for (int y = minBuildY; y <= scanTop; y++) {
-                        if (!chunk.getBlockState(cursor.set(localX, y, localZ)).is(Blocks.WATER)) {
-                            continue;
-                        }
-                        if (y < bed || y > plannedSurface) {
-                            setBlock(chunk, cursor, localX, y, localZ, Blocks.AIR.defaultBlockState());
-                        }
-                    }
-                } else if (column.originalSurfaceY() >= seaLevelY) {
-                    for (int y = minBuildY; y <= scanTop; y++) {
-                        if (chunk.getBlockState(cursor.set(localX, y, localZ)).is(Blocks.WATER)) {
-                            setBlock(chunk, cursor, localX, y, localZ, Blocks.AIR.defaultBlockState());
-                        }
+                boolean dryLand = plannedSurface == Integer.MIN_VALUE && column.originalSurfaceY() >= seaLevelY;
+                for (int y = minBuildY; y <= maxBuildY; y++) {
+                    if (isStrayCaveWater(y, plannedSurface, dryLand)
+                        && chunk.getBlockState(cursor.set(localX, y, localZ)).is(Blocks.WATER)) {
+                        setBlock(chunk, cursor, localX, y, localZ, Blocks.AIR.defaultBlockState());
                     }
                 }
             }
@@ -1965,7 +1999,7 @@ final class ChunkTerrainPlanner {
         return waterSurfaceY != Integer.MIN_VALUE && y > column.terrainTop() && y <= waterSurfaceY;
     }
 
-    private static int plannedWaterSurfaceY(ColumnPlan column, int seaLevelY) {
+    static int plannedWaterSurfaceY(ColumnPlan column, int seaLevelY) {
         if (column.river().hasWater()) {
             return column.river().waterSurfaceY();
         }

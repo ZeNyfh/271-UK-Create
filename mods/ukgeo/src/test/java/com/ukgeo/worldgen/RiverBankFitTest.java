@@ -122,4 +122,54 @@ class RiverBankFitTest {
         assertEquals(100, RiverBankFit.bankConformTarget(98, 100, 1.0, 12));
     }
 
+
+    @Test
+    void shoreSurfaceYSoftensModestCoastNearWater() {
+        int sea = 63;
+        // Within talus fade band (beach..maxHeight), not highland cliffs.
+        int raw = sea + 20;
+        int near = RiverBankFit.shoreSurfaceY(raw, sea, 2.0, 16.0);
+        assertTrue(near < raw, "talus should cut sheer modest coast near water");
+        assertTrue(near >= sea + 1, "talus should not drop below shore");
+        int far = RiverBankFit.shoreSurfaceY(raw, sea, 16.0, 16.0);
+        assertEquals(raw, far, "at full radius coast stays at DEM");
+    }
+
+    @Test
+    void shoreSurfaceYStillBlendsLowBeach() {
+        int sea = 63;
+        int raw = sea + 4;
+        int near = RiverBankFit.shoreSurfaceY(raw, sea, 1.0, 16.0);
+        assertTrue(near < raw);
+        assertTrue(near <= sea + 2);
+    }
+
+    @Test
+    void despikeShoreYDropsCombTooth() {
+        assertEquals(10, RiverBankFit.despikeShoreY(12, 10, 10, 10, 10));
+        assertEquals(11, RiverBankFit.despikeShoreY(12, 11, 10, 11, 10));
+        assertEquals(15, RiverBankFit.despikeShoreY(15, 10, 10, 10, 10)); // >2: keep
+    }
+
+    @Test
+    void shoreSurfaceYSkipsHighlandValleyShelf() {
+        int sea = 63;
+        int highland = sea + RiverBankFit.SHORE_TALUS_MAX_HEIGHT + 10;
+        assertEquals(highland, RiverBankFit.shoreSurfaceY(highland, sea, 2.0, 16.0),
+            "highland above talus fade must not be pulled into a sea-level shelf");
+    }
+
+    @Test
+    void bankCarveTargetValleyTalusIntoWater() {
+        // Typical valley: DEM modestly above water — near edge should sit close to the plane.
+        int original = 110;
+        int water = 100;
+        int near = RiverBankFit.bankCarveTarget(original, water, 0.5, RiverBankFit.BANK_CARVE_REACH);
+        int mid = RiverBankFit.bankCarveTarget(original, water, 4.0, RiverBankFit.BANK_CARVE_REACH);
+        int far = RiverBankFit.bankCarveTarget(original, water, RiverBankFit.BANK_CARVE_REACH, RiverBankFit.BANK_CARVE_REACH);
+        assertTrue(near >= water && near < original, "near=" + near);
+        assertTrue(near <= water + 2, "soup-bowl rim should be close to water, near=" + near);
+        assertTrue(mid >= near, "mid=" + mid + " near=" + near);
+        assertTrue(far >= mid, "far=" + far + " mid=" + mid);
+    }
 }

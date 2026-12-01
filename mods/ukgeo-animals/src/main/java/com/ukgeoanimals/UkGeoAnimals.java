@@ -46,6 +46,9 @@ public final class UkGeoAnimals {
     private static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
     private static final boolean DEBUG_ANIMAL_SPAWNS = Boolean.getBoolean("ukgeoanimals.debugSpawns");
     private static final boolean DEBUG_PERF = Boolean.getBoolean("ukgeoAnimals.debugPerf");
+    /** Soft habitat edges (blocks); 0 disables. Default ON at 32. */
+    private static final int HABITAT_EDGE_SOFT_BLOCKS =
+        Integer.getInteger("ukgeoAnimals.habitatEdgeSoftBlocks", 32);
     private static final ResourceLocation BLUNDERBUSS = ResourceLocation.fromNamespaceAndPath("wildernature", "blunderbuss");
     private static final Map<ResourceLocation, Boolean> UKGEO_BIOME_CACHE = new ConcurrentHashMap<>();
     private static final LongAdder SPAWN_CHECKS = new LongAdder();
@@ -207,7 +210,20 @@ public final class UkGeoAnimals {
             if (layer == null) {
                 return false;
             }
-            return layer.sampleOrDefault(pos.getX(), pos.getZ(), 0) > 0;
+            int sample = layer.sampleOrDefault(pos.getX(), pos.getZ(), 0);
+            if (sample <= 0) {
+                return false;
+            }
+            if (HABITAT_EDGE_SOFT_BLOCKS <= 0) {
+                return true;
+            }
+            return HabitatEdgeSoftener.allows(
+                pos.getX(),
+                pos.getZ(),
+                HABITAT_EDGE_SOFT_BLOCKS,
+                layer.cellBlocks(),
+                (x, z) -> layer.sampleOrDefault(x, z, 0)
+            );
         }
         return isLegacyHabitatAllowed(entityId, biome, pos, spawnType, level);
     }
@@ -437,6 +453,10 @@ public final class UkGeoAnimals {
             this.paddedWidth = paddedWidth;
             this.paddedDepth = paddedDepth;
             this.cellBlocks = Math.max(1, cellBlocks);
+        }
+
+        private int cellBlocks() {
+            return cellBlocks;
         }
 
         private int sampleOrDefault(int worldX, int worldZ, int defaultValue) {
