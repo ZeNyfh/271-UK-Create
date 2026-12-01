@@ -7,8 +7,8 @@ on:
       - "index.html"
       - ".nojekyll"
       - "tools/hoverpreview-tools/site/**"
-      - "data/uk_world_data_gb_hoverpreviews.zip"
       - ".github/workflows/pages.yml"
+      - "scripts/data-assets.conf"
   workflow_dispatch:
 
 permissions:
@@ -28,17 +28,37 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
-          lfs: true
+          # Hover map imagery comes from the data-assets Release, not Git LFS.
+          lfs: false
           sparse-checkout: |
             .nojekyll
             index.html
             tools/hoverpreview-tools/site
-            data/uk_world_data_gb_hoverpreviews.zip
+            scripts/data-assets.conf
             .github/workflows/pages.yml
           sparse-checkout-cone-mode: true
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
+
+      - name: Download hoverpreview archive from Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # shellcheck source=/dev/null
+          source scripts/data-assets.conf
+          mkdir -p data
+          if gh release download "$DATA_ASSETS_TAG" \
+            --repo "${{ github.repository }}" \
+            --pattern "$HOVERPREVIEWS_ASSET" \
+            --dir data \
+            --clobber; then
+            echo "Downloaded $HOVERPREVIEWS_ASSET from release $DATA_ASSETS_TAG"
+          else
+            echo "::warning::Release asset $HOVERPREVIEWS_ASSET missing on tag $DATA_ASSETS_TAG; site will show empty state."
+          fi
 
       - name: Stage root Pages site
         shell: bash

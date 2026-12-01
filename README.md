@@ -173,17 +173,16 @@ The published map at:
 
 - `https://zenyfh.github.io/271-UK-Create/`
 
-loads committed hoverpreview assets from the repository, not from a server-side rebuild step.
+loads hoverpreview imagery from the rolling GitHub Release tag `data-assets`
+(asset `uk_world_data_gb_hoverpreviews.zip`), not from Git LFS.
 
 In practice that means:
 
 1. rebuild dataset locally
 2. regenerate hoverpreviews locally
-3. commit the generated preview/data files that the site needs
+3. zip + publish with `./scripts/publish-data-assets.sh hover` (dispatches Pages)
 
-If the site is missing layers, the problem is usually missing or stale committed assets under:
-
-- `tools/ukgeo-tools/uk_world_data_gb/hoverpreviews`
+See [data/README.md](data/README.md) for fetch/publish commands.
 
 ## Building mods
 

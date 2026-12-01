@@ -5,6 +5,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: regenerate-hover-previews-${{ github.ref }}
@@ -18,7 +19,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
         with:
-          lfs: true
+          lfs: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -37,6 +38,17 @@ jobs:
           python -m pip install -e "tools/ukgeo-tools"
           python -m pip install -e "tools/hoverpreview-tools"
 
+      - name: Fetch world tile archive from Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/fetch-data.sh world
+          cat data/uk_world_data_gb.zip.part* > data/uk_world_data_gb.zip
+          mkdir -p tools/ukgeo-tools
+          unzip -q -o data/uk_world_data_gb.zip -d tools/ukgeo-tools/
+
       - name: Verify source tile dataset
         shell: bash
         run: |
@@ -54,12 +66,11 @@ jobs:
             fi
           done
           if [[ "$missing" == "1" ]]; then
-            cat <<'EOF'
-          The hover-preview exporter needs the raw uk_world_data_gb tile dataset,
-          not only the generated hoverpreviews folder. Commit/LFS the required
-          source tile dataset, or provide it to this workflow before generating
-          hover previews.
-          EOF
+            cat <<'MSG'
+          The hover-preview exporter needs the raw uk_world_data_gb tile dataset
+          from the data-assets Release (uk_world_data_gb.zip.part*). Publish it
+          with scripts/publish-data-assets.sh world before running this workflow.
+          MSG
             exit 1
           fi
 
@@ -75,16 +86,17 @@ jobs:
             tools/ukgeo-tools/uk_world_data_gb \
             tools/ukgeo-tools/uk_world_data_gb/hoverpreviews
 
-      - name: Commit regenerated hover previews
+      - name: Pack and publish hoverpreview archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRIGGER_PAGES: "1"
         shell: bash
         run: |
           set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A -f tools/ukgeo-tools/uk_world_data_gb/hoverpreviews
-          if git diff --cached --quiet; then
-            echo "Hover previews are already up to date."
-            exit 0
-          fi
-          git commit -m "Regenerate hover previews"
-          git push
+          mkdir -p data
+          rm -f data/uk_world_data_gb_hoverpreviews.zip
+          (
+            cd tools/ukgeo-tools/uk_world_data_gb
+            zip -qr ../../../data/uk_world_data_gb_hoverpreviews.zip hoverpreviews
+          )
+          scripts/publish-data-assets.sh hover
