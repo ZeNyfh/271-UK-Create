@@ -73,10 +73,13 @@ tools/ukgeo-tools/ukgeo-hover-linux
 tools/ukgeo-tools/uk_world_data_gb.backup*/
 tools/ukgeo-tools/uk_world_data_gb.rebuild*/
 
-# Allow the published world-data / hoverpreview archives (LFS via .gitattributes).
-!data/uk_world_data_gb.zip
-!data/uk_world_data_gb.zip.part*
-!data/uk_world_data_gb_hoverpreviews.zip
+# World/hover/FME archives are GitHub Release assets (tag data-assets), not git.
+# Keep them ignored even though data/*.zip is LFS-capable for smaller sources.
+data/uk_world_data_gb.zip
+data/uk_world_data_gb.zip.part*
+data/uk_world_data_gb_hoverpreviews.zip
+data/FME_3564346A_1778997494261_5633.zip
+data/FME_3564346A_1778997494261_5633.zip.part*
 
 # Local GitHub Pages staging output
 _site/
@@ -85,7 +88,6 @@ _site/
 /.graphify-test-kubejs
 /.graphify-runs
 /.graphify-staging
-data/uk_world_data_gb.zip
 
 # Agent config: Cursor rules/agents stay local; shared skills are trackable.
 /.cursor
