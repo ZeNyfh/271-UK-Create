@@ -72,6 +72,10 @@ public final class UkGeoVegetationBiomeSource extends BiomeSource {
     private static final Double SULFUR_NOISE_OVERRIDE = optionalDoubleProperty("ukgeo.sulfurCavesNoiseThreshold");
     private static final int MOUNTAIN_BIOME_SOURCE_HEIGHT_DECIMETRES =
         Integer.getInteger("ukgeo.mountainBiomeSourceHeightDecimetres", 4_200);
+    private static final boolean WOODLAND_EDGE_SOFT_ENABLED =
+        !"false".equalsIgnoreCase(System.getProperty("ukgeo.woodlandEdgeSoftEnabled", "true"));
+    private static final int WOODLAND_EDGE_SOFT_BLOCKS =
+        Integer.getInteger("ukgeo.woodlandEdgeSoftBlocks", 48);
 
     private static Double optionalDoubleProperty(String key) {
         String raw = System.getProperty(key);
@@ -195,6 +199,20 @@ public final class UkGeoVegetationBiomeSource extends BiomeSource {
         if (haveBng && VanillaBackportBiomeRegions.shouldExpandForest(easting, northing, biomeClass, 0L)) {
             biomeClass = VanillaBackportBiomeRegions.expandedWoodlandClass(easting, northing);
         }
+        if (WoodlandEdgeSoftener.isWoodland(biomeClass)
+            && WOODLAND_EDGE_SOFT_ENABLED
+            && WOODLAND_EDGE_SOFT_BLOCKS > 0
+            && data.vegetationLayer != null) {
+            biomeClass = WoodlandEdgeSoftener.soften(
+                biomeClass,
+                blockX,
+                blockZ,
+                WOODLAND_EDGE_SOFT_BLOCKS,
+                data.vegetationCellBlocks,
+                (x, z) -> effectiveWoodlandSample(data, x, z),
+                WoodlandEdgeSoftener::unitHash
+            );
+        }
         if (haveBng && (biomeClass == 1 || biomeClass == 2)) {
             Holder<Biome> remapped = vanillaBackportWoodland(easting, northing);
             if (remapped != null) {
@@ -202,6 +220,32 @@ public final class UkGeoVegetationBiomeSource extends BiomeSource {
             }
         }
         return biomeForVegetationClass(biomeClass);
+    }
+
+    /**
+     * Vegetation-layer sample with runtime forest-expand treated as woodland so
+     * expanded belts soft-fade instead of hard cubes.
+     */
+    private static int effectiveWoodlandSample(RuntimeData data, int blockX, int blockZ) {
+        int veg = data.vegetationLayer == null ? -1 : data.vegetationLayer.sampleOrDefault(blockX, blockZ, -1);
+        if (WoodlandEdgeSoftener.isWoodland(veg)) {
+            return veg;
+        }
+        if (data.reference != null) {
+            var bng = data.reference.minecraftToBng(blockX, blockZ);
+            if (bng.isPresent()) {
+                double e = bng.get().easting();
+                double n = bng.get().northing();
+                int expandBase = veg;
+                if (expandBase < 0 && data.biomeRegionLayer != null) {
+                    expandBase = data.biomeRegionLayer.sampleOrDefault(blockX, blockZ, -1);
+                }
+                if (VanillaBackportBiomeRegions.shouldExpandForest(e, n, expandBase, 0L)) {
+                    return VanillaBackportBiomeRegions.expandedWoodlandClass(e, n);
+                }
+            }
+        }
+        return veg;
     }
 
     private Holder<Biome> vanillaBackportWoodland(double easting, double northing) {
@@ -371,7 +415,15 @@ public final class UkGeoVegetationBiomeSource extends BiomeSource {
                     ? null
                     : new U8OreTileLayer(manifest, "biome_regions", manifest.biomeRegionsPath, manifest.biomeRegionsCellBlocks, manifest.paddedWidth, manifest.paddedDepth);
                 U8OreTileLayer riverLayer = manifest.riversPath == null ? null : new U8OreTileLayer(manifest, "rivers", manifest.riversPath);
-                runtimeData = new RuntimeData(height, vegetationLayer, biomeRegionLayer, riverLayer, manifest.biomeRegionsCellBlocks, manifest.toReference());
+                runtimeData = new RuntimeData(
+                    height,
+                    vegetationLayer,
+                    biomeRegionLayer,
+                    riverLayer,
+                    manifest.biomeRegionsCellBlocks,
+                    Math.max(1, manifest.vegetationCellBlocks),
+                    manifest.toReference()
+                );
             } catch (IOException | RuntimeException ex) {
                 UkGeoMod.LOGGER.warn("UK vegetation biome data is missing or invalid; using fallback biome: {}", ex.getMessage());
                 runtimeData = null;
@@ -406,6 +458,7 @@ public final class UkGeoVegetationBiomeSource extends BiomeSource {
         U8OreTileLayer biomeRegionLayer,
         U8OreTileLayer riverLayer,
         int biomeRegionCellBlocks,
+        int vegetationCellBlocks,
         UkGeoReference reference
     ) {
     }

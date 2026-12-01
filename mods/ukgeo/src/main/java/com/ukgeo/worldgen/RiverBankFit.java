@@ -27,7 +27,8 @@ final class RiverBankFit {
     static final int MOUNTAIN_DROP_TRIGGER = MOUNTAIN_TOTAL_INCISION;
     /** Near-water bank drop cap on mountain stamps; tapers to 1 at reach. */
     static final int MAX_BANK_INCISION_NEAR = 3;
-    private static final double BANK_CARVE_TALUS = 0.55;
+    /** Linear rise so dry banks climb into land sooner (soup-bowl rim, not flat brim). */
+    private static final double BANK_CARVE_TALUS = 1.0;
 
     /** Alias for tests / older call sites. */
     static final int MAX_CHANNEL_INCISION = MOUNTAIN_TOTAL_INCISION;
@@ -62,7 +63,7 @@ final class RiverBankFit {
         if (smoothed <= source) {
             return smoothed;
         }
-        // Include the half-block occupancy jitter used at the channel edge.
+        // Small margin past wet radius before bank-reach fade begins.
         double t = Math.clamp((riverDistance - waterRadius - 0.5) / BANK_CARVE_REACH, 0.0, 1.0);
         double weight = t * t * (3.0 - 2.0 * t);
         return source + (smoothed - source) * weight;
@@ -137,5 +138,54 @@ final class RiverBankFit {
             return raiseBankToward(originalTop, bankPlane);
         }
         return originalTop;
+    }
+
+    /** Land at most this far above sea gets the flat beach blend toward {@code sea+1}. */
+    static final int SHORE_BEACH_MAX_HEIGHT = 12;
+    /** Blocks of rise per block inland allowed by the shore talus cap. */
+    static final double SHORE_TALUS_RISE = 1.25;
+    /** Ceiling on talus cut; dialled back so estuary shelves are not flooded flats. */
+    static final int SHORE_TALUS_MAX_DROP = 8;
+    /**
+     * Above this height over sea, shore talus is faded out so highland
+     * river valleys near coasts are not pulled toward sea level.
+     */
+    static final int SHORE_TALUS_MAX_HEIGHT = 40;
+    /** Spikes taller than this over their neighbours are real features, not artefacts. */
+    static final int SHORE_SPIKE_MAX_HEIGHT = 2;
+
+    /**
+     * Soften land next to ocean DEM water: low land blends to a beach; modest coastal heights
+     * get a capped talus. Highland above {@link #SHORE_TALUS_MAX_HEIGHT} keeps cliffs so inland
+     * river valleys / estuaries are not forced into fake shallow shelves.
+     */
+    static int shoreSurfaceY(int rawY, int seaLevelY, double waterDistance, double radius) {
+        int heightAboveSea = rawY - seaLevelY;
+        if (heightAboveSea <= 0) {
+            return rawY;
+        }
+        double t = Math.clamp(waterDistance / radius, 0.0, 1.0);
+        double shoreWeight = 1.0 - t * t * (3.0 - 2.0 * t);
+        double beachWeight = 1.0 - Math.clamp(heightAboveSea / (double) SHORE_BEACH_MAX_HEIGHT, 0.0, 1.0);
+        double softened = rawY + (seaLevelY + 1 - rawY) * shoreWeight * beachWeight;
+        double talusCap = seaLevelY + 1 + SHORE_TALUS_RISE * waterDistance;
+        double fadeSpan = Math.max(1.0, (double) (SHORE_TALUS_MAX_HEIGHT - SHORE_BEACH_MAX_HEIGHT));
+        double talusHeightFade = 1.0 - Math.clamp((heightAboveSea - SHORE_BEACH_MAX_HEIGHT) / fadeSpan, 0.0, 1.0);
+        double drop = Math.min(SHORE_TALUS_MAX_DROP, Math.max(0.0, softened - talusCap) * shoreWeight) * talusHeightFade;
+        return (int) Math.round(softened - drop);
+    }
+
+    /** Lower a column that pokes 1-{@link #SHORE_SPIKE_MAX_HEIGHT} blocks above both neighbours on an axis (spike / comb tooth). */
+    static int despikeShoreY(int y, int west, int east, int north, int south) {
+        int target = y;
+        int ew = Math.max(west, east);
+        int ns = Math.max(north, south);
+        if (y > ew && y - ew <= SHORE_SPIKE_MAX_HEIGHT) {
+            target = Math.min(target, ew);
+        }
+        if (y > ns && y - ns <= SHORE_SPIKE_MAX_HEIGHT) {
+            target = Math.min(target, ns);
+        }
+        return target;
     }
 }

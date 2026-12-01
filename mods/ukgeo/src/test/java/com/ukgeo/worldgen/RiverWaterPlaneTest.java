@@ -22,12 +22,16 @@ class RiverWaterPlaneTest {
         double halfWidth = 4.0;
         int maxDepth = 5;
         int edge = RiverWaterPlane.smoothBowlDepth(0.5, halfWidth, maxDepth);
+        int near = RiverWaterPlane.smoothBowlDepth(1.5, halfWidth, maxDepth);
         int mid = RiverWaterPlane.smoothBowlDepth(halfWidth * 0.5, halfWidth, maxDepth);
         int center = RiverWaterPlane.smoothBowlDepth(halfWidth, halfWidth, maxDepth);
-        assertTrue(edge >= 1 && edge <= maxDepth);
-        assertTrue(edge <= mid, "edge should be shallower than mid: edge=" + edge + " mid=" + mid);
+        assertTrue(edge >= 1 && edge < center, "wet edge=" + edge);
+        assertTrue(near >= edge, "soup-bowl rises inward: near=" + near + " edge=" + edge);
+        assertTrue(mid >= 3, "mid should not stay on a 1-deep brim, mid=" + mid);
+        assertTrue(near <= mid, "near should be ≤ mid: near=" + near + " mid=" + mid);
         assertTrue(mid <= center, "mid should be ≤ center: mid=" + mid + " center=" + center);
         assertTrue(center > edge, "center deeper than edge");
+        assertEquals(maxDepth, center);
         assertEquals(center, RiverWaterPlane.smoothBowlDepth(halfWidth, halfWidth, maxDepth));
         assertEquals(edge, RiverWaterPlane.smoothBowlDepth(0.5, halfWidth, maxDepth));
     }

@@ -11,13 +11,14 @@ final class RiverChannelForm {
 
     /**
      * Bowl factor from normalized lateral offset.
+     * Semicircle soup-bowl: gradual deepen from edge to center (not flat floor / thin rim).
      *
      * @param lateral01 0 at centerline, 1 at channel edge
      * @return depth factor in [0,1] (1 = deepest)
      */
     static double bowlDepth01(double lateral01) {
         double s = Math.clamp(lateral01, 0.0, 1.0);
-        return 1.0 - s * s;
+        return Math.sqrt(1.0 - s * s);
     }
 
     /**
@@ -69,48 +70,15 @@ final class RiverChannelForm {
     }
 
     /**
-     * Low-frequency ±1 block jitter on channel depth; edges stay shallower than center.
+     * Depth jitter disabled — kept as identity so callers stay simple.
+     * (Former ±1 noise made shallow shelf rings look irregular.)
      */
     static int applyDepthJitter(int depth, int maxDepth, int x, int z, double edgeDistance, double halfWidth) {
-        double lateral = normalizedLateral01(edgeDistance, halfWidth);
-        int jitter = depthJitterDelta(x, z);
-        int result = depth + jitter;
-        if (lateral > 0.65) {
-            result = Math.min(result, depth);
-        }
-        return Math.clamp(result, 1, Math.max(1, maxDepth));
+        return Math.clamp(depth, 1, Math.max(1, maxDepth));
     }
 
-    /** Soft water-edge occupancy wobble (~±0.5 blocks) to break perfect geometric rings. */
+    /** Occupancy jitter disabled — was ±0.5 edge wobble that noisy-shelved wide channels. */
     static double edgeOccupancyJitter(int x, int z) {
-        double n = hashUnit(x >> 1, z >> 1, 0x5249464544474A31L);
-        return (n - 0.5);
-    }
-
-    private static int depthJitterDelta(int x, int z) {
-        double n = hashUnit(x >> 2, z >> 2, 0x5249464A49545431L);
-        if (n < 0.33) {
-            return -1;
-        }
-        if (n > 0.67) {
-            return 1;
-        }
-        return 0;
-    }
-
-    private static double hashUnit(int x, int z, long salt) {
-        return (hashNoise(x, z, salt) + 1.0) * 0.5;
-    }
-
-    private static double hashNoise(int x, int z, long salt) {
-        long value = salt;
-        value ^= x * 0x9E3779B97F4A7C15L;
-        value ^= z * 0xC2B2AE3D27D4EB4FL;
-        value ^= value >>> 30;
-        value *= 0xBF58476D1CE4E5B9L;
-        value ^= value >>> 27;
-        value *= 0x94D049BB133111EBL;
-        value ^= value >>> 31;
-        return ((value >>> 11) * 0x1.0p-53) * 2.0 - 1.0;
+        return 0.0;
     }
 }
