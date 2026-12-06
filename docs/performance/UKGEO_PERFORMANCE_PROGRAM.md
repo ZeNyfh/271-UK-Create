@@ -11,7 +11,7 @@
 **Last audit basis:** UKGeo performance audit supplied on 2026-12-06.  
 **Audit source revision:** `6623d9191996bee7b89d8d4f28798d90fb731d4f` (`main` at the time of the audit).  
 **Runtime examined by audit:** dedicated server, Minecraft 1.21.1, NeoForge 21.1.234, UKGeo 2.11.4.  
-**Current programme state:** P0–P5 and WG1 as before, plus owner-authorised **WG2 vanilla 1.21.1 Caves & Cliffs** (`47fb8ef6b2`…`f34020e4f5` + ) replacing the hand-written cheese/spaghetti approximation with registry-backed Overworld density + aquifers composed onto UKGeo heightmaps (default `noiseCaveMode=vanilla`, `-64..319` within world `-128..639`); synthetic warm/concurrent retain ≥90% of same-session `LEGACY` throughput after FastKernel + aquifer/interp opts, while GB tall-terrain warm remains below the 90% goal (~67% same-session) because vanilla cavities carve ~2× more blocks and `grid+interp` stay heavier than LEGACY FBM — `LEGACY` remains selectable; live-server GB river repacking (`P4.1`–`P4.2`), live flight readiness/backpressure (`P5.2`/`P5.4`), and `R1` remain `Blocked` offline; `P6`/`P7` remain `Deferred`.
+**Current programme state:** P0–P5 and WG1 as before, plus owner-authorised **WG2 vanilla 1.21.1 Caves & Cliffs** (`47fb8ef6b2`…`f34020e4f5` + `d2389191821d`) replacing the hand-written cheese/spaghetti approximation with registry-backed Overworld density + aquifers composed onto UKGeo heightmaps (default `noiseCaveMode=vanilla`, `-64..319` within world `-128..639`); synthetic warm/concurrent retain ≥90% of same-session `LEGACY` throughput after FastKernel + aquifer/interp opts, while GB tall-terrain warm remains below the 90% goal (~67% same-session) because vanilla cavities carve ~2× more blocks and `grid+interp` stay heavier than LEGACY FBM — `LEGACY` remains selectable; live-server GB river repacking (`P4.1`–`P4.2`), live flight readiness/backpressure (`P5.2`/`P5.4`), and `R1` remain `Blocked` offline; `P6`/`P7` remain `Deferred`.
 
 ### 0.1 Overall progress
 
@@ -27,7 +27,7 @@
 | P7 — Block-write experiments | Deferred | Not run | Not tested | Separate experiment; existing fast writer already handles initial terrain and ores |
 | R1 — Aircraft rubberbanding diagnosis | Not started (Blocked offline) | Not run (`Blocked` offline) | Not tested | Must compare pre-generated and first-visit routes on live server/aircraft harness |
 | WG1 — Authorised river bowl profiles & river/lake water union | Implemented | Passing | Not tested | `1a22c9acbc` + `99198ee9c6`: rounded bowl + S-curve banks (`BANK_CARVE_TALUS=0.5`), fixed pre-buffered `halfWidth`, chunk-amortised `(River ∪ Lake)` 2-pass EDT; 10/16 non-river/lake-rim parity chunks bit-identical, 6 river/lake-rim hashes refreshed; warm 6w serial `146.75 -> 201.03 c/s` (+37.0%), 6w concurrent `286.30 -> 440.07 c/s` (+53.7%) |
-| WG2 — Authorised vanilla 1.21.1 Caves & Cliffs on UKGeo terrain | Implemented | Passing | Not tested | Commits `47fb8ef6b2`, `b0134392b0`, `c335f3dee7`, `f34020e4f5` + : selectable `vanilla|legacy|both|off`; FastKernel 0.0-ULP Overworld sampler; aquifers with waterbed/cliff guards; synthetic warm/concurrent ≥90% of `LEGACY` (pair2 `219.80/210.83` = 104%, `475.10/491.73` = 97%); GB warm ~67% / concurrent ~54–72% of `LEGACY` (documented shortfall; `LEGACY` retained); `Human verification: Not tested` |
+| WG2 — Authorised vanilla 1.21.1 Caves & Cliffs on UKGeo terrain | Implemented | Passing | Not tested | Commits `47fb8ef6b2`, `b0134392b0`, `c335f3dee7`, `f34020e4f5`, `d2389191821d`: selectable `vanilla|legacy|both|off`; FastKernel 0.0-ULP Overworld sampler; aquifers with waterbed/cliff guards; synthetic warm/concurrent ≥90% of `LEGACY` (pair2 `219.80/210.83` = 104%, `475.10/491.73` = 97%); GB warm ~67% / concurrent ~54–72% of `LEGACY` (documented shortfall; `LEGACY` retained); Human verification Not tested |
 
 ### 0.2 Status vocabulary — do not collapse the verification columns
 
@@ -1180,49 +1180,45 @@ Requirements:
 
 ---
 
-
-
----
-
 ## 9b. WG2 — Authorised vanilla 1.21.1 Caves & Cliffs on UKGeo terrain
 
 **Priority:** Owner-authorised worldgen replacement (not an output-preserving optimisation).  
-**Default:**  (also , , ).  
-**Vertical cave range:**  inside UKGeo world .  
-**Human verification:** .
+**Default:** `-Dukgeo.noiseCaveMode=vanilla` (also `legacy`, `both`, `off`).  
+**Vertical cave range:** `-64..319` inside UKGeo world `-128..639`.  
+**Human verification:** `Not tested`.
 
 ### Architecture
 
-- Compose Minecraft 1.21.1 Overworld  cave subgraphs (, entrances, spaghetti 2D/3D, pillars, noodle) onto UKGeo authoritative heightmap density via , with top  sky fade neutralised so peaks  are not scalped.
-- Fast path:  (zero virtual dispatch, algebraic short-circuits, self-checked 0.0-ULP against registry slots) + convex-hull solid-cell skip + lazy noodle corner sampling and lazy noodle trilinear when main density already carves.
-- Fluids:  mirrors  Voronoi/barrier/floodedness/lava rules with UKGeo  valley probes, 6-block river/lake/ocean floor guard, 5-block dry-land surface guard, and steep-cliff noodle pinhole suppression.
-- Do **not** enable  /  in production;  is a test-only oracle.
+- Compose Minecraft 1.21.1 Overworld `finalDensity` cave subgraphs (`sloped_cheese`, entrances, spaghetti 2D/3D, pillars, noodle) onto UKGeo authoritative heightmap density via `UkTerrainContextFunction`, with top `slideOverworld` sky fade neutralised so peaks `> 240` are not scalped.
+- Fast path: `VanillaCaveSampler.StandardOverworldFastKernel` (zero virtual dispatch, algebraic short-circuits, self-checked 0.0-ULP against registry slots) + convex-hull solid-cell skip + lazy noodle corner sampling and lazy noodle trilinear when main density already carves.
+- Fluids: `VanillaCaveAquifer` mirrors `Aquifer.NoiseBasedAquifer` Voronoi/barrier/floodedness/lava rules with UKGeo `+/-8` valley probes, 6-block river/lake/ocean floor guard, 5-block dry-land surface guard, and steep-cliff noodle pinhole suppression.
+- Do **not** enable `PRESERVE_DELEGATE_NOISE_CAVES` / `delegate.fillFromNoise()` in production; `NoiseBasedChunkGenerator` is a test-only oracle.
 
 ### AI verification
 
-- : registry binding, 0.0-ULP vs genuine , seam equality, FastKernel present.
-- : mode coverage, ~99.96% cavity agreement vs oracle, mountain/ridge/water integrity, ASCII slices.
-- : SHA-256 vs  () and  ().
--  () ->  (JAR built, not deployed).
+- `VanillaCaveSamplerTest`: registry binding, 0.0-ULP vs genuine `NoiseChunk`, seam equality, FastKernel present.
+- `VanillaCaveIntegrationAndDiagnosticsTest`: mode coverage, ~99.96% cavity agreement vs oracle, mountain/ridge/water integrity, ASCII slices.
+- `BenchmarkFixtureTest.syntheticFullStackParityAndWorkloadCoverage`: SHA-256 vs `synthetic_parity_baseline.txt` (`VANILLA`) and `synthetic_parity_legacy_baseline.txt` (`LEGACY`).
+- `./gradlew check build` (`JAVA_HOME=$HOME/.jdks/temurin-21.0.11`) -> `BUILD SUCCESSFUL` (JAR built, not deployed).
 
 ### Benchmark (synthetic + GB, planThreads=6, detailedPerfMetrics=false; daemon-paired after opts; not live Chunky)
 
 | Dataset / phase | LEGACY median | VANILLA median | VANILLA/LEGACY |
 |---|---:|---:|---:|
-| Synthetic warm-cache | 210.83 c/s () | 219.80 c/s () | **104.3%** |
-| Synthetic warm-concurrent | 491.73 c/s () | 475.10 c/s () | **96.6%** |
-| GB warm-cache | 179.20 c/s () | 120.74 c/s () | **67.4%** (below 90% goal) |
-| GB warm-concurrent | 369.20 c/s () | 199.84 c/s () | **54.1%** (below 90% goal; run-to-run 54–72%) |
+| Synthetic warm-cache | 210.83 c/s (`avgNoise=1.375 ms`) | 219.80 c/s (`1.608 ms`) | **104.3%** |
+| Synthetic warm-concurrent | 491.73 c/s (`1.308 ms`) | 475.10 c/s (`1.530 ms`) | **96.6%** |
+| GB warm-cache | 179.20 c/s (`1.367 ms`) | 120.74 c/s (`3.185 ms`) | **67.4%** (below 90% goal) |
+| GB warm-concurrent | 369.20 c/s (`1.323 ms`) | 199.84 c/s (`3.279 ms`) | **54.1%** (below 90% goal; run-to-run 54–72%) |
 
-GB shortfall drivers (detailed metrics): vanilla  ≫ LEGACY FBM, and ~2× carved blocks ( vs  over the 13-chunk GB workload). Keep  available for GB pre-generation throughput.
+GB shortfall drivers (detailed metrics): vanilla `gridMs+interpMs` much greater than LEGACY FBM, and ~2x carved blocks (`~81k` vs `~43k` over the 13-chunk GB workload). Keep `-Dukgeo.noiseCaveMode=legacy` available for GB pre-generation throughput.
 
 ### Commits
 
--  modes + telemetry
--  Fast registry sampler
--  aquifers + default vanilla
--  oracle/diagnostics suite
--  FastKernel / aquifer / lazy-noodle perf
+- `47fb8ef6b2` modes + telemetry
+- `b0134392b0` Fast registry sampler
+- `c335f3dee7` aquifers + default vanilla
+- `f34020e4f5` oracle/diagnostics suite
+- `d2389191821d` FastKernel / aquifer / lazy-noodle perf
 
 ## 10. P6 — Conditional offline/derived GIS fields
 
@@ -1515,7 +1511,7 @@ These are not automatic implementation tasks. Track them separately and only act
 6. **Optional optimisation mods:** C2ME, Noisium, Lithium and ModernFix were noted as candidate-compatible releases in the audit, but metadata is not proof of compatibility with the complete modpack. Test one at a time in an isolated copy only after the native UKGeo measurements are understood.
 7. **New offline fields:** may reduce runtime probes but add bake, storage, invalidation and compatibility costs. No field should be added just because an EDT is available.
 8. **Bulk block writing:** the initial terrain writer is already optimised; further writer work is low priority until fresh profiling says otherwise.
-9. **WG2 GB cave throughput:** vanilla Caves & Cliffs on tall GB terrain remains below the 90% same-session  throughput target despite FastKernel/aquifer/interp opts; prefer  for bulk GB pregen until further measured wins land. Do not treat synthetic ≥90% as Chunky/live FULL proof.
+9. **WG2 GB cave throughput:** vanilla Caves & Cliffs on tall GB terrain remains below the 90% same-session `LEGACY` throughput target despite FastKernel/aquifer/interp opts; prefer `noiseCaveMode=legacy` for bulk GB pregen until further measured wins land. Do not treat synthetic ≥90% as Chunky/live FULL proof.
 
 ---
 
@@ -1525,7 +1521,7 @@ Append newest entries at the top. Every code commit for this programme should ha
 
 | Date | Commit | Work item | Summary | AI verification | Human verification |
 |---|---|---|---|---|---|
-| 2026-12-06 | …,  | WG2 (Owner-authorised vanilla caves) | Replaced hand-written noise caves with Minecraft 1.21.1 Overworld Caves & Cliffs density + aquifers on UKGeo heightmaps (default ); FastKernel 0.0-ULP sampler, lazy noodle interp, stamp-cached aquifers, height-tile ref cache; synthetic warm/concurrent ≥90% of  (104%/97%); GB warm/concurrent below 90% (~67%/54%, documented;  retained); terrain/water integrity + diagnostic slices; JAR built, not deployed. | Passing (, ,  parity, /) | Not tested |
+| 2026-12-06 | `47fb8ef6b2`…`f34020e4f5`, `d2389191821d` | WG2 (Owner-authorised vanilla caves) | Replaced hand-written noise caves with Minecraft 1.21.1 Overworld Caves & Cliffs density + aquifers on UKGeo heightmaps (default `vanilla`); FastKernel 0.0-ULP sampler, lazy noodle interp, stamp-cached aquifers, height-tile ref cache; synthetic warm/concurrent ≥90% of `LEGACY` (104%/97%); GB warm/concurrent below 90% (~67%/54%, documented; `LEGACY` retained); terrain/water integrity + diagnostic slices; JAR built, not deployed. | Passing (`VanillaCaveSamplerTest`, `VanillaCaveIntegrationAndDiagnosticsTest`, `BenchmarkFixtureTest` parity, `check`/`build`) | Not tested |
 | 2026-12-06 | `1a22c9acbc`, `99198ee9c6` | WG1 (Owner-authorised worldgen fix) | Replaced vertical-rim semicircle `bowlDepth01` and `1.0` linear bank talus with smooth rounded-bowl polynomial + shoreline slope cap and `0.5`-talus S-curve bank (`RiverChannelForm`, `RiverBankFit`), stopped double-counting `halfWidth` on pre-buffered GIS `water/rivers` / `river_distance`, made `isRiverArtifactFreshwater` origin-invariant on the coarse vegetation grid, and unified `(River ∪ Lake)` wet bathymetry, mouth elevation blending, `1..3`-block seam bridging, and external shoreline shaping via chunk-amortised 2-pass parabola-envelope EDT (`CombinedWaterField`); refreshed 6 river/lake-rim hashes in `synthetic_parity_baseline.txt` (10/16 non-water-rim chunks 100% bit-identical); lifted 6w warm serial `146.75 -> 201.03 c/s` (+37.0%, `-37.9%` alloc) and 6w concurrent `286.30 -> 440.07 c/s` (+53.7%, `-44.2%` alloc). | Passing (149 tests: `RiverProfileAndLakeIntersectionTest`, `RiverLakeProfileDiagnosticsTest`, `BenchmarkFixtureTest`, `WaterPlanningFastPathTest`, `check`, `detailedPerfMetrics=true/false`) | Not tested |
 | 2026-12-06 | `03c14cac2a` | P5.3, P5.5, P5.6 | Completed 2/4/6/8-worker P5.3 synthetic sweep (retaining existing default pending live server FULL/MSPT telemetry), replaced `PlayerList`-order ticket truncation in `TravelChunkPrefetch` with deterministic UUID-sorted tick-rotated urgency-round-robin `selectFairCorridors` + `ticketsAlreadyLoaded`/`ticketsPendingGen` counters, and replaced spatial-radius `trimChunkPlanMap` (`putAndTrimChunkPlanMap` + `AtomicInteger`-bounded `O(1)` deque tracking) in `UkGeoChunkGenerator` with FIFO insertion-order `ConcurrentLinkedDeque` eviction + bounded dead-head reaping; added `TravelChunkPrefetchAndPlanMapTest`. | Passing (`TravelChunkPrefetchAndPlanMapTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
 | 2026-12-06 | `e63711a116` | P4.4 | Fixed `TileCache` post-`inFlightLoads.putIfAbsent` duplicate-load race (`doubleCheckHits`), added bounded 512-region `TOC_CACHE` validated by `(fileSize, lastModifiedNanos)` with single combined header+TOC read and zero-open empty-entry defaults, and shared immutable default byte arrays across verified read-only layer callers; cut 256-tile cold packed region reads from `39 ms` to `12 ms` (-69%) and repeated cold-tile sweeps from `6–10 ms` to `3 ms`. | Passing (`TileCacheAndReaderTest`, `PackedRegionTileReaderTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
