@@ -28,7 +28,7 @@ final class RiverBankFit {
     /** Near-water bank drop cap on mountain stamps; tapers to 1 at reach. */
     static final int MAX_BANK_INCISION_NEAR = 3;
     /** Linear rise so dry banks climb into land sooner (soup-bowl rim, not flat brim). */
-    private static final double BANK_CARVE_TALUS = 1.0;
+    private static final double BANK_CARVE_TALUS = 0.5;
 
     /** Alias for tests / older call sites. */
     static final int MAX_CHANNEL_INCISION = MOUNTAIN_TOTAL_INCISION;

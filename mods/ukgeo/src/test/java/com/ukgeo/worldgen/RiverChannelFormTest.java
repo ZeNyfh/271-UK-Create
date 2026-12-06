@@ -11,9 +11,10 @@ class RiverChannelFormTest {
         assertEquals(1.0, RiverChannelForm.bowlDepth01(0.0), 1e-9);
         assertEquals(0.0, RiverChannelForm.bowlDepth01(1.0), 1e-9);
         double mid = RiverChannelForm.bowlDepth01(0.5);
-        // Semicircle: √(1 − 0.5²) = √0.75 ≈ 0.866 — gradual deepen, not flat floor.
-        assertEquals(Math.sqrt(0.75), mid, 1e-9);
-        assertTrue(mid > 0.8 && mid < 0.9, "mid semicircle ≈0.866, was " + mid);
+        // Rounded bowl: gentle finite slope at shoreline (no vertical semicircle rim) and smooth deepen to centre.
+        assertTrue(mid > 0.55 && mid < 0.75, "rounded bowl mid=" + mid);
+        double veryNearShore = RiverChannelForm.bowlDepth01(0.9);
+        assertTrue(veryNearShore < 0.25, "shoreline rim must stay shallow instead of dropping vertically, was " + veryNearShore);
         double nearRim = RiverChannelForm.bowlDepth01(0.8);
         double nearCenter = RiverChannelForm.bowlDepth01(0.2);
         assertTrue(nearRim < mid && mid < nearCenter, "gradual deepen toward center");
