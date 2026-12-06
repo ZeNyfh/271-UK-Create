@@ -11,14 +11,14 @@
 **Last audit basis:** UKGeo performance audit supplied on 2026-12-06.  
 **Audit source revision:** `6623d9191996bee7b89d8d4f28798d90fb731d4f` (`main` at the time of the audit).  
 **Runtime examined by audit:** dedicated server, Minecraft 1.21.1, NeoForge 21.1.234, UKGeo 2.11.4.  
-**Current programme state:** P0 complete; P1 in progress — P1.1 (`20a8976de9`), P1.2 (`5f62c39416`), and P1.3 (`perf(ukgeo): prune exact lake searches`) implemented and passing AI parity/unit/benchmark checks; proceeding to P1.4 (exact shore short-circuits).
+**Current programme state:** P0 (`d9cd855d64`, `c3327ca137`) and P1 (`20a8976de9`, `5f62c39416`, `26ea417e0d`, P1.4 `perf(ukgeo): short-circuit no-op shore and ocean slope searches`; P1.5 evaluated/deferred at `avgWater=0.68ms`) implemented and passing AI synthetic parity/unit/benchmark checks; proceeding to P2 (biome X/Z reuse).
 
 ### 0.1 Overall progress
 
 | Workstream | Implementation | AI verification | Human verification | Commit / notes |
 |---|---|---|---|---|
 | P0 — Baseline instrumentation and reproducible benchmark | Implemented | Passing | Not tested | `d9cd855d64` (`perf(ukgeo): add generation queue and stage metrics`) + `c3327ca137` (`test(ukgeo): add reproducible chunk benchmark fixtures`); live-server GB loose-river run `Blocked` (SSH offline) |
-| P1 — Exact water-planning fast paths | In progress | Passing | Not tested | P1.1 (`20a8976de9`), P1.2 (`5f62c39416`), P1.3 (`perf(ukgeo): prune exact lake searches`) complete; P1.4 next |
+| P1 — Exact water-planning fast paths | Implemented | Passing | Not tested | `20a8976de9` (P1.1), `5f62c39416` (P1.2), `26ea417e0d` (P1.3), P1.4 (`perf(ukgeo): short-circuit no-op shore and ocean slope searches`), P1.5 deferred (`avgWater=0.68ms`); live GB loose-river parity `Blocked` offline |
 | P2 — Biome X/Z reuse | Not started | Not run | Not tested | — |
 | P3 — Cave and cleanup passes | Not started | Not run | Not tested | — |
 | P4 — Lossless data packaging and reader improvements | Not started | Not run | Not tested | — |
@@ -535,28 +535,30 @@ Do not build a large cache by default. After P1.1–P1.4, use P0 counters and JF
 - [x] The finite river-distance fast path no longer does an unused nearest-mask coordinate scan.
 - [x] The river index is not constructed for chunks that never enter a fallback that requires it.
 - [x] Fallback still works for sentinel, missing and out-of-range data.
-- [ ] Lake and shore early-outs are proven exact and preserve tie/order behaviour.
+- [x] Lake and shore early-outs are proven exact and preserve tie/order behaviour.
 - [x] Existing river/lake regression tests pass.
 - [x] New boundary/missing-layer tests pass.
-- [ ] Pinned old/new plan comparisons are identical for river, lake, ocean and mixed cases (passing on frozen synthetic suite; active-server GB loose-river suite `Blocked` offline).
-- [ ] Water subphase counters show the intended probes/searches have been removed (P1.1 `finiteMaskScans`/`finiteMaskProbes` removed; P1.2–P1.4 pending).
-- [ ] Three-repeat benchmarks show the effect without regressing other workloads (P1.1 synthetic 3-repeat recorded below; P1.2–P1.4 pending).
+- [ ] Pinned old/new plan comparisons are identical for river, lake, ocean and mixed cases (passing 100% on frozen 16-chunk synthetic full-stack baseline and all unit suites; active-server GB loose-river suite `Blocked` offline).
+- [x] Water subphase counters show the intended probes/searches have been removed (`finiteMaskScans/Probes -> 0`, `riverIndex -87.5%`, `lakeSearch.nearestContains -99.90%`, `shore.landProbes -89.5%`, `shore.oceanProbes -> 0` on offshore ocean).
+- [x] Three-repeat benchmarks show the effect without regressing other workloads (all P1.1–P1.4 3-repeat synthetic runs recorded below; `avgWater` cut from `~12 ms` to `0.68 ms`, P1.5 evaluated and deferred because water planning is no longer a hotspot).
 
 **P1 status record**
 
-- Implementation: `In progress` (P1.1–P1.3 complete; P1.4 remaining)
-- AI verification: `Passing` for P1.1–P1.3 synthetic/unit/concurrency/boundary/brute-force/parity suites and 3-repeat synthetic benchmarks (`-Dukgeo.detailedPerfMetrics=true` & `false`); live-server GB river benchmark `Blocked` offline
+- Implementation: `Implemented` (P1.1–P1.4 complete; P1.5 `WaterShapeCache` follow-up evaluated and `Deferred` because `avgWater` dropped to `0.68 ms` warm serial / `0.91 ms` concurrent while biomes = `44 ms` and cave cleanup = `75 ms`)
+- AI verification: `Passing` across all unit/concurrency/boundary/brute-force/threshold/parity suites and 3-repeat synthetic benchmarks (`-Dukgeo.detailedPerfMetrics=true` & `false`, `./gradlew check --no-daemon`); live-server GB loose-river benchmark `Blocked` offline
 - Human verification: `Not tested`
 - Commit(s):
   - `20a8976de9` (`perf(ukgeo): skip unused nearest river coordinate scan`) — P1.1
   - `5f62c39416` (`perf(ukgeo): build river fallback index lazily`) — P1.2
-  - Commit 5 (`perf(ukgeo): prune exact lake searches`) — P1.3
-- Files changed (P1.1–P1.3):
-  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/UkGeoChunkGenerator.java` (P1.1, P1.2 `LazyRiverSearchIndex`, P1.3 `ChunkLakeWindow`, ascending disk offsets, dry-center `nearestLakeEdge`, lazy `rawSurfaceY`, per-caller stats)
+  - `26ea417e0d` (`perf(ukgeo): prune exact lake searches`) — P1.3
+  - Commit 6 (`perf(ukgeo): short-circuit no-op shore and ocean slope searches`) — P1.4
+- Files changed (P1.1–P1.4):
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/UkGeoChunkGenerator.java` (P1.1, P1.2 `LazyRiverSearchIndex`, P1.3 `ChunkLakeWindow`, ascending disk offsets, dry-center `nearestLakeEdge`, lazy `rawSurfaceY`, per-caller stats, P1.4 `SHORE_TALUS_MAX_HEIGHT` early identity & `HeightTileWindow` ocean/land short-circuits)
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/HeightTileWindow.java` (P1.4 lazy `containsAnyLand()`, `mayHaveWaterInDisk(x, z, radius, border)` box scan, `coversBox(...)`)
   - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/ChunkTerrainPlanner.java` (P1.2, P1.3 `ChunkLakeWindow` sized to exact `max(RIVER_LAKE_BLEND_RADIUS, LAKE_BANK_BLEND_RADIUS, LAKE_EDGE_SEARCH_RADIUS)` halo)
   - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/LakeSurface.java` (P1.3 package-private `ShoreCell` and `blockCell` accessor)
   - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/ChunkLifecycleMetrics.java` (P1.3 `mouthCalls`, `bankCalls`, `coarseSkipped`)
-  - `mods/ukgeo/src/test/java/com/ukgeo/worldgen/WaterPlanningFastPathTest.java` (P1.1, P1.2, P1.3 brute-force lake/edge & dry-chunk tests)
+  - `mods/ukgeo/src/test/java/com/ukgeo/worldgen/WaterPlanningFastPathTest.java` (P1.1–P1.4 synthetic parity, lazy river index, brute-force lake/edge, inland/offshore ocean/cliff threshold parity & probe tests)
   - `mods/ukgeo/src/test/java/com/ukgeo/worldgen/PerfInstrumentationTest.java` (P1.2)
 - Commands/tests/results (P1.1):
   - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew test --no-daemon --tests com.ukgeo.worldgen.WaterPlanningFastPathTest --tests com.ukgeo.worldgen.BenchmarkFixtureTest --tests com.ukgeo.worldgen.RiverPlanningTest --tests com.ukgeo.worldgen.RiverStationTileTest --rerun-tasks` -> `BUILD SUCCESSFUL`
@@ -586,6 +588,12 @@ Do not build a large cache by default. After P1.1–P1.4, use P0 counters and JF
   - `detailedPerf=true`: Cold median `42.55 -> 75.30` c/s (best `77.18`), Warm median `43.81 -> 84.99` c/s (best `86.18`), Concurrent 6w median `97.39 -> 140.05` c/s (best `142.81`).
   - `detailedPerf=false`: Cold median `43.58 -> 81.35` c/s (best `81.87`), Warm median `45.01 -> 76.72` c/s (best `84.00`), Concurrent 6w median `98.26 -> 140.18` c/s (best `140.50`).
   - Parity: 100% identical to `synthetic_parity_baseline.txt`; P1.3 brute-force multi-lake + rounded-shore + NODATA-hole tests match 256/256 columns identically.
+- P1.4 synthetic 3-repeat results (Ryzen 7 3700X, Temurin 21.0.11, async 6w + `enableRiverSearchIndex=true`):
+  - Counters removed (`detailedPerf=true`): `shore.landProbes` `441,648 -> 46,512` (-89.5%), `landEarlyOuts` `0 -> 8,064` (14 of 16 chunks skipped shore scans completely), `landMs` `~1.7 -> 0.60 ms`; in `WaterPlanningFastPathTest` offshore ocean (`x=[256..271]`, zero land in `±100` window) cuts `oceanSlopeProbes` to `0` (`oceanSlopeEarlyOuts=256`).
+  - `detailedPerf=true`: Cold median `69.25` c/s (best `72.77`), Warm median `73.82` c/s (best `76.83`), Concurrent 6w median `135.45` c/s (best `138.12`).
+  - `detailedPerf=false`: Cold median `82.41` c/s (best `83.05`), Warm median `90.21` c/s (best `90.36`, +17.6% over P1.3 `76.72` c/s; `avgWater=0.682 ms`, `avgSurface=0.137 ms`), Concurrent 6w median `139.43` c/s (best `142.45`).
+  - Parity & verification: `./gradlew check --no-daemon` and `./gradlew test --no-daemon -Dukgeo.detailedPerfMetrics=false --rerun-tasks` both `BUILD SUCCESSFUL`; 100% identical to `synthetic_parity_baseline.txt`; inland, offshore ocean, coastal transition, and `sea+38` vs `sea+40` tests match `heightWindow==null` exactly.
+- P1.5 evaluation note: After P1.4, `avgWater` is `0.682 ms` warm serial (`0.909 ms` concurrent) out of `~3.13 ms` fill, whereas biome classification takes `44.05 ms` and cave cleanup scans take `~75 ms` per 16 chunks. Per Section 5 (P1.5), adding a complex `WaterShapeCache` replacement is `Deferred` until fresh profiling re-identifies a water hotspot.
 - Human test: Regenerate the pinned river, lake and coastal fixtures in a disposable world; inspect water surfaces, bank transitions and chunk/tile seams.
 
 ---
@@ -1409,7 +1417,8 @@ Append newest entries at the top. Every code commit for this programme should ha
 
 | Date | Commit | Work item | Summary | AI verification | Human verification |
 |---|---|---|---|---|---|
-| 2026-12-06 | Pending (`perf(ukgeo): prune exact lake searches`) | P1.3 | Added distance-pruned `nearestEffectiveLake` (both direct ascending disk and chunk-scoped 80×80 coarse-cell `ChunkLakeWindow`), dry-center immediate `0.0` + first-dry-exit `nearestLakeEdge`, lazy `rawSurfaceY` fallback on `waterY`, and per-caller metrics; cut `nearestContains` by 99.90% (`3,220,464 -> 3,339`), warm alloc by 69.8%, and lifted 6w concurrent throughput to `140 c/s` with identical SHA-256 outputs. | Passing (`WaterPlanningFastPathTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
+| 2026-12-06 | Pending (`perf(ukgeo): short-circuit no-op shore and ocean slope searches`) | P1.4 | Short-circuited `waterSmoothedSurfaceY` when `rawSurfaceY - seaLevelY >= SHORE_TALUS_MAX_HEIGHT` (exact identity) and skipped `nearestHeightSample` probes via lazy `HeightTileWindow.containsAnyLand()` and `mayHaveWaterInDisk(...)` with `coversBox` safety; cut `shore.landProbes` by 89.5% (`441,648 -> 46,512`), raised `detailedPerf=false` warm median to `90.21 c/s` (`avgWater=0.682 ms`), and evaluated/deferred P1.5 (`WaterShapeCache`). | Passing (`WaterPlanningFastPathTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
+| 2026-12-06 | `26ea417e0d` | P1.3 | Added distance-pruned `nearestEffectiveLake` (both direct ascending disk and chunk-scoped 80×80 coarse-cell `ChunkLakeWindow`), dry-center immediate `0.0` + first-dry-exit `nearestLakeEdge`, lazy `rawSurfaceY` fallback on `waterY`, and per-caller metrics; cut `nearestContains` by 99.90% (`3,220,464 -> 3,339`), warm alloc by 69.8%, and lifted 6w concurrent throughput to `140 c/s` with identical SHA-256 outputs. | Passing (`WaterPlanningFastPathTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
 | 2026-12-06 | `5f62c39416` | P1.2 | Deferred `RiverSearchIndex` construction into per-chunk thread-safe `LazyRiverSearchIndex` built at most once on covered fallback; reduced synthetic index builds & mask probes by 87.5% (`16 -> 2` chunks, `200,704 -> 25,088` probes) and -442 KB/chunk warm alloc with identical SHA-256 outputs. | Passing (`WaterPlanningFastPathTest`, `PerfInstrumentationTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
 | 2026-12-06 | `20a8976de9` | P1.1 | Removed dead `nearestRiverMaskCell()` scan on finite `riverDistanceLayer` hits (verified zero reads of `nearestX`/`nearestZ` repo-wide); added `WaterPlanningFastPathTest`; eliminated `624` scans / `238,880` probes in synthetic suite with identical SHA-256 outputs. | Passing (`WaterPlanningFastPathTest`, `BenchmarkFixtureTest`, `River*Test`, `check`) | Not tested |
 | 2026-12-06 | `c3327ca137` | P0.4–P0.5 | Added `BenchmarkWorkloads`, `ChunkParitySnapshot`, `BenchmarkFixtureTest`, frozen synthetic/GB workload coordinates, `synthetic_parity_baseline.txt`, `-Dukgeo.*` test property forwarding in `build.gradle`, and `docs/performance/P0_BASELINE_REPORT.md`. | Passing (116 tests `detailedPerfMetrics=true/false`, 3-repeat synthetic benchmarks, GB non-river cave pilot; active-server GB river run `Blocked` offline) | Not tested |

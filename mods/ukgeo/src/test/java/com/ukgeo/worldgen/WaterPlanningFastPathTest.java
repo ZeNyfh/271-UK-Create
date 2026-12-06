@@ -852,6 +852,149 @@ class WaterPlanningFastPathTest {
         return Double.isInfinite(best) ? radius : Math.sqrt(best);
     }
 
+
+    @Test
+    void p14ShoreAndOceanShortCircuitsAreExactAcrossThresholdInlandOffshoreAndCoast() throws Exception {
+        // 512x256 world across 4x2 tiles (tile_size=128) covering:
+        // - inland lowland tile column (0,*): x=[0..127], height=180dm (~64+5.7m, < sea+40, zero water)
+        // - offshore ocean tile columns (1..2,*): x=[128..383], height=-80dm / NODATA (zero land)
+        // - coast transition + cliff threshold tile column (3,*): x=[384..511], water at x<=427, land from x>=428 including sea+39 vs sea+40 cliffs
+        Path root = temp.resolve("p14_shore_dataset");
+        Files.createDirectories(root);
+        int width = 512, height = 256;
+        String manifest = """
+            {
+              "format": "uk-raster-tiles-v1",
+              "tile_size": 128,
+              "world": {
+                "width": 512,
+                "depth": 256,
+                "padded_width": 512,
+                "padded_depth": 256,
+                "minecraft_min_x": 0,
+                "minecraft_min_z": 0,
+                "minecraft_max_x": 511,
+                "minecraft_max_z": 255
+              },
+              "height": {
+                "path": "height",
+                "extension": ".r16",
+                "sea_level_y": 64
+              }
+            }
+            """;
+        Files.writeString(root.resolve("manifest.json"), manifest, StandardCharsets.UTF_8);
+
+        short[] h = new short[width * height];
+        for (int z = 0; z < height; z++) {
+            for (int x = 0; x < width; x++) {
+                if (x < 128) {
+                    h[z * width + x] = 180; // inland lowland (~69, 5 blocks above sea)
+                } else if (x < 384) {
+                    h[z * width + x] = (x & 1) == 0 ? (short) -80 : R16HeightTileLayer.NODATA; // offshore deep ocean
+                } else if (x < 428) {
+                    h[z * width + x] = -40; // coastal ocean near shore
+                } else if (x == 429) {
+                    h[z * width + x] = 1445; // high cliff smoothed (< sea + 40)
+                } else if (x == 430) {
+                    h[z * width + x] = 1520; // high cliff >= sea + 40
+                } else {
+                    h[z * width + x] = 90; // low beach
+                }
+            }
+        }
+        for (int tz = 0; tz < 2; tz++) {
+            for (int tx = 0; tx < 4; tx++) {
+                writeR16Tile(root.resolve("height/%03d_%03d.r16".formatted(tx, tz)), h, width, tx * 128, tz * 128, 128);
+            }
+        }
+
+        BenchmarkWorkloads.GeneratorRig rig = BenchmarkWorkloads.createRig(root);
+        UkGeoChunkGenerator gen = rig.generator();
+        UkGeoChunkGenerator.RuntimeData data = gen.data();
+
+        // 1. Inland lowland chunk (4, 7) -> blocks (64..79, 112..127), far from tile 1 ocean:
+        //    shore box [44..99, 92..147] is all positive land -> zero shoreSmoothProbes, earlyOuts = 256
+        HeightTileWindow inlandHw = HeightTileWindow.forChunk(data.height(), data.manifest(), 64, 112, gen.sampleMargin());
+        int[] inlandFast = new int[256];
+        ChunkLifecycleMetrics.WaterPlanStats inlandStats = new ChunkLifecycleMetrics.WaterPlanStats();
+        UkGeoChunkGenerator.WaterPlanStatsScope.set(inlandStats);
+        try {
+            for (int z = 112; z < 128; z++) {
+                for (int x = 64; x < 80; x++) {
+                    inlandFast[(z - 112) * 16 + (x - 64)] = gen.computeSurfaceY(data, inlandHw, x, z);
+                }
+            }
+        } finally {
+            UkGeoChunkGenerator.WaterPlanStatsScope.clear();
+        }
+        for (int z = 112; z < 128; z++) {
+            for (int x = 64; x < 80; x++) {
+                int exactRef = gen.computeSurfaceY(data, null, x, z);
+                assertEquals(exactRef, inlandFast[(z - 112) * 16 + (x - 64)], "Inland shore parity mismatch at (" + x + "," + z + ")");
+            }
+        }
+        if (TileIoMetrics.ENABLED) {
+            assertEquals(0L, inlandStats.shoreSmoothProbes, "Inland chunk must do zero shore probes");
+            assertEquals(256L, inlandStats.shoreSmoothEarlyOuts);
+        }
+
+        // 2. Offshore ocean chunk (16, 7) -> blocks (256..271, 112..127): zero land in entire +/-100 window [156..371, 12..227]
+        HeightTileWindow oceanHw = HeightTileWindow.forChunk(data.height(), data.manifest(), 256, 112, gen.sampleMargin());
+        int[] oceanFast = new int[256];
+        ChunkLifecycleMetrics.WaterPlanStats oceanStats = new ChunkLifecycleMetrics.WaterPlanStats();
+        UkGeoChunkGenerator.WaterPlanStatsScope.set(oceanStats);
+        try {
+            for (int z = 112; z < 128; z++) {
+                for (int x = 256; x < 272; x++) {
+                    oceanFast[(z - 112) * 16 + (x - 256)] = gen.computeSurfaceY(data, oceanHw, x, z);
+                }
+            }
+        } finally {
+            UkGeoChunkGenerator.WaterPlanStatsScope.clear();
+        }
+        for (int z = 112; z < 128; z++) {
+            for (int x = 256; x < 272; x++) {
+                int exactRef = gen.computeSurfaceY(data, null, x, z);
+                int fast = oceanFast[(z - 112) * 16 + (x - 256)];
+                assertEquals(exactRef, fast, "Offshore ocean parity mismatch at (" + x + "," + z + ")");
+                assertEquals(gen.oceanDeepFloorY(), fast);
+            }
+        }
+        if (TileIoMetrics.ENABLED) {
+            assertEquals(0L, oceanStats.oceanSlopeProbes, "Offshore chunk must do zero ocean slope probes");
+            assertEquals(256L, oceanStats.oceanSlopeEarlyOuts);
+        }
+
+        // 3. Coastal transition + sea+39 vs sea+40 cliff boundary around (428, 112)
+        HeightTileWindow coastHw = HeightTileWindow.forChunk(data.height(), data.manifest(), 416, 112, gen.sampleMargin());
+        for (int z = 112; z < 128; z++) {
+            for (int x = 416; x < 432; x++) {
+                int fast = gen.computeSurfaceY(data, coastHw, x, z);
+                int exactRef = gen.computeSurfaceY(data, null, x, z);
+                assertEquals(exactRef, fast, "Coast transition parity mismatch at (" + x + "," + z + ")");
+            }
+        }
+        int raw38 = gen.seaLevel() + 38;
+        int raw40 = gen.seaLevel() + 40;
+        assertTrue(RiverBankFit.shoreSurfaceY(raw38, gen.seaLevel(), 1.0, 16.0) < raw38,
+            "sea+38 near water must still soften");
+        assertEquals(raw40, RiverBankFit.shoreSurfaceY(raw40, gen.seaLevel(), 1.0, 16.0),
+            "sea+40 near water must be exact identity");
+        ChunkLifecycleMetrics.WaterPlanStats cliffStats = new ChunkLifecycleMetrics.WaterPlanStats();
+        UkGeoChunkGenerator.WaterPlanStatsScope.set(cliffStats);
+        try {
+            int surfAtCliff = gen.computeSurfaceY(data, coastHw, 430, 112);
+            assertTrue(surfAtCliff >= gen.seaLevel() + 40);
+        } finally {
+            UkGeoChunkGenerator.WaterPlanStatsScope.clear();
+        }
+        if (TileIoMetrics.ENABLED) {
+            assertEquals(0L, cliffStats.shoreSmoothProbes);
+            assertEquals(1L, cliffStats.shoreSmoothEarlyOuts);
+        }
+    }
+
     private static void set(byte[] arr, int stride, int x, int z, int value) {
         arr[z * stride + x] = (byte) value;
     }

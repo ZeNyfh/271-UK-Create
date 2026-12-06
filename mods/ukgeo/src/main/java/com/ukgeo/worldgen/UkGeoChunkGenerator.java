@@ -3374,6 +3374,12 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             return rawSurfaceY;
         }
         ChunkLifecycleMetrics.WaterPlanStats stats = activeWaterStats(cache);
+        if (rawSurfaceY - seaLevelY >= RiverBankFit.SHORE_TALUS_MAX_HEIGHT) {
+            if (stats != null) {
+                stats.shoreSmoothEarlyOuts++;
+            }
+            return rawSurfaceY;
+        }
         long startNanos = stats != null ? System.nanoTime() : 0L;
         Optional<WaterDistance> nearestWater = nearestHeightWater(heightWindow, x, z, WATER_EDGE_SMOOTHING_RADIUS, cache);
         if (stats != null) {
@@ -3443,6 +3449,28 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             }
         }
         ChunkLifecycleMetrics.WaterPlanStats stats = activeWaterStats(cache);
+        if (heightWindow != null) {
+            if (!water && heightWindow.coversBox(x - radius, z - radius, x + radius, z + radius) && !heightWindow.containsAnyLand()) {
+                if (stats != null) {
+                    stats.oceanSlopeEarlyOuts++;
+                }
+                Optional<DistanceSample> empty = Optional.empty();
+                if (cacheKey != null) {
+                    cache.heightDistances.put(cacheKey, empty);
+                }
+                return empty;
+            }
+            if (water && !heightWindow.mayHaveWaterInDisk(x, z, radius, 4)) {
+                if (stats != null) {
+                    stats.shoreSmoothEarlyOuts++;
+                }
+                Optional<DistanceSample> empty = Optional.empty();
+                if (cacheKey != null) {
+                    cache.heightDistances.put(cacheKey, empty);
+                }
+                return empty;
+            }
+        }
         double bestDistanceSquared = Double.POSITIVE_INFINITY;
         int bestDx = 0;
         int bestDz = 0;

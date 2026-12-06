@@ -11,13 +11,22 @@ final class HeightTileWindow {
 
     private final int originBlockX;
     private final int originBlockZ;
+    private final int centerMinX;
+    private final int centerMinZ;
     private final int sizeX;
     private final int sizeZ;
     private final short[] samples;
+    private volatile byte anyLandState;
+    private volatile ShoreWaterBox shoreWaterBox;
 
-    private HeightTileWindow(int originBlockX, int originBlockZ, int sizeX, int sizeZ, short[] samples) {
+    private record ShoreWaterBox(int minX, int maxX, int minZ, int maxZ, boolean hasWater) {
+    }
+
+    private HeightTileWindow(int originBlockX, int originBlockZ, int centerMinX, int centerMinZ, int sizeX, int sizeZ, short[] samples) {
         this.originBlockX = originBlockX;
         this.originBlockZ = originBlockZ;
+        this.centerMinX = centerMinX;
+        this.centerMinZ = centerMinZ;
         this.sizeX = sizeX;
         this.sizeZ = sizeZ;
         this.samples = samples;
@@ -68,7 +77,73 @@ final class HeightTileWindow {
                 }
             }
         }
-        return new HeightTileWindow(minBlockX, minBlockZ, sizeX, sizeZ, samples);
+        return new HeightTileWindow(minBlockX, minBlockZ, chunkMinX, chunkMinZ, sizeX, sizeZ, samples);
+    }
+
+    boolean containsAnyLand() {
+        byte state = anyLandState;
+        if (state != 0) {
+            return state > 0;
+        }
+        boolean found = false;
+        short[] s = samples;
+        for (int i = 0; i < s.length; i++) {
+            int v = R16HeightTileLayer.normalizeSample(s[i]);
+            if (v != NODATA && v > 0) {
+                found = true;
+                break;
+            }
+        }
+        anyLandState = (byte) (found ? 1 : -1);
+        return found;
+    }
+
+    boolean mayHaveWaterInDisk(int x, int z, int radius, int border) {
+        if (radius < 0 || border < 0) {
+            return true;
+        }
+        ShoreWaterBox box = shoreWaterBox;
+        int expectedMinX = centerMinX - border - radius;
+        int expectedMaxX = centerMinX + 15 + border + radius;
+        int expectedMinZ = centerMinZ - border - radius;
+        int expectedMaxZ = centerMinZ + 15 + border + radius;
+        if (box == null
+            || box.minX != expectedMinX || box.maxX != expectedMaxX
+            || box.minZ != expectedMinZ || box.maxZ != expectedMaxZ) {
+            if (!coversBox(expectedMinX, expectedMinZ, expectedMaxX, expectedMaxZ)) {
+                return true;
+            }
+            boolean foundWater = false;
+            int relMinZ = expectedMinZ - originBlockZ;
+            int relMaxZ = expectedMaxZ - originBlockZ;
+            int relMinX = expectedMinX - originBlockX;
+            int relMaxX = expectedMaxX - originBlockX;
+            short[] s = samples;
+            int w = sizeX;
+            outer:
+            for (int rz = relMinZ; rz <= relMaxZ; rz++) {
+                int row = rz * w;
+                for (int rx = relMinX; rx <= relMaxX; rx++) {
+                    int v = R16HeightTileLayer.normalizeSample(s[row + rx]);
+                    if (v == NODATA || v <= 0) {
+                        foundWater = true;
+                        break outer;
+                    }
+                }
+            }
+            box = new ShoreWaterBox(expectedMinX, expectedMaxX, expectedMinZ, expectedMaxZ, foundWater);
+            shoreWaterBox = box;
+        }
+        if (x - radius < box.minX || x + radius > box.maxX
+            || z - radius < box.minZ || z + radius > box.maxZ) {
+            return true;
+        }
+        return box.hasWater;
+    }
+
+    boolean coversBox(int minX, int minZ, int maxX, int maxZ) {
+        return minX >= originBlockX && maxX < originBlockX + sizeX
+            && minZ >= originBlockZ && maxZ < originBlockZ + sizeZ;
     }
 
     OptionalInt decimetres(int worldX, int worldZ) {
