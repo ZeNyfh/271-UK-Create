@@ -89,4 +89,13 @@ sourceSets.test.runtimeClasspath += sourceSets.main.runtimeClasspath
 
 tasks.withType(Test).configureEach {
     useJUnitPlatform()
+    System.properties.each { k, v ->
+        String key = k.toString()
+        if (key.startsWith("ukgeo.")) {
+            systemProperty key, v
+        }
+    }
+    testLogging {
+        showStandardStreams = Boolean.getBoolean("ukgeo.testShowStdout")
+    }
 }

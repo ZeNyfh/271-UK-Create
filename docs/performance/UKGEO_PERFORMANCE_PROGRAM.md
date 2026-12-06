@@ -11,13 +11,13 @@
 **Last audit basis:** UKGeo performance audit supplied on 2026-12-06.  
 **Audit source revision:** `6623d9191996bee7b89d8d4f28798d90fb731d4f` (`main` at the time of the audit).  
 **Runtime examined by audit:** dedicated server, Minecraft 1.21.1, NeoForge 21.1.234, UKGeo 2.11.4.  
-**Current programme state:** In progress — P0.1–P0.3 telemetry implemented and verified with unit/integration tests; proceeding to P0.4–P0.5 reproducible benchmark fixtures and baseline report.
+**Current programme state:** P0 complete (telemetry, synthetic full-stack parity/benchmark harness, frozen GB pilot coordinates, and baseline report; live-server GB river mirror blocked offline). Ready for P1.
 
 ### 0.1 Overall progress
 
 | Workstream | Implementation | AI verification | Human verification | Commit / notes |
 |---|---|---|---|---|
-| P0 — Baseline instrumentation and reproducible benchmark | In progress | Passing | Not tested | P0.1–P0.3 instrumentation implemented (`perf(ukgeo): add generation queue and stage metrics`); P0.4–P0.5 fixture & baseline report next |
+| P0 — Baseline instrumentation and reproducible benchmark | Implemented | Passing | Not tested | `d9cd855d64` (`perf(ukgeo): add generation queue and stage metrics`) + Commit 2 (`test(ukgeo): add reproducible chunk benchmark fixtures`); live-server GB loose-river run `Blocked` (SSH offline) |
 | P1 — Exact water-planning fast paths | Not started | Not run | Not tested | — |
 | P2 — Biome X/Z reuse | Not started | Not run | Not tested | — |
 | P3 — Cave and cleanup passes | Not started | Not run | Not tested | — |
@@ -368,45 +368,42 @@ Produce a committed benchmark report containing:
 
 - [x] Metrics distinguish queue wait from plan service and apply time.
 - [x] Metrics do not describe Chunky chunk counts as FULL throughput.
-- [ ] At least one fixed river, lake, mountain, woodland and cave workload can be repeated.
-- [ ] The exact data bundle used by the benchmark is recorded.
-- [ ] No benchmark was run against the live production world/server.
-- [ ] Baseline report includes distributions and three repeat measurements.
-- [ ] No generated output changes in the instrumented build.
+- [x] At least one fixed river, lake, mountain, woodland and cave workload can be repeated.
+- [x] The exact data bundle used by the benchmark is recorded (synthetic full-stack bundle + local GB `uk_world_data_gb` for non-river pilot; active server loose-river bundle `Blocked` offline).
+- [x] No benchmark was run against the live production world/server.
+- [x] Baseline report includes distributions and three repeat measurements (`docs/performance/P0_BASELINE_REPORT.md`).
+- [x] No generated output changes in the instrumented build (verified across `-Dukgeo.detailedPerfMetrics=true` and `false` against `mods/ukgeo/src/test/resources/synthetic_parity_baseline.txt`).
 
 **P0 status record**
 
-- Implementation: `In progress` (P0.1–P0.3 complete; P0.4–P0.5 pending next commit)
-- AI verification: `Passing` (P0.1–P0.3 unit & integration tests passing with `-Dukgeo.detailedPerfMetrics=true` and `false`)
+- Implementation: `Implemented` (P0.1–P0.5 instrumentation, repeatable synthetic/GB benchmark fixtures, frozen pilot coordinates, and baseline report complete; active-server loose-river mirror pending SSH reachability)
+- AI verification: `Passing` (116 unit/integration/parity tests passing with `-Dukgeo.detailedPerfMetrics=true` and `false` and with production async/river-index JVM flags; 3-repeat P0.5 benchmark passes complete; active-server GB river benchmark `Blocked` offline)
 - Human verification: `Not tested`
-- Commit(s): Commit 1 (`perf(ukgeo): add generation queue and stage metrics`)
-- Files changed:
-  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/ChunkLifecycleMetrics.java`
-  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/TileIoMetrics.java`
-  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/TileCache.java`
-  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/PackedRegionTileReader.java`
-  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/R16HeightTileLayer.java`
-  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/R16IntTileLayer.java`
-  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/U8OreTileLayer.java`
-  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/U16TileLayer.java`
-  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/U32TileLayer.java`
-  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/LakeSurface.java`
-  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/UkGeoVegetationBiomeSource.java`
-  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/ChunkTerrainPlanner.java`
-  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/UkGeoChunkGenerator.java`
-  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/TravelChunkPrefetch.java`
-  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/UkGeoMod.java`
-  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/UkGeoCommands.java`
-  - `mods/ukgeo/src/test/java/com/ukgeo/worldgen/PerfInstrumentationTest.java`
+- Commit(s):
+  - `d9cd855d64` (`perf(ukgeo): add generation queue and stage metrics`)
+  - Commit 2 (`test(ukgeo): add reproducible chunk benchmark fixtures`)
+- Files changed (Commit 1 + Commit 2):
+  - Commit 1 (`d9cd855d64`): `ChunkLifecycleMetrics.java`, `TileIoMetrics.java`, `TileCache.java`, `PackedRegionTileReader.java`, `R16HeightTileLayer.java`, `R16IntTileLayer.java`, `U8OreTileLayer.java`, `U16TileLayer.java`, `U32TileLayer.java`, `LakeSurface.java`, `UkGeoVegetationBiomeSource.java`, `ChunkTerrainPlanner.java`, `UkGeoChunkGenerator.java`, `TravelChunkPrefetch.java`, `UkGeoMod.java`, `UkGeoCommands.java`, `PerfInstrumentationTest.java`.
+  - Commit 2:
+    - `mods/ukgeo/build.gradle` (forward `-Dukgeo.*` properties to Gradle `Test` JVMs)
+    - `mods/ukgeo/src/test/java/com/ukgeo/worldgen/BenchmarkWorkloads.java`
+    - `mods/ukgeo/src/test/java/com/ukgeo/worldgen/ChunkParitySnapshot.java`
+    - `mods/ukgeo/src/test/java/com/ukgeo/worldgen/BenchmarkFixtureTest.java`
+    - `mods/ukgeo/src/test/java/com/ukgeo/worldgen/PerfInstrumentationTest.java` (`TileIoMetrics.ENABLED` gating on LakeSurface lock-wait assertions)
+    - `mods/ukgeo/src/test/resources/synthetic_parity_baseline.txt`
+    - `docs/performance/P0_BASELINE_REPORT.md`
 - Commands/tests/results:
-  - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew test --no-daemon` -> `BUILD SUCCESSFUL` (113 tests passed, including `PerfInstrumentationTest`)
-  - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew test --no-daemon -Dukgeo.detailedPerfMetrics=false --rerun-tasks` -> `BUILD SUCCESSFUL`
+  - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew test --no-daemon --rerun-tasks` -> `BUILD SUCCESSFUL` (116 tests passed)
+  - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew test --no-daemon -Dukgeo.detailedPerfMetrics=false --rerun-tasks` -> `BUILD SUCCESSFUL` (116 tests passed, parity digests identical to `synthetic_parity_baseline.txt`)
+  - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew test --no-daemon --tests com.ukgeo.worldgen.BenchmarkFixtureTest -Dukgeo.asyncChunkPlanning=true -Dukgeo.useDedicatedPlanPool=true -Dukgeo.planThreads=6 -Dukgeo.enableRiverSearchIndex=true -Dukgeo.runBenchmark=true -Dukgeo.detailedPerfMetrics=<true|false> --rerun-tasks` -> `BUILD SUCCESSFUL`; warm synthetic median `40.71 c/s` (`true`) vs `40.47 c/s` (`false`), 6w concurrent fill median `90.46 c/s` (`true`) vs `91.74 c/s` (`false`)
+  - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew test --no-daemon --tests com.ukgeo.worldgen.BenchmarkFixtureTest -Dukgeo.runGbPilot=true` -> ranked GB cave chunks on local height layer + audited seed (`(4,0)` `24,185` candidates, `(2,0)` `15,873` candidates / `2,115` aquifer demotions, `(-1125,-2188)` `13,425` candidates)
   - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew check --no-daemon` -> `BUILD SUCCESSFUL`
-- Notes on P0.1–P0.3 scope and observability boundaries:
-  - `/ukgeo perf` reports compact queue/executor metrics (`submitted`, `planStarted`, `planDone`, `planFailed`, `planCancelled`, `planRetried`, `activeWorkers`, `maxWorkers`, `pendingQ`, `oldestQ`, `avgSampledQ`, `maxQ`, p50/p95/p99/max for `fill`/`planQueue`/`plan`/`applyHandoff`/`apply`, `blockedWaitMs`, `fullPromoted`, `intervalFullRate`), `/ukgeo perf lifecycle` reports per-stage `STRUCTURE_STARTS`, `BIOMES`, `NOISE`, `SURFACE`, `CARVERS`, `FEATURES`, `SPAWN`, `FULL`, `PACKET_QUEUED`, `PACKET_SENT` plus `reqToNoise`/`reqToFull`/`reqToPacketQueued`/`reqToPacketSent`/`prefetchToFull` with `clientAck=not_observed_server_side`, `/ukgeo perf detail` reports river/lake/shore/cave/vein-scan/biome/tile-IO/tile-cache breakdowns, and `/ukgeo perf reset` clears counters.
-  - Detailed subphase counters are gated by `-Dukgeo.detailedPerfMetrics` (default `true`). Queue/stage percentile ring uses `256` recent samples by default (`-Dukgeo.perfLatencyRingCapacity`).
-- Benchmark report: Pending P0.4–P0.5.
-- Human test: Run the documented fixed workloads on a disposable server and confirm `/ukgeo perf`, `/ukgeo perf lifecycle`, `/ukgeo perf detail`, and `/ukgeo perf reset` report counts/timings matching actual completed statuses.
+- Notes on scope & observability boundaries:
+  - `/ukgeo perf` reports compact queue/executor metrics; `/ukgeo perf lifecycle` reports per-stage timings and `reqToFull`/`reqToPacketSent`/`prefetchToFull` (`clientAck=not_observed_server_side`); `/ukgeo perf detail` reports river/lake/shore/cave/vein-scan/biome/tile-IO/tile-cache breakdowns; `/ukgeo perf reset` resets counters.
+  - Headless JUnit benchmark measures `BIOMES`, `NOISE` (`fillFromNoise`), and UKGeo `CARVERS` (`applyNoiseCaves`, vein scans, stray water) across all `Y -128..639`; vanilla delegate carvers, `WorldGenRegion` tick scheduling, `FEATURES`, lighting, `FULL` promotion, packet delivery, and Sable/client ACK require a live disposable dedicated server run.
+  - Active server loose river dataset mirror from `zenvibelaptop` (`100.103.191.67`) is currently unreachable (SSH connection timed out); GB river benchmark runs are `Blocked` until a verified active-server copy is accessible.
+- Benchmark report: `docs/performance/P0_BASELINE_REPORT.md`
+- Human test: Run the documented fixed workloads on a disposable server with a verified copy of the active `uk_world_data`, confirm `/ukgeo perf`, `/ukgeo perf lifecycle`, `/ukgeo perf detail`, and `/ukgeo perf reset` match completed statuses, and review `docs/performance/P0_BASELINE_REPORT.md`.
 
 ---
 
@@ -1378,7 +1375,8 @@ Append newest entries at the top. Every code commit for this programme should ha
 
 | Date | Commit | Work item | Summary | AI verification | Human verification |
 |---|---|---|---|---|---|
-| 2026-12-06 | Pending (`perf(ukgeo): add generation queue and stage metrics`) | P0.1–P0.3 | Added planner queue/executor saturation metrics, full lifecycle stage transitions (`STRUCTURE_STARTS`..`FULL`..`PACKET_SENT`), detailed subphase/tile-I/O/biome/cache counters gated by `-Dukgeo.detailedPerfMetrics`, `/ukgeo perf {lifecycle,detail,reset}`, and `PerfInstrumentationTest`. | Passing (`./gradlew test`, `test -Dukgeo.detailedPerfMetrics=false`, `check`) | Not tested |
+| 2026-12-06 | Pending (`test(ukgeo): add reproducible chunk benchmark fixtures`) | P0.4–P0.5 | Added `BenchmarkWorkloads`, `ChunkParitySnapshot`, `BenchmarkFixtureTest`, frozen synthetic/GB workload coordinates, `synthetic_parity_baseline.txt`, `-Dukgeo.*` test property forwarding in `build.gradle`, and `docs/performance/P0_BASELINE_REPORT.md`. | Passing (116 tests `detailedPerfMetrics=true/false`, 3-repeat synthetic benchmarks, GB non-river cave pilot; active-server GB river run `Blocked` offline) | Not tested |
+| 2026-12-06 | `d9cd855d64` | P0.1–P0.3 | Added planner queue/executor saturation metrics, full lifecycle stage transitions (`STRUCTURE_STARTS`..`FULL`..`PACKET_SENT`), detailed subphase/tile-I/O/biome/cache counters gated by `-Dukgeo.detailedPerfMetrics`, `/ukgeo perf {lifecycle,detail,reset}`, and `PerfInstrumentationTest`. | Passing (`./gradlew test`, `test -Dukgeo.detailedPerfMetrics=false`, `check`) | Not tested |
 | 2026-12-06 | — | Programme created | Initial plan derived from the supplied UKGeo performance audit. No repository code or runtime data changed by creating this document. | Not run | Not tested |
 
 ---

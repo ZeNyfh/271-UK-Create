@@ -206,11 +206,20 @@ class PerfInstrumentationTest {
             lakeRelease.countDown();
             assertEquals(70, l1.get(5, TimeUnit.SECONDS));
             long lakeWait = l2.get(5, TimeUnit.SECONDS);
-            assertTrue(lakeWait > 0L, "contended LakeSurface resolve should propagate lock wait");
+            if (TileIoMetrics.ENABLED) {
+                assertTrue(lakeWait > 0L, "contended LakeSurface resolve should propagate lock wait");
+            } else {
+                assertEquals(0L, lakeWait);
+            }
         }
         LakeSurface.MetricsSnapshot ls = lake.metricsSnapshot();
-        assertTrue(ls.planeResolves() >= 1L);
-        assertTrue(ls.planeLockWaitNanos() > 0L);
+        if (TileIoMetrics.ENABLED) {
+            assertTrue(ls.planeResolves() >= 1L);
+            assertTrue(ls.planeLockWaitNanos() > 0L);
+        } else {
+            assertEquals(0L, ls.planeResolves());
+            assertEquals(0L, ls.planeLockWaitNanos());
+        }
         lake.resetMetrics();
         assertEquals(0L, lake.metricsSnapshot().planeResolves());
     }
