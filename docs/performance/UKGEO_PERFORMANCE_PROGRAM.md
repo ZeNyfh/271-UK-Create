@@ -1,0 +1,1382 @@
+# UKGeo Performance, Chunk Throughput & Aircraft Reliability Programme
+
+> **Purpose:** This is the living implementation plan for improving UKGeo generation throughput and investigating aircraft rubberbanding. Cursor (or another coding agent) should use it as the work queue, implement the safe work in small increments, run the stated verification, commit completed increments to `main`, and update this document in the same commit. The document must distinguish what the AI has inspected or tested from what a human has actually run and approved.
+>
+> **Operating principle:** Preserve generated terrain and gameplay behaviour unless a task is explicitly designated as a separately approved world-generation change. Performance claims must come from repeatable measurements, not code intuition.
+
+---
+
+## 0. Living status board
+
+**Last audit basis:** UKGeo performance audit supplied on 2026-12-06.  
+**Audit source revision:** `6623d9191996bee7b89d8d4f28798d90fb731d4f` (`main` at the time of the audit).  
+**Runtime examined by audit:** dedicated server, Minecraft 1.21.1, NeoForge 21.1.234, UKGeo 2.11.4.  
+**Current programme state:** Not started from this plan. The audit findings below are evidence to re-check against the current checkout before implementation; they are not a claim that any task in this plan has already been completed.
+
+### 0.1 Overall progress
+
+| Workstream | Implementation | AI verification | Human verification | Commit / notes |
+|---|---|---|---|---|
+| P0 — Baseline instrumentation and reproducible benchmark | Not started | Not run | Not tested | — |
+| P1 — Exact water-planning fast paths | Not started | Not run | Not tested | — |
+| P2 — Biome X/Z reuse | Not started | Not run | Not tested | — |
+| P3 — Cave and cleanup passes | Not started | Not run | Not tested | — |
+| P4 — Lossless data packaging and reader improvements | Not started | Not run | Not tested | — |
+| P5 — Queue, concurrency and travel-prefetch policy | Not started | Not run | Not tested | — |
+| P6 — Conditional derived GIS fields | Deferred | Not run | Not tested | Only proceed when profiling justifies a specific field |
+| P7 — Block-write experiments | Deferred | Not run | Not tested | Separate experiment; existing fast writer already handles initial terrain and ores |
+| R1 — Aircraft rubberbanding diagnosis | Not started | Not run | Not tested | Must compare pre-generated and first-visit routes |
+
+### 0.2 Status vocabulary — do not collapse the verification columns
+
+Use these exact values in the tables above and in each work item:
+
+- **Implementation:** `Not started`, `In progress`, `Implemented`, `Blocked`, or `Deferred`.
+- **AI verification:** `Not run`, `Passing`, `Failing`, or `Blocked`.
+- **Human verification:** `Not tested`, `Passed`, `Failed`, or `Not applicable`.
+
+Interpretation:
+
+1. `Implemented` means code has been changed; it does **not** mean the change is correct or fast.
+2. `AI verification: Passing` requires the agent to list the exact commands/tests/fixtures it ran and their results. A source-code review alone is not a passing test.
+3. `Human verification: Passed` may only be set after the user or another human explicitly confirms the stated manual test. The coding agent must **never** infer, assume, or self-assign human approval.
+4. Keep a work item `Implemented` / AI `Passing` / human `Not tested` until a person performs the manual check.
+5. If a test cannot be run, report `Blocked` or `Not run`, explain why, and do not describe the item as verified.
+6. `Not applicable` is only for a genuinely non-user-visible item, with a short explanation. It is not a way to skip a failed test.
+
+### 0.3 Work-item record format
+
+For every work item, maintain:
+
+- Implementation, AI-verification and human-verification states.
+- Files changed.
+- Commit SHA(s), with one logical change per commit wherever practical.
+- Exact automated commands and tests executed.
+- Benchmark before/after numbers, workload, warm/cold state, machine, JVM and configuration.
+- Parity evidence for output-preserving changes.
+- Remaining risks, limitations and follow-up actions.
+- A concise human test instruction, even when the item is expected to be AI-verifiable.
+
+Do not write “verified” without saying **who/what** verified it, **how**, and against **which revision/data/configuration**.
+
+---
+
+## 1. Instructions to the coding agent
+
+The following rules apply to every implementation session. They are part of the requirements, not optional suggestions.
+
+### 1.1 You are authorised to commit to `main`
+
+The repository owner has explicitly permitted iterative commits directly to `main` for this programme.
+
+- Work on the repository's current `main` branch and make small, reviewable commits.
+- Before starting, inspect `git status`, current branch, latest commit and remotes. Confirm the working tree is clean before changing files.
+- If there are pre-existing uncommitted changes, do not overwrite, reset, discard, stash or otherwise manipulate them. Stop and report the exact conflict so the owner can decide what to do.
+- Synchronise with the remote only through a safe fast-forward operation when the working tree is clean. Do not force-push, amend published commits, rewrite history, or use destructive reset/clean commands.
+- Do not make a single enormous “performance improvements” commit. Prefer one commit per logically complete work item or closely related small group.
+- Include tests and the updated programme status in the relevant implementation commit.
+- Use descriptive commit messages, for example `perf(ukgeo): defer river index until fallback`.
+- After each commit, record its full or unambiguous short SHA in this document and verify that the working tree is clean.
+- If a work item reveals an unrelated bug, record it separately rather than silently expanding the scope.
+
+### 1.2 Work autonomously, but keep the work bounded
+
+- Start with P0 and P1. Do not jump to scheduler rewrites, new GIS layers, cave algorithm redesigns or bulk section writes before the required evidence exists.
+- Implement output-preserving work without asking for approval for every small code change, provided it stays inside the requirements here and passes the stated checks.
+- Keep each change independently reviewable and, where useful, behind a small configuration or diagnostic switch. Do not add permanent user-facing configuration options merely to make a temporary experiment easy.
+- When a stage passes its AI checks, commit it, update this file and move to the next unblocked stage. Do not stop after every commit to ask permission.
+- Do stop before any change that intentionally alters terrain geometry, biome assignments, cave shape, river widths/water levels, dataset geography, saved-world semantics, or gameplay behaviour. Propose the exact change and its visual consequences first; mark it `Deferred` pending explicit owner approval.
+- If the evidence contradicts this audit, update the finding and plan rather than forcing the implementation to match the old report.
+
+### 1.3 Required safety rules
+
+- Never run a stress test, regeneration, Chunky job, benchmark or experimental JAR against the live production world/server. Use a disposable world and a read-only copy/reference of the exact active dataset.
+- Never alter the live server configuration, live world, live dataset, or deployment as part of this coding programme.
+- Never delete generated world data or pre-generated chunks.
+- Never change terrain output to improve a benchmark while claiming an output-preserving optimisation.
+- Never switch the manifest to the packed river copies currently identified in the audit. The sampled packed copies are not byte/value-equivalent to the active loose layers.
+- Never enable the dormant cave-seal helper, alter cave thresholds, change lattice alignment, switch double arithmetic to float, or change scan ordering as a supposedly safe optimisation.
+- Do not blindly increase worker count, prefetch reach, ticket caps, cache sizes or parallelism. Measure first.
+- Do not add a dependency/mod as a substitute for measuring the existing bottleneck. Test candidate mods individually in a disposable copy of the exact modpack.
+- Do not add high-volume per-block logging to scored runs. Use counters, sampled events, JFR and external traces.
+- Do not claim aircraft rubberbanding is fixed solely because chunk-generation throughput increased.
+
+### 1.4 Before each work item
+
+1. Read this document from the beginning, including the latest status and change log.
+2. Inspect current `main`, `git status`, relevant source, tests and build configuration.
+3. Reconfirm that the files and method names in the audit still exist and have not materially changed.
+4. Identify the smallest change that satisfies the work item.
+5. Write down the expected output invariants and the tests that will prove them.
+6. Record a baseline measurement before changing code if the work item is performance-related.
+7. Implement, test, inspect the diff, update this document, then commit.
+
+### 1.5 After each work item
+
+1. Run all focused tests plus relevant existing regression tests.
+2. Run the project build/check tasks that are practical in the current environment. Discover the actual Gradle task names rather than assuming them.
+3. Inspect the final diff for unrelated edits, formatting churn, accidental data changes and changes to generated files.
+4. For performance work, compare the same workload with the same seed, data bundle, server settings and machine. Include multiple repeats and distributions, not one best run.
+5. Record output parity (or explicitly state why it is not yet available).
+6. Update the status board and the work-item record in this document.
+7. Commit code, tests and this document together.
+8. Continue to the next eligible work item.
+
+### 1.6 How to handle incomplete verification
+
+If a test requires a running Minecraft client, a dedicated server, a real aircraft, a human visual inspection, or data not available in the local environment:
+
+- Complete all available source-level and automated checks.
+- Mark AI verification accurately; do not mark an unavailable test as passing.
+- Leave human verification as `Not tested`.
+- Add a clear manual test with exact setup, route/coordinates, expected observation and failure conditions.
+- Continue with other independent output-preserving work where safe.
+
+---
+
+## 2. Audit baseline and system context
+
+This section records the supplied 2026-12-06 audit. These values are **audit-reported evidence**, some of which comes from historical sessions. Reconfirm them when setting up the first reproducible baseline.
+
+### 2.1 Runtime examined
+
+| Item | Audit-reported value |
+|---|---|
+| Minecraft | 1.21.1 |
+| NeoForge | 21.1.234 |
+| UKGeo | 2.11.4 deployed JAR; audit said it matched the local built JAR by SHA-256 |
+| Create | 6.0.10 |
+| Create: Aeronautics | 1.3.2 |
+| Sable | 2.0.6 |
+| Dedicated host CPU | Ryzen 7 5825U, 8 physical cores / 16 threads |
+| Storage | SATA SSD |
+| Java heap | 8 GiB G1 heap |
+| Planner workers | 6 dedicated workers |
+| Nested planner parallelism | Off |
+| Server view distance | 10 |
+| Server simulation distance | 8 |
+| UKGeo world settings | `ukgeo:heightmap`, `ukgeo:uk_high` |
+| Build height | Y −128 through 639 |
+| Sea level | 64 |
+| Highland smoothing radius | 20 |
+| River widen radius | 0 |
+| River carve depth | 4 |
+| World seed | `-2497759359217841512` |
+| Dataset root | `uk_world_data` on the dedicated server; `data_root` blank in common config |
+
+Do not assume the currently running server still has these exact values. Re-read the actual configuration and JAR hashes before a deployment recommendation.
+
+### 2.2 Historical throughput and timing evidence
+
+| Run / evidence | Audit-reported result | What it does and does not mean |
+|---|---|---|
+| Dedicated server Chunky run | 4,225 chunks in 124 seconds = **34.1 Chunky chunks/s** | Useful historical throughput reference; not equal to request-to-FULL or request-to-client-ready throughput |
+| Slow-fill warnings in that run | 72 events; median queue wait **709 ms**, plan **46 ms**, apply **4.6 ms** | This is a slow-only sample, not the median of all chunks |
+| Older eight-worker measurement | 29.1 Chunky/s sampled median; cumulative fill 94.6 ms, queue 46.2 ms, plan 40.5 ms, water 34.9 ms, ore 3.7 ms, apply 6.8 ms, noise caves 9.6 ms | Separate historical session; not a matched worker-count benchmark |
+| Recent-ring p99 in older session | Fill 697 ms; queue 611 ms | p99 of that recent sample ring, not an all-time or FULL-status p99 |
+| GC log | 505 pauses; about 2.9 ms median, 81 ms p95, 114 ms max | Not aligned to an aircraft flight trace |
+
+**Important:** water planning was the largest specifically measured work bucket in the historical planner timing. The water timer did not include the eager river-index build or `finishWaterPlanning()`. Cave cleanup also includes passes outside the reported noise-cave timer. Do not compare these buckets as if they represent every cost in a complete chunk lifecycle.
+
+### 2.3 Flight demand estimates
+
+The audit estimates that a first-visit flight at 50 blocks/s and view distance 10 can demand approximately:
+
+| Disjoint cold flights | FULL demand cardinal / 45° | NOISE frontier cardinal / 45° | Suggested FULL target with ~20% headroom cardinal / 45° |
+|---|---:|---:|---:|
+| 1 | 78 / 108 per second | 91 / 126 per second | 94 / 130 per second |
+| 2 | 156 / 217 per second | 181 / 252 per second | 188 / 260 per second |
+| 3 | 234 / 325 per second | 272 / 378 per second | 282 / 390 per second |
+| 4 | 313 / 433 per second | 363 / 504 per second | 375 / 520 per second |
+
+These are ticket/status-geometry estimates, not measured rates. Overlap, existing chunks, diagonals, client tracking, status dependencies, scheduling and prefetch all affect actual work. The old 34.1 Chunky/s figure is not a directly comparable metric. Treat these figures as workload hypotheses to instrument, not guaranteed demand.
+
+### 2.4 Key architecture notes to preserve
+
+- UKGeo builds a `ChunkTerrainPlanner` plan asynchronously, then applies planned terrain/water/ore work through Minecraft's generation lifecycle.
+- The live configuration does not run the delegate's noise fill. Vanilla delegate carvers remain enabled; UKGeo deep carvers and delegated noise caves are off.
+- The generation lifecycle includes BIOMES, NOISE planning/application, SURFACE, CARVERS, FEATURES, lighting, FULL promotion, saving and client delivery. Completion of `fillFromNoise` is not the same as a FULL chunk, and FULL is not the same as client-ready.
+- Initial terrain (including river blocks) and ore placement already use the existing fast section writer when `FAST_SECTION_WRITES` is on.
+- The planner uses an unbounded six-thread work queue in the audited configuration.
+- `TravelChunkPrefetch` issues tickets capable of requesting FULL-level generation; it does not directly send chunks to clients or bypass the generation pipeline.
+- `PackedRegionTileReader` uses partial positional `FileChannel` reads, not memory mapping. Do not reintroduce whole-region payload caching; the existing rationale cites humongous allocation/GC pauses.
+- `TileCache` uses concurrent maps and in-flight future de-duplication with approximate unordered eviction, not LRU.
+- `sampleMargin()` was verified as `max(max(16, 96), 20) + 0 + 4 = 100`, not a sum of the radii. The corresponding height window is 216×216 shorts (93,312 bytes).
+
+---
+
+## 3. Programme-wide correctness and performance requirements
+
+These requirements apply to every stage.
+
+### 3.1 Determinism and output parity
+
+For work labelled **output-preserving**, the new implementation must produce the same observable generation result as the old implementation for pinned inputs. At minimum, compare as applicable:
+
+- Block states and block positions.
+- River water surfaces, river bed elevations, bank materials and river shapes.
+- Lake coverage, lake planes, edge distances and water/shore blocks.
+- Biome palette entries at all quart Y values.
+- Cave mask, carved block positions, cave fluids and fluid boundary ticks.
+- Ore placement and vein/filler cleanup results.
+- Heightmaps, section non-air/fluid counts and other stage-visible chunk metadata.
+- Chunk-edge behaviour and seams across tile/chunk/region boundaries.
+
+Use the same seed, exact dataset bytes, configuration, mod versions and relevant generation stage. Use fresh disposable worlds where prior saved chunks could mask generation differences.
+
+A hash comparison is useful for large fixtures, but preserve a diagnostic diff that reports the first differing positions and categories. Do not rely only on a single final chunk hash if an intermediate stage changes what a later stage can observe.
+
+### 3.2 Performance measurement
+
+For each performance claim, report:
+
+- Hardware, OS, Java version/JVM flags, mod versions and dataset identity/hash.
+- Seed, workload, chunk coordinates/route, duration and number of repeats.
+- Process-cold vs process-warm decoded cache, and whether OS page cache was warm. Do not flush the live host's page cache.
+- Number of chunks requested, number reaching each relevant status (especially NOISE and FULL), and number becoming client-ready where measurable.
+- Mean, median, p95 and p99; throughput as completed chunks/second over a fixed interval.
+- Planner queue wait separately from plan service and apply time.
+- Water subphases, cave subphases, biome timing, SURFACE/CARVERS/FEATURES timing where practical.
+- Worker utilisation and blocked time, queue depth and oldest queued age.
+- Allocated bytes per chunk, GC pause distributions, heap occupancy and retained cache sizes.
+- Disk read latency/bytes, decoded tile loads/waits/hits, and cache eviction counts.
+- Server MSPT/TPS and aircraft corrections on a common timeline for flight tests.
+
+Use at least three repeats for scored comparisons. For sustained flight and pre-generation tests, warm up before scoring and run a stable 10–15-minute window; long pre-generation tests may need 30–60 minutes. Report variance and outliers. Avoid relying on a single best run.
+
+### 3.3 Performance success is not just lower per-chunk time
+
+The main objective is sustainable **completed FULL chunks/s** under the required simultaneous workload, without an increasing queue backlog or severe tail latency. A faster planner that overloads a later stage is not an end-to-end win. A higher Chunky progress number that counts a different status is not proof that aircraft receive chunks earlier.
+
+### 3.4 Compatibility
+
+- Keep old dataset bundles readable unless a separately approved migration explicitly changes that contract.
+- Optional derived fields must have metadata describing encoding, source fingerprint, algorithm/version, resolution, caps and fallback behaviour.
+- Missing/invalid optional fields must take the established compatible runtime path, not silently return misleading zero values.
+- Keep NeoForge-specific section and palette semantics. A vanilla class's apparent API behaviour is not proof of behaviour under the deployed NeoForge patch.
+- Preserve asynchronous execution, generation accessors, retrogen behaviour and multi-world isolation.
+
+---
+
+## 4. P0 — Baseline instrumentation and reproducible benchmark
+
+**Priority:** Mandatory foundation.  
+**Dependencies:** None.  
+**Audit estimate:** 8–14 engineering hours, excluding benchmark wall time.  
+**Files likely involved:**
+
+- `UkGeoChunkGenerator.java`
+- `ChunkTerrainPlanner.java`
+- `UkGeoVegetationBiomeSource.java`
+- `TileCache.java`
+- `TravelChunkPrefetch.java`
+- `UkGeoCommands.java`
+- A disposable benchmark harness/script under an appropriate `mods/ukgeo` test or scripts directory.
+
+### P0 objective
+
+Create trustworthy measurements that distinguish generation stages, queue saturation, FULL promotion and delivery. Preserve terrain output exactly. The existing `/ukgeo perf` summaries are useful but do not expose enough lifecycle detail to explain the flight problem.
+
+### P0.1 Planner queue measurements
+
+Add low-overhead counters/histograms for:
+
+- Planner task submissions.
+- Queue depth at submission and at sampling intervals.
+- Oldest queued task age.
+- Submit-to-worker-start wait time.
+- Plan execution/service time.
+- Apply handoff delay and apply time.
+- Completed, failed, cancelled and retried tasks.
+- Number of active planner workers and time spent blocked on tile/cache/lake waits where measurable.
+
+Requirements:
+
+- Use the real executor implementation and its supported queue metrics. Do not assume/cast to `ThreadPoolExecutor` without proving the executor type.
+- Do not introduce a contended global atomic increment for every inner-loop operation if sampled/coarser counters will answer the question.
+- Preserve the existing ring-buffer semantics and explain its sample window. Increase capacity only if measurement demonstrates that the current 256-sample ring loses relevant data.
+- Make clear whether a counter represents requests, started tasks, completed tasks or status promotions.
+
+### P0.2 Generation lifecycle and status timing
+
+Instrument request-to-status transitions where accessible:
+
+- Request/creation time.
+- BIOMES completion.
+- NOISE task queued, started and completed.
+- SURFACE completion.
+- CARVERS completion.
+- FEATURES completion.
+- FULL promotion.
+- Chunk ready/handed to the packet pipeline.
+- Client acknowledgement or client availability, if a reliable client-side harness can provide it.
+
+Do not claim server-side FULL means client-ready. If an event cannot be observed safely from UKGeo, document the gap and use an external test harness/log rather than fabricating a metric.
+
+### P0.3 Split relevant hot-path timing
+
+Add separate, bounded timers/counters for:
+
+- River-index build.
+- Surface-grid construction and bathymetry.
+- `computeSurfaceWaterShape` branches: effective lake, river, lake bank, coast/ocean and other fallback.
+- `finishWaterPlanning()`.
+- BIOME resolver work and woodland softener.
+- Cave top detection, density-grid build, interpolation/candidate selection, cave writes, aquifer classification, vein cleanup scan 1, vein cleanup scan 2 and stray-water cleanup.
+- Tile cache hit, loader invocation, in-flight waiter, physical read and decode time where practical.
+
+Instrumentation must be optional or inexpensive enough that a comparison can establish its overhead. Include a way to run a scored benchmark with detailed subphase measurement disabled if the instrumentation materially distorts results.
+
+### P0.4 Reproducible benchmark setup
+
+Create or document a repeatable test harness using the audited seed:
+
+`-2497759359217841512`
+
+Use a disposable world and the exact active server data bundle or a cryptographically verified copy. The local repository data directory was not a faithful runtime mirror of the active live river payload; do not use it as a substitute without proving byte equality.
+
+Initial fixed workload regions from the audit:
+
+| Workload | Approximate coordinate / region | What it exercises |
+|---|---|---|
+| Thames river | `(6442, 12373)` | River planning and station data |
+| Prior pregen area | `(-8000, 10700)` | Existing comparison area; reconfirm feature coverage |
+| Mountain | `(-13344, -34288)` | Steep terrain and mountain river/bank behaviour |
+| Lough Neagh | `(-26254, -14832)` | Lake coverage, edge and lake-plane work |
+| Spawn / mixed | `(-26301, -14619)` | Mixed terrain/feature path |
+| Vale of Glamorgan | `(-11960, 12915)` | Sulfur-specific and cave/vegetation cases |
+| Coast/offshore | Select and freeze explicit positions | Ocean/land transitions and shore shaping |
+| Woodland | Select and freeze explicit positions after a pilot | Woodland edge softening and biome reuse |
+| Cave-heavy | Select and freeze explicit positions after a pilot | High cave candidate/cleanup workload |
+
+For cave and woodland, conduct a pilot to rank candidate chunks by actual candidate/edit count or vegetation work, then freeze coordinate lists before scored runs. Do not pick new “interesting” chunks for every run.
+
+### P0.5 Baseline deliverable
+
+Produce a committed benchmark report containing:
+
+- Exact source/JAR commit and SHA-256.
+- Dataset manifest and relevant payload identity/hashes.
+- Server configuration and JVM flags.
+- Workload definitions and commands.
+- At least three repeat results for the baseline workloads.
+- Stage and queue distributions.
+- A clear statement of which endpoints are measured and which are not.
+- A separate aircraft measurement plan, even if no client-side automation is available yet.
+
+**P0 acceptance criteria**
+
+- [ ] Metrics distinguish queue wait from plan service and apply time.
+- [ ] Metrics do not describe Chunky chunk counts as FULL throughput.
+- [ ] At least one fixed river, lake, mountain, woodland and cave workload can be repeated.
+- [ ] The exact data bundle used by the benchmark is recorded.
+- [ ] No benchmark was run against the live production world/server.
+- [ ] Baseline report includes distributions and three repeat measurements.
+- [ ] No generated output changes in the instrumented build.
+
+**P0 status record**
+
+- Implementation: `Not started`
+- AI verification: `Not run`
+- Human verification: `Not tested`
+- Commit(s): —
+- Files changed: —
+- Commands/tests/results: —
+- Benchmark report: —
+- Human test: Run the documented fixed workloads on a disposable server and confirm the recorded counts/timings correspond to actual completed statuses.
+
+---
+
+## 5. P1 — Exact water-planning fast paths
+
+**Priority:** Highest initial implementation priority after P0.  
+**Dependencies:** P0 baseline (at least enough counters to prove the work is removed).  
+**Audit estimate:** 10–18 engineering hours.  
+**Likely files:**
+
+- `UkGeoChunkGenerator.java`
+- `ChunkTerrainPlanner.java`
+- `RiverBankFit.java`
+- `LakeSurface.java`
+- Existing river/lake tests, including `RiverPlanningTest`, `RiverStationTileTest` and `LakeSurfaceTest` where present.
+
+### P1 objective
+
+Remove repeated spatial work that has no effect on the resulting plan. Preserve all current river/lake/coast geometry, fallback semantics, tie-breaking and output values.
+
+### P1.1 Remove unused nearest-mask coordinate recovery on finite baked-distance hits
+
+Audit finding:
+
+- The finite `nearestRiver()` path can find a valid baked distance within the runtime corridor, read nearest width, then call `nearestRiverMaskCell()` to recover nearest mask X/Z.
+- The returned `nearestX` / `nearestZ` values on `RiverDistance` were traced in the audit and reported to have no consumers in planning, classification or debug paths.
+
+Implementation requirements:
+
+1. Reconfirm the complete current call graph and all reads of the returned coordinate fields. Search the entire repository, not just the original call site.
+2. Remove the nearest-mask coordinate scan only from the valid finite-distance fast path if the coordinates truly have no observable consumer.
+3. Preserve `found()`, distance, width, sentinel handling, range handling and the existing fallback algorithm.
+4. Preserve the fallback's distance score and tie order exactly.
+5. Do not conflate “finite distance” with “complete data”: a finite distance with missing nearest-width data currently has a separately reported correctness concern. Do not silently reinterpret zero width in this task.
+6. Add instrumentation for finite hits and the number of nearest-mask scans before/after.
+
+Required tests:
+
+- Finite distance in the centre of a valid river corridor.
+- Finite distance near the edge of the 30-block runtime radius.
+- Off-mask positions.
+- Sentinel distance 255.
+- Missing distance tile.
+- Missing width tile.
+- Out-of-coverage/no-data positions.
+- Equal-distance/tie cases for fallback.
+- Chunk/tile/region boundaries.
+
+**Expected result:** exact same river distance/width/plan outputs for all pinned cases, with no coordinate-recovery scan on the finite path.
+
+### P1.2 Build the large river index lazily
+
+Audit finding:
+
+- The active river index samples a 112×112 halo (12,544 mask positions) plus width/temporary records.
+- It is built before the surface timer and can be built for chunks that never use its fallback path.
+- The index is only used on the fallback path in the audited code.
+
+Implementation requirements:
+
+1. Trace all index consumers and confirm no hidden eager dependency.
+2. Defer index construction until the first call genuinely enters the fallback path that needs it.
+3. Build it at most once for the relevant planning context; preserve thread safety and lifetime boundaries.
+4. Preserve scan bounds, ordering, width selection and tie-breaking exactly.
+5. Avoid a synchronization design that causes multiple threads to build the same index or blocks unrelated planning unnecessarily.
+6. Add counters for index requested, built, skipped, build time, mask probes and fallback caller/reason.
+7. Preserve compatibility with incomplete/older bundles and missing tiles.
+
+Required tests:
+
+- A chunk with no river fallback must not build the index.
+- A chunk that needs fallback must build it and return the same answer as the eager implementation.
+- Concurrent requests must not corrupt or duplicate index construction beyond the explicitly accepted design.
+- Missing-layer and out-of-range fallbacks must remain correct.
+
+**Expected result:** zero index builds for chunks that do not need fallback; identical fallback outputs where it is needed.
+
+### P1.3 Low-risk lake-search pruning
+
+Audit findings:
+
+- `nearestEffectiveLake()` scans disks up to radius 32, and can be invoked for neighbouring columns whose searches overlap.
+- It can call `contains()` before rejecting a candidate that cannot beat the current best distance.
+- `nearestLakeEdge()` scans up to 1,793 positions even when the centre is not in a lake; for a dry centre it can ultimately return edge distance zero.
+- Cold lake component plane work can flood-fill/sort and serialize on a synchronized method.
+
+Implementation requirements, in this order:
+
+1. Prove the exact current candidate ordering and equal-distance tie policy.
+2. Where a candidate's distance cannot improve the best result, reject it before calling expensive `contains()` only if equal-distance candidates cannot win by the original tie rule.
+3. Return the existing exact dry-centre result immediately in `nearestLakeEdge()` if the current semantics guarantee zero for a dry centre. Confirm that the centre classification uses the exact same effective-lake rules.
+4. Record per-caller scan counts, `contains()` calls, early exits and cold component-plane build/wait time.
+5. Only after the simple exact changes, consider a chunk-local coverage window. The audit suggested an 80×80 halo as a candidate; calculate the exact needed dimensions from all consumers rather than hardcoding a guessed radius.
+6. Do not eagerly compute raw terrain fallback Y when a valid plane already supplies the required value.
+
+Do not change lake ownership, source detection, rounded 4-block shore cells, component flood-fill, lower-decile plane calculation or equal-distance order in this task.
+
+### P1.4 Exact ocean/land shore short-circuits
+
+Audit findings:
+
+- Ocean coarse probes can be 441 per column at radius 96/step 8, with up to 289 refinement probes on a hit.
+- Land coarse probes can be 49 per column at radius 16/step 4, with up to 81 refinement probes on a hit.
+- On the deployed shore formula, when `rawY - sea >= 40`, the land-shore operation is identity.
+
+Implementation requirements:
+
+1. Confirm the exact active formula and any configuration dependencies.
+2. Add the exact no-op height short-circuit only where the original operation is mathematically identity.
+3. Add a cheap exact “no opposite class in the relevant halo” check only if it can prove no search result exists; do not use a probabilistic/undersized sample.
+4. Keep raw, despiked and already-shaped height paths distinct; do not feed shaped values into an operation that historically uses raw terrain.
+5. Preserve phase, coarse probe positions and refinement order for actual shoreline hits.
+6. Count probes and early-outs separately for ocean and land paths.
+
+### P1.5 Water cache/window follow-up — conditional
+
+The audited shared `WaterShapeCache` stores boxed keys/values for samples, distances, shapes and slopes. Top-level shapes/slopes are often queried once per core coordinate; surface-grid construction and cold lake-plane source callbacks do not share all of this cache. Nested column parallelism currently gives each column a separate cache, losing cross-column reuse.
+
+Do not build a large cache by default. After P1.1–P1.4, use P0 counters and JFR to identify repeated keys or overlapping reads. If justified:
+
+- Prefer a small chunk-local primitive window for the river mask/width/order and a separate bounded raw-height/coverage memo.
+- Bound the memory by a known halo and primitive arrays.
+- Preserve the same tile and fallback semantics.
+- Avoid per-column isolated caches if they destroy useful cross-column reuse.
+- Measure memory, CPU and hit rate before retaining the change.
+
+### P1 acceptance criteria
+
+- [ ] The finite river-distance fast path no longer does an unused nearest-mask coordinate scan.
+- [ ] The river index is not constructed for chunks that never enter a fallback that requires it.
+- [ ] Fallback still works for sentinel, missing and out-of-range data.
+- [ ] Lake and shore early-outs are proven exact and preserve tie/order behaviour.
+- [ ] Existing river/lake regression tests pass.
+- [ ] New boundary/missing-layer tests pass.
+- [ ] Pinned old/new plan comparisons are identical for river, lake, ocean and mixed cases.
+- [ ] Water subphase counters show the intended probes/searches have been removed.
+- [ ] Three-repeat benchmarks show the effect without regressing other workloads.
+
+**P1 status record**
+
+- Implementation: `Not started`
+- AI verification: `Not run`
+- Human verification: `Not tested`
+- Commit(s): —
+- Files changed: —
+- Commands/tests/results: —
+- Output parity report: —
+- Before/after results: —
+- Human test: Regenerate the pinned river, lake and coastal fixtures in a disposable world; inspect water surfaces, bank transitions and chunk/tile seams.
+
+---
+
+## 6. P2 — Reuse X/Z-only biome classification
+
+**Priority:** High; implement after or alongside P1 if the work is cleanly separable.  
+**Dependencies:** P0 instrumentation; no requirement to replace Minecraft's biome population pipeline.  
+**Audit estimate:** 6–12 engineering hours.  
+**Likely files:**
+
+- `UkGeoVegetationBiomeSource.java`
+- `WoodlandEdgeSoftener.java`
+- Optionally `geo/UkGeoReference.java` if a coordinate helper is genuinely hot and the change remains bounded.
+
+### P2 objective
+
+Avoid recomputing the same horizontal terrain/vegetation/river/woodland classification for every quart-Y sample while preserving the existing Y-dependent underground biome precedence and engine lifecycle.
+
+### P2.1 Facts established by the audit
+
+- A typical new chunk has 48 vertical sections in the audited world, each containing a 4×4×4 biome palette.
+- `createBiomes()` / `fillBiomesFromNoise()` consequently performs 3,072 resolver calls for a chunk.
+- Only 16 distinct quart X/Z columns are involved; each is sampled at 192 quart-Y positions.
+- Most of the classification — height, BNG coordinate mapping, river membership, mountain class, vegetation voting, forest expansion, woodland edge and geographic remaps — depends only on X/Z.
+- Underground precedence still depends on Y. The underground noise itself is 2D, but only 44 of the 192 Y samples per quart column can pass the current underground eligibility gate at the audited cutoff.
+- `smoothedBiomeClass()` can sample five cells and allocate a 256-entry vote array.
+- `WoodlandEdgeSoftener` can visit 624 positions across 12 rings at 4-block intervals.
+
+The theoretical all-woodland bound was 1.92 million neighbour-sample calls without reuse versus 9,984 with one X/Z classification per quart column. This is a worst-case model, not a measured typical-world saving.
+
+### P2.2 Cache design requirements
+
+1. Trace the full `getNoiseBiome()` path and extract the smallest pure X/Z-only result that can safely be reused.
+2. Keep Y-dependent underground checks and precedence outside the surface-classification cache. Preserve exactly when the underground branch is evaluated and its tie/threshold behaviour.
+3. Prefer a bounded per-chunk resolver-scope or worker-local cache with at least the 16 distinct quart X/Z entries needed by the vanilla loop. The section loop interleaves vertical samples, so a one-entry “last column” cache is insufficient.
+4. Key or scope the cache so it cannot leak between biome-source instances, datasets, worlds or different settings.
+5. Preserve async execution and thread safety. Do not assume all calls occur on one thread unless proved for all supported paths.
+6. Preserve retrogen accessors and arbitrary external biome-source callers. Do not replace or override `createBiomes()` in the first implementation.
+7. Ensure cache misses are correct if query order is random, repeated, concurrent or non-monotonic.
+8. Bound retained memory and avoid global caches requiring complex invalidation.
+
+### P2.3 Optimise the five-sample class vote only if parity is exact
+
+The current vote tie behaviour reported by the audit is important:
+
+- The centre's class is preferred on a tie.
+- Otherwise the lowest class ID that strictly beats the centre is selected.
+
+If replacing the per-call 256-entry vote array with a small primitive structure or another allocation-free method:
+
+- Preserve counts and exact tie order.
+- Handle every valid class ID, including reserved/unknown IDs.
+- Add tests for all tie patterns and boundaries.
+- Do not change the smoothing neighbourhood or weights as part of this optimisation.
+
+### P2.4 Tests
+
+Compare the new and old resolver for every quart-Y sample in pinned fixtures covering:
+
+- Woodland and woodland edge.
+- Ocean and coast.
+- Mountains/highlands.
+- River corridors and river-adjacent terrain.
+- Sulfur regions.
+- Underground-eligible Y and non-eligible Y.
+- Build-height boundaries and retrogen paths where supported.
+
+Also test:
+
+- Randomised X/Y/Z query order.
+- Repeated queries.
+- Concurrent calls.
+- Multiple biome-source instances/datasets.
+- A cache capacity smaller than the entire world but large enough for the chunk resolver's working set.
+
+### P2 acceptance criteria
+
+- [ ] Surface X/Z classification is calculated no more than once per cache key/scope.
+- [ ] Underground precedence and all Y-dependent checks remain unchanged.
+- [ ] No `createBiomes()` lifecycle override is introduced in the first patch.
+- [ ] Every pinned quart-Y biome value is identical to the prior implementation.
+- [ ] Random-order and concurrent tests pass.
+- [ ] Allocation and biome-stage timing are measured before/after.
+- [ ] The cache remains bounded and isolated across worlds/data sources.
+
+**P2 status record**
+
+- Implementation: `Not started`
+- AI verification: `Not run`
+- Human verification: `Not tested`
+- Commit(s): —
+- Files changed: —
+- Commands/tests/results: —
+- Biome parity report: —
+- Before/after results: —
+- Human test: Generate the pinned woodland, coast, mountain, river and sulfur fixtures and inspect biome transitions, including caves/underground layers.
+
+---
+
+## 7. P3 — Cave generation and cleanup efficiency
+
+**Priority:** High, after P0; output-preserving reductions first.  
+**Dependencies:** P0 subphase metrics; P2/P1 can proceed independently.  
+**Audit estimate:** 14–26 engineering hours.  
+**Likely files:**
+
+- `UkGeoChunkGenerator.java`
+- `ChunkTerrainPlanner.java`
+- Cave-focused tests/fixtures.
+
+### P3 objective
+
+Reduce unnecessary block reads, repeated noise work, allocations and cleanup scans without changing the cave mask, candidate ordering, writes, water behaviour or heightmaps.
+
+### P3.1 Active cave settings to re-read
+
+Audit-reported active defaults:
+
+| Setting | Audit-reported value |
+|---|---:|
+| Cave density grid X/Z and Y cell size | 6, 6 |
+| Minimum Y after bottom margin clamp | −127 |
+| Maximum Y | 96 inclusive |
+| Vertical span | 224 levels |
+| Main histogram target | 5,500 |
+| Smoothing edit budget | 384 |
+| Smoothing passes | 1 |
+| Recorded cave edit-buffer entries | 5,884 |
+| Roof thickness | 8 |
+| Roof rejection density | below 0.38 |
+| Histogram bins | 256 |
+| Density maximum | 1.0 |
+| Cheese threshold | 0.48 |
+| Spaghetti threshold | 0.085 |
+| Noodle threshold | 0.043 |
+| Cheese/spaghetti early-outs | 0.22 / 0.12 |
+| Near-surface opening threshold | 0.72 |
+| Aquifer ceiling | 24 |
+| Lava threshold | −120 |
+| Aquifer demotion maximum | 12 passes |
+| Optional cave seal | configured on, but audited helper has no caller |
+| Fluid boundary tick cap | 2,048 |
+
+Re-read actual configuration and deployed bytecode before relying on these values. Do not hardcode these values as replacements for configurable settings.
+
+### P3.2 Work-volume baseline
+
+Audit estimates:
+
+- Density grid: 4×39×4 = 624 grid nodes per invocation, currently built even when all columns later skip.
+- Depending on early-outs, a node takes about 3, 5, 8 or 9 `valueNoise3` calls. The theoretical maximum cited was 5,616 value-noise evaluations / 44,928 corner hashes, before separate fluid noise.
+- Interpolation visits up to 57,344 positions. Each interpolation reads eight grid values, performs three smoothsteps and seven lerps.
+- A second scan revisits the eligible positions to select candidates.
+- Histogram threshold selection scans at most 255 bins; this is likely cheap relative to the volume scans.
+- The cave edit buffer caps recorded writes, but the histogram threshold is probabilistic and is not an exact 5,500 selected-cell cap. Selected-but-unrecorded cells can still affect the mask/neighbour behaviour. Preserve this distinction.
+- `stripFloatingCaveVeins()` has one scan inside the cave timer and another scan from −128 through 639 outside it.
+- The post-carving stray-water cleanup can visit 196,608 positions when a plan exists. This pass is outside the reported noise-cave timing.
+- The separate pre-carver boundary-fluid pass is in SURFACE and is also outside the cave timer.
+
+A flat Y=80 model in the audit produced 131,072 initial reads in top detection and the two vein scans alone, before candidate/neighbor checks and water cleanup. This is an operation-count model, not a measured average.
+
+### P3.3 Add per-pass instrumentation before tuning
+
+Record timing and counts separately for:
+
+- Solid-top detection.
+- Density-grid construction and noise-call count (or sampled/equivalent counter if exact per-call counting is too expensive).
+- Interpolation positions and eligible columns.
+- Candidate count and histogram work.
+- Smoothing candidate visits and edits.
+- Aquifer classification and demotion passes.
+- Cave block writes.
+- Vein scan one and scan two: section count examined, positions visited, block reads, predicate matches and blocks removed.
+- Pre-carver fluid boundary scan.
+- Post-carver stray-water cleanup: positions visited, block reads and writes.
+
+Do not report a total “cave time” that hides cleanup outside the timer. Keep detailed counters cheap and optionally sampled.
+
+### P3.4 Conservative section-palette rejection
+
+Highest-return cleanup candidate from the audit.
+
+1. Inspect the deployed NeoForge `LevelChunkSection.maybeHas` semantics and the relevant palette implementation.
+2. For each cleanup pass, identify a predicate that is safe to use for a conservative section-level rejection.
+3. If the section palette proves that no block state can match the cleanup predicate, skip the whole section. If it cannot prove absence, execute the existing scan unchanged.
+4. Apply first to both vein-cleanup scans, then stray-water cleanup and pre-carver fluid-boundary scans where equivalent palette checks exist.
+5. Cache expensive ore/tag/state strip decisions per block state or block identity within a bounded generation context, if profiling shows the predicate is material.
+6. Preserve the original scan order (including Y/Z/X order), neighbour iteration order, and pass order. The current two vein scans can have cascading effects; one unordered pass is not equivalent.
+7. Be careful with modded mineral blocks, tags, surface/subsurface filler and any special cases. Do not assume prospective ore placements enumerate every state the strip predicate accepts.
+
+Tests must include ordinary stone sections, all-air sections, sections containing one candidate ore/filler, vanilla/modded mineral states, wet sections, and chunk/section boundaries.
+
+### P3.5 Density-grid and interpolation reductions
+
+Apply only mathematically exact transformations first:
+
+- Precompute axis indices, interpolation coordinates and smoothstep weights when their input is unchanged.
+- Reuse per-column partial values where the same terms are used repeatedly.
+- Retain `double` precision and the existing arithmetic/lerp order.
+- Consider a candidate bitset/list to avoid the second full scan of empty/non-candidate bins, but preserve original traversal order and the distinction between selected and recorded candidates.
+- Skip the grid only when no column can interpolate at all.
+- For partially eligible chunks, sample only grid nodes reachable by the eligible interpolation cells, with careful shared-node handling.
+- Skip a cell only with a conservative bound proving that it cannot produce a candidate. Do not add speculative noise bounds.
+- Do not treat a solid section as an early-out: caves carve solid rock. Only empty/non-replaceable sections can prune a stage when the decisions are provably unaffected.
+
+Never change the 6-block chunk-local lattice to a global lattice in this task. The audit found that the local grid begins at X/Z 0,6,12,18 and the adjacent chunk starts at 16; aligning globally would change the sampled noise points and cave seams.
+
+### P3.6 Aquifer regional term and exact cutoffs
+
+The audited regional aquifer term repeats three value-noise octaves for every fluid classification even though it depends only on X/Z.
+
+- Hoist/cache the regional X/Z term once per relevant column/scope.
+- Derive exact early paths from current configured aquifer bounds, not hard-coded defaults.
+- Preserve local noise, clamping, demotion order and all fluid classification boundaries.
+- The audit noted that with active default clamping to −112…24, provisional fluid is water at/below −112 and cannot be water above 24; the custom cave lava branch after the −120 check is therefore unreachable with those defaults. Do not use that as a universal assumption for other configurations.
+- Preserve delegate lava/fluids and other configuration modes.
+
+### P3.7 Scratch memory and temporary objects
+
+The audit estimated approximately 142 KiB of core arrays per cave invocation before object headers, with smoothing adding around 57.5 KiB.
+
+- Profile with JFR before assuming short-lived arrays/wrappers allocate on the heap; HotSpot may scalar-replace some.
+- Reuse per-worker scratch only with explicit reset/clearing on normal and exceptional paths.
+- Put a strict retained-size/capacity limit on reusable buffers so one unusually large task does not permanently inflate every worker's heap.
+- Replace per-call six-direction arrays with shared immutable offsets or equivalent inline checks if semantics remain unchanged.
+- Avoid global shared mutable scratch.
+
+### P3.8 Explicitly forbidden as “safe” cave optimisations
+
+Do not include these in an output-preserving commit:
+
+- Switching density storage or arithmetic from double to float.
+- Forward differences or changed arithmetic order that changes rounding.
+- Changing grid cell size or global lattice alignment.
+- Changing noise thresholds, early-outs or roof treatment.
+- Replacing the current fluid demotion order with flood fill.
+- Enabling the dormant cave seal helper.
+- Changing smoothing pass count/order or aquifer demotion order.
+- Replacing the top-detection predicate with a different heightmap or surface estimate without proving exact equivalence.
+
+Such changes require a separate proposal, regenerated fixtures, visual review and explicit owner approval.
+
+### P3 acceptance criteria
+
+- [ ] Cave subphase metrics expose work currently outside the old cave timer.
+- [ ] Section palette checks are conservative and cannot skip a potentially matching section.
+- [ ] Both vein-cleanup pass order and neighbour order are preserved.
+- [ ] Candidate selection and recorded-edit semantics are unchanged.
+- [ ] Aquifer and cave-fluid results match for all active and tested alternate configuration boundaries.
+- [ ] Cave mask, final block states, fluids, ticks and heightmaps match pinned output.
+- [ ] No cave thresholds, precision, cell size or lattice alignment changed.
+- [ ] Allocation/GC and pass-specific timings are measured before/after.
+
+**P3 status record**
+
+- Implementation: `Not started`
+- AI verification: `Not run`
+- Human verification: `Not tested`
+- Commit(s): —
+- Files changed: —
+- Commands/tests/results: —
+- Cave parity report: —
+- Before/after results: —
+- Human test: Inspect fixed cave-heavy, mountain, wet and ore-rich chunks in a disposable world; compare cave openings, aquifers, exposed ores and chunk seams.
+
+---
+
+## 8. P4 — Dataset transport, river-data integrity and tile readers
+
+**Priority:** Separate data-engineering workstream. Lossless transport can proceed after a verified copy of the active data is available. Geometry repair requires separate approval.  
+**Dependencies:** Exact active dataset copy and manifest/payload inventory.  
+**Audit estimate:** 10–20 engineering hours for the initial lossless packaging/reader stage; does not include a full geography correction or large new derived fields.  
+**Likely files:**
+
+- `tools/ukgeo-tools/src/ukgeo/tiles.py`
+- `tools/ukgeo-tools/src/ukgeo/manifest.py`
+- `tools/ukgeo-tools/src/ukgeo/rivers.py`
+- `tools/ukgeo-tools/src/ukgeo/river_stations.py`
+- `TileManifest.java`
+- `PackedRegionTileReader.java`
+- `TileCache.java`
+- Typed layer readers.
+
+### P4 objective
+
+Reduce storage and cold I/O where evidence supports it, while preserving the exact active data values and the old bundle compatibility path. Separately document and propose correction of known river-layer inconsistencies.
+
+### P4.1 Reconfirm the data mismatch before touching files
+
+Audit findings:
+
+- Live server manifest and local repo bundle manifest had the same SHA-256 prefix/full reported identity, but payloads were not identical.
+- Live active footprint was about 30.88 GiB logical / 30.89 GiB allocated; local repository bundle about 21.99 GiB logical / 22.23 GiB allocated, with previews/pregen artefacts not identical to live root.
+- The full raster is 68,462×100,000 blocks, padded to 68,608×100,352; tiles are 512×512 (134×196). EPSG:27700 coverage approximately E −220,000…670,000 m and N 0…1,300,000 m, roughly 13 m per Minecraft block horizontally.
+- Height, geology and other layers have packed representations, but key live river layers are selected loose by the per-layer manifest storage settings.
+- `TileManifest.LayerStorage` defaults to `tiles` unless the individual layer declares otherwise. The top-level `tile_storage` entry does not override the per-river defaults in the audited implementation.
+
+Before implementation:
+
+1. Reconfirm the current server manifest and data root from a read-only copy or read-only access.
+2. Generate a per-layer/per-tile inventory including path, size, hash, dtype, default/no-data values and presence.
+3. Verify whether the local working dataset is equivalent. A matching manifest hash is not enough.
+4. Do not copy, move, rewrite or clean the live server bundle.
+
+### P4.2 Lossless packing of active river layers
+
+Audit reported that sampled zlib level-6 trials on 16 active loose tiles per water layer compressed roughly:
+
+- Distance: 8.9% of raw bytes.
+- Reach IDs: 0.6%.
+- Water Y: 1.8%.
+
+The audit extrapolated rough sizes of 177 MiB, 46 MiB and 72 MiB for distance, reach IDs and water Y versus about 13.45 GiB combined loose. These are sample-based storage estimates, **not measured runtime speedups or guaranteed final sizes**.
+
+Requirements:
+
+1. Pack the **exact live loose bytes/decoded values**, not the differing existing packed copies.
+2. Verify every decoded tile against its source values, including edge tiles, sparse/default tiles, no-data sentinels, endian rules and compression metadata.
+3. Verify tile/region indexing and partial-edge dimensions.
+4. Ensure the runtime reader selects the new representation only when the per-layer manifest entry explicitly declares it.
+5. Preserve old loose/legacy bundles and fallback behaviour.
+6. Test concurrent loads, missing tiles, corrupt headers/payloads, compressed/uncompressed entries and cross-region lookup.
+7. Benchmark actual read/parse/decode latency and cache hit behaviour; storage shrink by itself is not proof of throughput improvement.
+8. Do not activate the new data in the live server as part of this coding change.
+
+### P4.3 River-width and distance consistency — separate geography issue
+
+Audit findings from samples:
+
+- 1,997 of 7,858 reach tile coordinates had no loose nearest-width tile.
+- In an 80-tile stratified sample, 63,848 sampled valid station positions in the missing-width stratum had positive widths in the existing packed copy but zero as returned through the active loose path.
+- In a separate 64-live-distance-tile random sample, loose tiles reached finite code 64 while matching packed payloads reached only 48; about 9.1% of sampled cells differed.
+- In six route windows and a sample of 80 live loose reach tiles, no valid sampled station positions had sentinel distance or exceeded radius 30. This is a sample, not a global fallback-rate measurement.
+
+Requirements:
+
+1. Create a distinct data-integrity report with full coverage counts and clear separation of full inventory vs stratified/random sample results.
+2. Identify the authoritative source/bake step for nearest-width and distance values.
+3. Determine whether missing loose tiles are intentional default-zero regions or accidental omissions; do not assume.
+4. Explain how the current missing-width behaviour affects actual runtime outputs and where it is reachable.
+5. Propose a versioned corrected bundle with origin/source/config fingerprints and migration/compatibility rules.
+6. Compare old/new river surfaces, widths, beds, banks and seams in known regions.
+7. **Do not fix the width coverage, substitute packed distance/width layers, or switch the manifest in a performance commit.** This would change generated geography and needs explicit owner approval.
+
+### P4.4 Reader and cache optimisations — only with profile evidence
+
+Audit findings:
+
+- Packed reader uses partial positional `FileChannel` reads, not mmap.
+- A packed miss can format a path, test existence, open a channel, read/validate header and TOC entry, read payload and allocate decompression/output buffers.
+- Tile misses may briefly hold both byte and typed primitive data.
+- Missing entries materialise default arrays.
+- `TileCache` deduplicates same-key in-flight loads but has approximate unordered eviction. Waiters can block on a future; miss counts currently may include waiters and do not distinguish physical disk reads.
+- A race may allow a new loader flight after another flight has populated the cache and removed its in-flight future; a recheck after winning the slot could avoid a redundant load.
+- Height cache at 192 I16 tiles can retain approximately 96 MiB; reach cache at 192 U32 tiles can retain approximately 192 MiB, before other overhead.
+
+Potential improvements, in evidence order:
+
+1. Separate cache hit, loader started, physical read, decode, in-flight wait and eviction metrics.
+2. Recheck decoded cache after acquiring the right to start a new in-flight load, if the current race is confirmed by concurrency tests.
+3. Share read-only default arrays by dtype/default value if callers never mutate them; prove immutability at all call sites.
+4. Consider caching parsed packed-region metadata (reported raw size about 796 bytes per 8×8 region) if packed cold misses show material repeated header/TOC work. Key by bundle identity and path; preserve validation.
+5. Consider a per-reader/per-window recent-tile handle to avoid repeated coordinate object/optional construction only if JFR shows it matters.
+6. Keep cache capacities bounded and account for concurrent worker retention.
+7. Do not pin a cache's worth of decoded tiles in thread-local state.
+8. Do not restore whole-region payload caching; do not introduce mmap as an assumption-based change.
+9. Do not retain open channels unless open/stat time remains material after simpler improvements and descriptor/eviction/close semantics are tested.
+
+### P4 acceptance criteria
+
+- [ ] Active bundle identity and every source/target data file are recorded.
+- [ ] Lossless repack decodes to values identical to the active loose source across all tiles.
+- [ ] Runtime old-bundle compatibility remains intact.
+- [ ] Per-layer storage selection is explicit and tested.
+- [ ] No non-equivalent existing packed river values are substituted.
+- [ ] Reader/cache changes pass concurrent, corruption, missing-data and boundary tests.
+- [ ] Memory footprint and cold/warm I/O are measured.
+- [ ] River-width/distance geography correction remains a separate proposal until approved.
+
+**P4 status record**
+
+- Implementation: `Not started`
+- AI verification: `Not run`
+- Human verification: `Not tested`
+- Commit(s): —
+- Files changed: —
+- Commands/tests/results: —
+- Data hashes/parity report: —
+- Before/after storage/I/O results: —
+- Human test: Load a copy of the repacked bundle in a disposable server and generate the pinned river routes; inspect all affected river geometries before considering deployment.
+
+---
+
+## 9. P5 — Queue, concurrency, plan retention and travel prefetch
+
+**Priority:** Diagnose and tune after P0 and the first service-time reductions.  
+**Dependencies:** P0 queue/status instrumentation; P1 recommended first.  
+**Audit estimate:** 12–24 engineering hours for instrumentation-informed queue/flight policy.  
+**Likely files:**
+
+- `TravelChunkPrefetch.java`
+- `UkGeoChunkGenerator.java`
+- `UkGeoMod.java`
+- `UkGeoCommands.java`
+- Planner/executor creation and plan maps.
+
+### P5 objective
+
+Improve tail latency and fair access to generation capacity under one or more aircraft without moving work onto unsafe threads, starving later players, losing plan-dependent water behaviour or merely hiding an overloaded queue.
+
+### P5.1 Current audited prefetch behaviour
+
+- Prefetch activates at about 40 blocks/s.
+- It samples player positions every 10 server ticks, estimates X/Z velocity from position deltas and assumes 20 TPS.
+- At 50 blocks/s and 20 TPS it projects around 2.5 seconds / 8 chunks ahead and ±1 chunk sideways, up to 24 unique tickets for a cardinal flight.
+- It uses player position, not Sable aircraft velocity. Its projected distance changes with actual TPS because the calculation assumes 20 TPS.
+- A region radius zero uses ticket level 33, which is FULL-capable and can request generation for unsaved chunks.
+- It does not directly call the planner pool, force full simulation ticking or send chunks to a client.
+- At 50 blocks/s the corridor is already inside the current player ticket footprint; the plausible benefit is earlier/different scheduling, not an expanded visibility range.
+- Live cap is 96 tickets, timeout 40 ticks. The global union is order-dependent; near candidates are added early per player, later players can be truncated. There is no per-player fairness or backpressure tied to planner capacity.
+- Optional high-speed global view-distance reduction is off in the audited config.
+
+### P5.2 Instrument useful prefetch, not just ticket count
+
+Record:
+
+- Per-player requested corridor chunks.
+- Unique chunks not already covered by another player or an existing ticket.
+- Whether each ticket led to an unsaved chunk request.
+- Request time, ticket-add time, generation stage times and FULL time.
+- Whether the chunk became ready before the aircraft reached it, and lookahead distance/time at readiness.
+- Ticket expiry/refresh/cancel time and reason.
+- Duplicate or already-covered tickets.
+- Per-player service and wait distributions under simultaneous flights.
+- Player iteration/order and candidates omitted due to the global cap.
+- Difference between observed player movement and Sable aircraft velocity if available.
+
+A ticket is **useful** only if it improves ready lead for a chunk that otherwise would not have been ready at the same time. Merely counting issued tickets is not success.
+
+### P5.3 Planner worker-count experiments
+
+Audit configuration uses six workers on an 8-physical-core / 16-thread CPU. Historical eight-worker measurements are from a different session and are not comparable.
+
+Test 2, 4, 6 and 8 workers with:
+
+- Same fixed workload and same data.
+- Same server/JVM/heap settings.
+- At least three repeats.
+- Queue age/depth, CPU utilisation, blocked worker time, plan time, FULL/s, p95/p99 and MSPT.
+- Single-player and concurrent flight workloads.
+
+Do not choose the worker count by minimising average plan time alone. The aim is sustained FULL throughput and bounded tail latency. More workers may add contention on tile reads, lake planes, heap/GC and downstream stages.
+
+### P5.4 Queue admission/backpressure — gated design
+
+The current six-thread planner uses an unbounded submission queue in the audited setup. Queue wait dominated the slow-fill sample.
+
+Only design a bounded/adaptive admission policy after measuring the queue and understanding Minecraft's generation futures/status priorities.
+
+Requirements:
+
+- Do not reject required generation tasks or leave a chunk future permanently incomplete.
+- Do not use a caller-runs policy unless the exact caller thread and its tick/priority semantics are proven safe. Generation must not unexpectedly execute on a server main thread.
+- Preserve cancellation, exception propagation, retry and shutdown semantics.
+- Preserve priority/ordering needed by Minecraft's generation pyramid.
+- Expose queue depth and oldest age under load.
+- Define what happens when the queue reaches the admission threshold: defer at the correct scheduler layer, apply a supported priority policy, or use another safe mechanism.
+- Test disconnects, direction reversals, failed tasks, server stop/restart and multiple worlds.
+
+### P5.5 Fairness across players
+
+Test at least three simultaneous aircraft with disjoint cardinal routes, plus overlapping routes. Four aircraft is a stretch target.
+
+If the current global ticket cap creates late-player starvation:
+
+- Design a fair per-player budget or round-robin/weighted policy.
+- Preserve shared tickets for overlapping routes; do not duplicate generation.
+- Make the policy independent of player iteration order.
+- Keep priority responsive to imminent chunk arrival, not only a player's join/order.
+- Expose metrics proving each player receives a fair share and a useful lead.
+
+Do not increase the 96-ticket cap or prefetch distance merely to hide truncation. Measure ticket work and downstream generation capacity first.
+
+### P5.6 Plan map retention and handoff
+
+Audit notes:
+
+- `chunkPlans` and `decorationWaterPlans` retain already-produced results and trim above 4,096 entries by removing points more than 96 chunks from the just-added chunk.
+- This is not a strict cap and distant hot paths can evict each other's plans.
+- The audit did not find evidence that these evictions happened in the saved run.
+- Missing plans can trigger fallback surface work or lose plan-dependent water behaviour.
+
+Requirements:
+
+- Instrument map size, plan age, distance, eviction reason, handoff delay and plan misses.
+- Reproduce any plan miss/eviction before changing ownership or limits.
+- Preserve required plans across stage handoffs.
+- If a replacement lifetime policy is necessary, key it to actual chunk/status ownership and safe completion rather than a guessed spatial radius.
+- Test two distant flight paths and multiple players.
+
+### P5 acceptance criteria
+
+- [ ] Actual planner queue age/depth and worker-blocked time are visible.
+- [ ] Worker-count comparison uses identical repeatable workloads.
+- [ ] Prefetch lead and usefulness are measured, not inferred from ticket count.
+- [ ] No player is starved by global iteration order under the accepted multiplayer workload.
+- [ ] Queue/backpressure policy never runs generation on an unsafe thread or loses a future.
+- [ ] Plan retention never silently drops data required by later stages.
+- [ ] Sustained FULL throughput, p95/p99 and MSPT improve or the change is reverted.
+
+**P5 status record**
+
+- Implementation: `Not started`
+- AI verification: `Not run`
+- Human verification: `Not tested`
+- Commit(s): —
+- Files changed: —
+- Commands/tests/results: —
+- Queue/flight report: —
+- Before/after results: —
+- Human test: Run one, two, three and (where possible) four aircraft at controlled speeds on fresh and pre-generated routes; verify no player is consistently disadvantaged and that ready lookahead improves.
+
+---
+
+## 10. P6 — Conditional offline/derived GIS fields
+
+**Priority:** Deferred until profiling proves runtime searches remain important after P1/P2.  
+**Dependency:** A measured residual hotspot and an approved data-versioning plan.  
+**Indicative audit estimates:** 10–60 minutes of bake-kernel work for selected fields in preliminary estimates; this excludes full pipeline integration, data I/O, validation, packaging and review. Do not treat those as delivery estimates.
+
+### P6 objective
+
+Only move work offline when the new field can exactly represent the existing runtime behaviour, or when the owner explicitly approves a documented geography change. Every derived field must be optional and fingerprinted so older bundles remain valid.
+
+### P6.1 Distance to land/ocean
+
+Candidate from audit:
+
+- A sparse 1-block distance field, possibly U8 half-block capped at 96 wet / 16 land, or U16 squared distance for exact integer geometry.
+- The audit estimated a dense U8 field at 6.38 GiB raw and U16 at 12.75 GiB raw; sparse packed size depends on coastal coverage.
+
+Requirements:
+
+- First implement exact runtime short-circuits in P1.4.
+- Do not assume a Euclidean EDT is equivalent to the current phased coarse-probe/refinement algorithm.
+- If exact old answers are to be baked, bake the old algorithm's answer with all its phase, raw-height and refinement semantics.
+- Include height/source fingerprint, algorithm version, resolution, encoding, caps, nodata and halo/invalidation metadata.
+- Use edge-padded/correctly read neighbouring tile halos; test tile edges/corners and dataset boundaries.
+- Preserve runtime fallback for old bundles.
+
+### P6.2 Effective lake coverage/edge/plane
+
+Potential multi-resolution design from audit:
+
+- 4-block source cells for membership/plane ownership.
+- 1-block rounded edge distances only where needed.
+- U16 plane data at 4-block resolution has an approximate 816 MiB dense raw ceiling; sparse size must be measured.
+
+Requirements:
+
+- Encode effective-lake artefact rules, rounded ownership and valid-height masking.
+- Preserve equal-distance tie order and lower-decile plane semantics.
+- Local edge updates can invalidate a halo; source membership or plane changes may invalidate an entire component.
+- Fingerprint source rasters and generator settings.
+- Keep `LakeSurface` fallback for older bundles.
+
+### P6.3 Woodland boundary
+
+Do not replace the current woodland logic with a plain Euclidean EDT. The audit describes a Chebyshev ring and demotion-class vote, with runtime forest expansion.
+
+Requirements:
+
+- Implement the bounded quart X/Z cache in P2 first.
+- If still justified, preserve ring phase and demotion-class voting exactly.
+- Include the 48-block invalidation halo reported by the audit, revalidated against current code.
+- Add source/config fingerprints and old-bundle fallback.
+
+### P6.4 Highland smoothing/derivatives
+
+Defer. The audit found the current highland average uses only 25 strided taps when enabled and can share raw-height results per window. A baked rounded mean or a slope based on raw DEM may not equal the planner's shaped/despiked-centre calculation. Do not add this field merely to replace cheap arithmetic.
+
+### P6 acceptance criteria
+
+- [ ] Residual runtime hotspot demonstrated by profiling.
+- [ ] Field is either proven equivalent to existing output or explicitly approved as a geography change.
+- [ ] Manifest metadata includes algorithm, source/config fingerprints and encoding.
+- [ ] Old bundles retain correct fallback behaviour.
+- [ ] Full tile-edge, seam, sparse/default, nodata and incremental invalidation tests pass.
+- [ ] Runtime memory, disk footprint, bake cost and actual speedup are measured.
+
+**P6 status record**
+
+- Implementation: `Deferred`
+- AI verification: `Not run`
+- Human verification: `Not tested`
+- Commit(s): —
+- Proposed field and evidence: —
+- Owner approval for output change, if any: —
+
+---
+
+## 11. P7 — Block-writing experiments (separate, low priority)
+
+**Priority:** Deferred unless profiling finds block application is still significant after P1–P3.  
+**Audit evidence:** Initial terrain and ore paths already use `FAST_SECTION_WRITES`; historical apply timing was around 6.8 ms in the older run and around 4.6 ms in the slow-fill sample.
+
+### P7 objective
+
+Avoid spending time rewriting a path that is not currently the largest measured bottleneck. Preserve NeoForge-specific behaviour and all stage-visible chunk metadata.
+
+### Requirements
+
+- First test whether the existing section writer's water-repair paths can safely reuse the same section cursor/cache without changing block semantics.
+- Cave writes and vein stripping currently use `ChunkAccess.setBlockState`; this can perform heightmap/lighting work depending on stage. Do not replace it with raw palette mutation without proving every required side effect.
+- `LevelChunkSection.setBlockState` still updates section counts in the current fast path; verify deployed NeoForge behaviour and modded empty-state handling.
+- Bulk uniform-section fill is a separate experiment only for sections proven uniform before ores/carvers and excluding bedrock patterns, geological variants, water changes and pre-existing content.
+- Validate palette contents, non-air/fluid counts, heightmaps, dirty state, lighting, fluid post-processing, biome palettes, save/reload and integration with Create/Aeronautics/Sable.
+- Benchmark stage-specific apply time and total FULL throughput; do not accept a microbenchmark-only improvement that worsens actual chunk generation.
+
+**P7 status record**
+
+- Implementation: `Deferred`
+- AI verification: `Not run`
+- Human verification: `Not tested`
+- Commit(s): —
+- Evidence justifying experiment: —
+
+---
+
+## 12. R1 — Diagnose and resolve aircraft rubberbanding
+
+**Priority:** Parallel measurement track; do not assume it is caused by world generation.  
+**Dependencies:** P0 endpoint instrumentation and an aircraft/client test harness.  
+**Objective:** Identify whether corrections are caused by generation latency, ticket/readiness timing, server tick stalls, Sable physics/networking, packet delivery, or client-side chunk availability.
+
+### R1.1 Required controlled comparison
+
+Use the same:
+
+- Aircraft and configuration.
+- Pilot/client machine and client settings.
+- Server hardware, server configuration and mod/JAR hashes.
+- Flight direction, altitude, speed and duration.
+- Network path where practical.
+
+Perform at least these tests:
+
+1. **Pre-generated route:** fly a route whose chunks are already generated, FULL and available before takeoff.
+2. **First-visit route:** fly an equivalent route over unsaved terrain at the same speed.
+3. **No-aircraft generation test:** submit a synthetic chunk demand trace at the same rate without aircraft physics.
+4. **Aircraft with server generation throttled/paused only if a safe test harness exists:** use this to isolate network/physics effects, not as a production setting.
+5. **Walking baseline:** compare normal walking over existing chunks and fresh terrain.
+
+Do not compare unrelated routes with different mountains, water, structures or network conditions and attribute the difference to generation.
+
+### R1.2 Shared timeline
+
+Record timestamps for:
+
+- Aircraft position/velocity and each rubberband/correction event.
+- Sable physics step and tick duration if accessible.
+- Server tick duration/MSPT and TPS.
+- Chunk request/ticket issue.
+- Generation stage start/completion and FULL promotion.
+- Chunk send/packet batch and client acknowledgement/availability where possible.
+- Network latency, packet loss and retransmission if available.
+- Client frame/tick stalls and missing chunk visibility if available.
+
+Sable was reported to use two physics substeps per tick and to attempt UDP; validate this against the currently deployed code/version before relying on it. The UKGeo `PERF` counters alone cannot explain Sable correction behaviour.
+
+### R1.3 Interpretation guide
+
+- Rubberbanding on pre-generated routes points away from terrain generation and toward tick/physics/network/client causes.
+- Rubberbanding only on fresh terrain, aligned with queue growth and delayed FULL/client-ready chunks, supports a generation/readiness cause.
+- Rubberbanding when MSPT spikes but chunks are ready suggests server tick scheduling or another mod's tick work.
+- Rubberbanding with low MSPT and ready chunks suggests physics/network/client issues.
+- If chunks become FULL promptly but client-ready latency is high, investigate send queue, compression, network bandwidth and client handling.
+- If chunks are generated but not ready before arrival, compare prefetch lead and ticket scheduling with actual aircraft velocity.
+
+### R1.4 Acceptance criteria
+
+Initial proposed targets from the audit; treat as targets to validate with the owner, not already achieved facts:
+
+- Walking: no generation-attributable correction; p95 MSPT ≤40 ms and p99 ≤50 ms under the defined walking workload.
+- One aircraft: sustain corresponding cardinal/diagonal demand without a rising one-minute queue trend; proposed p99 request-to-client-ready ≤2 seconds and at least one second of ready lookahead in steady state.
+- Several aircraft: start with three concurrent aircraft on disjoint and overlapping routes; four is a stretch. No persistent late-player disadvantage.
+- Long pre-generation: first milestone of at least 25% higher sustained FULL throughput on the same trace without worse p99 or late queue/heap/GC deterioration.
+
+A successful chunk-generation benchmark alone does not satisfy R1. Human confirmation of aircraft behaviour is required.
+
+**R1 status record**
+
+- Implementation: `Not started`
+- AI verification: `Not run`
+- Human verification: `Not tested`
+- Commit(s): —
+- Route/test setup: —
+- Pre-generated route result: —
+- First-visit route result: —
+- Timeline/report: —
+- Human confirmation: —
+
+---
+
+## 13. Benchmark acceptance and release gates
+
+### 13.1 Minimum comparison matrix
+
+Every performance release should be measured against the immediately preceding `main` commit using the same test setup.
+
+| Scenario | Required cases | Main measurements |
+|---|---|---|
+| Baseline terrain | Flat/lowland, mountain, mixed | FULL/s, stage times, queue, allocations |
+| Water | River, lake, coast, offshore/ocean | Water subphase time, probe counts, output parity |
+| Cave | Dry, wet, tall, ore-rich, cave-heavy | Per-pass reads/writes/time, cave parity |
+| Biome | Woodland, coast, mountain, river, sulfur, underground | BIOME stage, allocations, all-Y palette parity |
+| Data | Cold tile load, warm cache, missing/default, corrupt input | Physical I/O, decode, waits, memory, parity |
+| Flight | Pre-generated and fresh route, cardinal and diagonal | Request-to-FULL, request-to-client-ready, correction events |
+| Multiplayer | 2–3 disjoint and overlapping aircraft; 4 stretch | Per-player fairness, queue trend, useful prefetch lead |
+| Long pregen | 30–60 minutes fixed trace | Sustained FULL/s, p95/p99, heap/GC trend |
+
+### 13.2 Acceptance thresholds
+
+Use these as programme targets, subject to owner confirmation and the actual baseline:
+
+- First milestone: at least **25% higher sustained FULL-generation rate** on the same fixed pre-generation trace, without worse p99 or late queue/heap/GC deterioration.
+- No output-preserving stage may introduce a difference in pinned generated output.
+- One-aircraft flight must sustain the measured demand for the selected geometry/speed, with no steadily growing one-minute queue trend.
+- For the flight corridor, target p99 request-to-client-ready ≤2 seconds and at least one second of ready lookahead during steady-state flight.
+- Three concurrent aircraft are the initial multiplayer target; test both disjoint and overlapping routes. Four aircraft is a stretch target.
+- Walking regression target: p95 MSPT ≤40 ms and p99 ≤50 ms under the agreed controlled walking workload.
+- If the hardware cannot meet cold-route demand, publish a sustainable speed/player envelope and quantify the effect of pre-generating common corridors. Do not disguise the limit by slowing the aircraft or lowering the benchmark workload without reporting it.
+
+### 13.3 Revert criteria
+
+Revert or disable a change if any of the following occurs:
+
+- Pinned output parity fails for an output-preserving task.
+- Queue p95/p99, FULL throughput, MSPT or memory/GC materially regresses without a documented accepted trade-off.
+- A player is starved or receives worse chunk readiness under multiplayer load.
+- Old bundles fail to load or missing data silently produces incorrect geometry.
+- A cache is unbounded, leaks across worlds or retains excessive memory.
+- A generation future can remain incomplete, be completed twice or execute on an unsafe thread.
+- A test only passes because it reused previously generated chunks or omitted a generation stage.
+
+---
+
+## 14. Suggested commit sequence
+
+This is the intended sequence, not a requirement to combine every subtask into a fixed number of commits.
+
+| Order | Suggested commit | Scope |
+|---|---|---|
+| 1 | `perf(ukgeo): add generation queue and stage metrics` | P0 queue and stage instrumentation |
+| 2 | `test(ukgeo): add reproducible chunk benchmark fixtures` | P0 fixture/workload harness and baseline documentation |
+| 3 | `perf(ukgeo): skip unused nearest river coordinate scan` | P1.1 |
+| 4 | `perf(ukgeo): build river fallback index lazily` | P1.2 |
+| 5 | `perf(ukgeo): prune exact lake and shore searches` | P1.3/P1.4, only if independently verified |
+| 6 | `perf(ukgeo): reuse biome surface classification by column` | P2 |
+| 7 | `perf(ukgeo): skip irrelevant cave cleanup sections` | P3.4 |
+| 8 | `perf(ukgeo): reduce cave interpolation and aquifer work` | P3.5/P3.6, separate commits if possible |
+| 9 | `perf(ukgeo): bound and reuse cave worker scratch` | P3.7, only if JFR supports it |
+| 10 | `data(ukgeo): add lossless packed river layer support` | P4.2; keep geometry unchanged |
+| 11 | `perf(ukgeo): improve measured tile cache miss path` | P4.4, only if supported by measurements |
+| 12 | `perf(ukgeo): measure and tune planner worker scheduling` | P5 |
+| 13 | `perf(ukgeo): improve measured aircraft prefetch fairness` | P5.2/P5.5, only if the flight trace supports it |
+
+Do not create a commit merely to match this table if a task is not justified. Do not bundle P4.3 geography repair, P6 derived fields or P7 writer redesign into one of the output-preserving commits.
+
+---
+
+## 15. Human verification checklist
+
+The AI agent maintains the code and automated-test state. A human must perform and explicitly confirm the following items before the programme is described as fully verified.
+
+### 15.1 Performance behaviour
+
+- [ ] P0 — Review baseline report and confirm the benchmark corresponds to the intended server configuration and exact active dataset.
+- [ ] P1 — Inspect river, lake and coastal test locations in a fresh disposable world; confirm no visible changes to banks, water levels, lake edges or chunk seams.
+- [ ] P2 — Inspect woodland edges, biome transitions, mountains, coasts, river biomes, sulfur regions and underground biome selection.
+- [ ] P3 — Inspect caves in dry, wet, mountain and ore-rich terrain; confirm no unexpected cave openings, fluid changes, ore exposure or seams.
+- [ ] P4 — Test the repacked bundle in a disposable server and compare generated rivers against the active-data baseline. Do not deploy before this check.
+- [ ] P5 — Test at least one and then three aircraft on fixed fresh routes; inspect whether chunks are ready ahead of the aircraft and whether any player is disadvantaged.
+- [ ] R1 — Compare the same aircraft on a pre-generated and a first-visit route and report whether rubberbanding persists.
+
+### 15.2 Human sign-off record
+
+| Item | Human tester | Date | Server/client/data revision | Result | Notes |
+|---|---|---|---|---|---|
+| P0 benchmark review | — | — | — | Not tested | — |
+| P1 water visual parity | — | — | — | Not tested | — |
+| P2 biome visual parity | — | — | — | Not tested | — |
+| P3 cave visual parity | — | — | — | Not tested | — |
+| P4 dataset parity | — | — | — | Not tested | — |
+| P5 multiplayer flight | — | — | — | Not tested | — |
+| R1 rubberbanding diagnosis | — | — | — | Not tested | — |
+
+The AI agent may fill the revision and attach test instructions/results, but must leave the human tester/result fields unchanged until the human supplies the outcome.
+
+---
+
+## 16. Current known risks and explicitly separate issues
+
+These are not automatic implementation tasks. Track them separately and only act when the relevant evidence/approval exists.
+
+1. **River width/distance data inconsistency:** missing loose nearest-width tiles and differing packed values. Requires a versioned data-integrity/geography proposal.
+2. **Aircraft rubberbanding cause:** not proven by the historical generation logs. Requires controlled pre-generated/fresh route comparison and shared timeline.
+3. **Planner queue backlog:** slow-only sample shows severe queue wait, but the queue's full-load distribution and cause need new telemetry.
+4. **Plan eviction:** potentially risky map-trimming policy, but the audit did not observe an actual damaging eviction. Instrument before redesign.
+5. **Sable/network/client delivery:** not measured by UKGeo counters. Keep separate from generator throughput.
+6. **Optional optimisation mods:** C2ME, Noisium, Lithium and ModernFix were noted as candidate-compatible releases in the audit, but metadata is not proof of compatibility with the complete modpack. Test one at a time in an isolated copy only after the native UKGeo measurements are understood.
+7. **New offline fields:** may reduce runtime probes but add bake, storage, invalidation and compatibility costs. No field should be added just because an EDT is available.
+8. **Bulk block writing:** the initial terrain writer is already optimised; further writer work is low priority until fresh profiling says otherwise.
+
+---
+
+## 17. Change log
+
+Append newest entries at the top. Every code commit for this programme should have a matching entry.
+
+| Date | Commit | Work item | Summary | AI verification | Human verification |
+|---|---|---|---|---|---|
+| 2026-12-06 | — | Programme created | Initial plan derived from the supplied UKGeo performance audit. No repository code or runtime data changed by creating this document. | Not run | Not tested |
+
+---
+
+## 18. First task for Cursor
+
+Begin with **P0.1–P0.4**, then implement **P1.1 and P1.2** as separate, output-preserving commits. Do not start P2/P3 until those changes have tests and parity evidence, unless P0 reveals a dependency that makes another order materially safer.
+
+Before editing, verify the current repository state and the audit revision. If `main` has advanced, inspect the intervening commits and update this plan to match current code. Do not overwrite local user changes.
+
+For each task:
+
+1. State the current finding and evidence.
+2. Identify the exact code path and its callers.
+3. Define the output invariant and test before implementation.
+4. Make the smallest change.
+5. Run focused tests and the relevant broader build/tests.
+6. Compare output and benchmark data against the prior commit.
+7. Update the status board, work-item record and change log in this file.
+8. Commit to `main` with a focused message.
+9. Continue to the next eligible task.
+
+When P1.1/P1.2 are complete, report the commit SHAs, tests, parity results and before/after water metrics. Leave human verification pending until the owner runs the manual checks. Then continue into the next safe stage rather than waiting for a response, while keeping all intentionally output-changing work deferred for explicit approval.
+
+**Definition of programme completion:** All non-deferred work items have implementation and AI verification recorded; the human verification table records the owner's actual checks; the aircraft issue has a supported diagnosis; performance results are reproducible; and any remaining hardware/player/speed limit is documented honestly. “All tasks committed” alone is not completion.
