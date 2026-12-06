@@ -12,16 +12,16 @@ Deploy (`scripts/deploy-uk-create.sh`) always syncs `config/server/user_jvm_args
 Active file is `user_jvm_args.txt` next to `run.sh`. Profiles are also mirrored under `jvm-args/`:
 
 ```bash
-cd ~/uk-create-server
+cd /media/zenyfh/Fast1/uk-create-server
 cp jvm-args/pregen/user_jvm_args.txt user_jvm_args.txt   # then restart
 cp jvm-args/play/user_jvm_args.txt user_jvm_args.txt     # then restart
 ```
 
-Or from this repo (when the sshfs mount is up):
+Or from this repo (the server lives on the laptop's NVMe, which the `~/laptop_home` sshfs mount does not expose):
 
 ```bash
-cp config/server/pregen/user_jvm_args.txt ~/laptop_home/uk-create-server/user_jvm_args.txt
-cp config/server/play/user_jvm_args.txt   ~/laptop_home/uk-create-server/user_jvm_args.txt
+scp config/server/pregen/user_jvm_args.txt zenyfh@zenvibelaptop:/media/zenyfh/Fast1/uk-create-server/user_jvm_args.txt
+scp config/server/play/user_jvm_args.txt   zenyfh@zenvibelaptop:/media/zenyfh/Fast1/uk-create-server/user_jvm_args.txt
 ```
 
 Restart the Minecraft process after switching. Deploy will overwrite live args with **play** on the next `start_server` / JVM sync.
@@ -40,7 +40,7 @@ Do **not** blindly overwrite remote `server.properties`. Merge by hand from:
 - Config lives in `config/server/bluemap/` (`core.conf`, `webserver.conf`, `maps/world.conf`). Sync it to the server's `config/bluemap/`:
 
 ```bash
-cp -r config/server/bluemap/. ~/laptop_home/uk-create-server/config/bluemap/
+scp -r config/server/bluemap/. zenyfh@zenvibelaptop:/media/zenyfh/Fast1/uk-create-server/config/bluemap/
 ```
 
 - Regenerate the UK border into a **complete** `maps/world.conf` (header + inlined `marker-sets`; no HOCON include — BlueMap 5.7 bare include is classpath-only) from the height layer (land != NODATA, stride 64, Douglas-Peucker simplified). Default `--out` is `config/server/bluemap/maps/world.conf`:

@@ -26,7 +26,7 @@ BACKUP = _SCRATCH / "backup"
 DOWNLOADS = _SCRATCH / "downloads"
 REPO = Path("/home/zenyfh/Documents/GitHub/mapcreator")
 SSH = "zenyfh@zenvibelaptop"
-REMOTE = "/home/zenyfh/uk-create-server"
+REMOTE = "/media/zenyfh/Fast1/uk-create-server"
 LOG = INSTANCE / "logs" / "latest.log"
 
 # Prefer release over beta. client_only skips remote server verify beyond jar sanity.

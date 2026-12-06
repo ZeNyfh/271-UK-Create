@@ -8,7 +8,7 @@ java_dir: "/home/zenyfh/.jdks/temurin-21.0.11"
 # Dedicated server on zenvibelaptop (managed by scripts/deploy-uk-create.sh).
 server:
   ssh_host: "zenyfh@zenvibelaptop"
-  remote_dir: "/home/zenyfh/uk-create-server"
+  remote_dir: "/media/zenyfh/Fast1/uk-create-server"
   java_home: "/home/zenyfh/.jabba/jdk/temurin@21.0.10"
   neoforge_version: "21.1.234"
   minecraft_version: "1.21.1"
