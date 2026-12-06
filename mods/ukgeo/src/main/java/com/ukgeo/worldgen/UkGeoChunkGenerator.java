@@ -246,6 +246,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     private static final int NOISE_CAVE_MAX_BLOCK_EDITS_PER_CHUNK = Integer.getInteger("ukgeo.noiseCaveMaxBlockEditsPerChunk", 5_500);
     private static final int NOISE_CAVE_CELL_SIZE_XZ = Math.max(2, Integer.getInteger("ukgeo.noiseCaveCellSizeXZ", 6));
     private static final int NOISE_CAVE_CELL_SIZE_Y = Math.max(2, Integer.getInteger("ukgeo.noiseCaveCellSizeY", 6));
+    private static final double[] NOISE_CAVE_TY_LUT = buildSmoothstepFractionLut(NOISE_CAVE_CELL_SIZE_Y);
     private static final int NOISE_CAVE_MIN_ROOF_THICKNESS = Math.max(0, Integer.getInteger("ukgeo.noiseCaveMinRoofThickness", 8));
     private static final int NOISE_CAVE_EDGE_SMOOTHING_PASSES = Math.max(0, Integer.getInteger("ukgeo.noiseCaveEdgeSmoothingPasses", 1));
     private static final int NOISE_CAVE_MAX_SMOOTHING_EDITS_PER_CHUNK = Math.max(0, Integer.getInteger("ukgeo.noiseCaveMaxSmoothingEditsPerChunk", 384));
@@ -6682,13 +6683,44 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         long t0 = detailed ? System.nanoTime() : 0L;
         int[] solidTops = noiseCaveSolidTops(chunk, maxY);
         long t1 = detailed ? System.nanoTime() : 0L;
+        int eligibleColumnCount = 0;
+        for (int i = 0; i < 256; i++) {
+            int st = solidTops[i];
+            if (st >= minY && st >= seaLevelY) {
+                eligibleColumnCount++;
+            }
+        }
+        if (eligibleColumnCount == 0) {
+            long tEarly = detailed ? System.nanoTime() : 0L;
+            ChunkLifecycleMetrics.VeinScanStats vein1 = stripFloatingCaveVeins(chunk, minY, maxY, detailed);
+            long caveNanos = System.nanoTime() - startNanos;
+            if (detailed) {
+                perf.recordNoiseCaveDetails(
+                    caveNanos,
+                    Math.max(0L, t1 - t0),
+                    0L, 0, 0,
+                    Math.max(0L, tEarly - t1),
+                    0L, 0L, 0,
+                    0L, 0L, 0L, 0L,
+                    0L, 0L, 0,
+                    0L, 0,
+                    0L, 0L,
+                    vein1
+                );
+            } else {
+                perf.noiseCaveChunks.increment();
+                perf.noiseCaveNanos.add(caveNanos);
+            }
+            logTiming("applyNoiseCaves", chunkPos, startNanos);
+            return;
+        }
         int height = maxY - minY + 1;
         int cellCount = 16 * height * 16;
         byte[] caveTypes = new byte[cellCount];
-        byte[] densityBins = new byte[cellCount];
         int[] histogram = new int[NOISE_CAVE_DENSITY_BINS];
         int[] gridStats = detailed ? new int[2] : null;
-        double[] densityGrid = buildNoiseCaveDensityGrid(seed ^ 0x4e4f495345554b47L, chunkMinX, chunkMinZ, minY, maxY, solidTops, gridStats);
+        long caveSeed = seed ^ 0x4e4f495345554b47L;
+        double[] densityGrid = buildNoiseCaveDensityGrid(caveSeed, chunkMinX, chunkMinZ, minY, maxY, solidTops, gridStats);
         long t2 = detailed ? System.nanoTime() : 0L;
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
         int edits = 0;
@@ -6696,24 +6728,70 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         int airCount = 0;
         int waterCount = 0;
         int lavaCount = 0;
-        long caveSeed = seed ^ 0x4e4f495345554b47L;
+
+        int cellXZ = NOISE_CAVE_CELL_SIZE_XZ;
+        int cellY = NOISE_CAVE_CELL_SIZE_Y;
+        int gridX = 15 / cellXZ + 2;
+        int gridZ = 15 / cellXZ + 2;
+        int gridY = (height - 1) / cellY + 2;
+        int maxGy0 = gridY - 2;
+        int maxGx0 = gridX - 2;
+        int maxGz0 = gridZ - 2;
+        int initialCandCap = Math.min(cellCount, 16384);
+        int[] candidateIndices = new int[initialCandCap];
+        byte[] candidateBins = new byte[initialCandCap];
 
         int candidateCount = 0;
         long interpPositions = 0L;
         long eligibleColumns = 0L;
         for (int localZ = 0; localZ < 16; localZ++) {
+            int gz0 = Math.min(maxGz0, localZ / cellXZ);
+            int gz1 = gz0 + 1;
+            double tz = smoothstep01((localZ - gz0 * cellXZ) / (double) cellXZ);
+            int baseZ0 = (gz0 * gridY) * gridX;
+            int baseZ1 = (gz1 * gridY) * gridX;
             for (int localX = 0; localX < 16; localX++) {
-                int solidTop = solidTops[localZ * 16 + localX];
+                int colIdx = localZ * 16 + localX;
+                int solidTop = solidTops[colIdx];
                 // Skip open-ocean / submerged columns so cheese caves cannot swiss-cheese coastal cliffs.
                 if (solidTop < minY || solidTop < seaLevelY) {
                     continue;
                 }
                 eligibleColumns++;
+                int gx0 = Math.min(maxGx0, localX / cellXZ);
+                int gx1 = gx0 + 1;
+                double tx = smoothstep01((localX - gx0 * cellXZ) / (double) cellXZ);
+                int base00 = baseZ0 + gx0;
+                int base10 = baseZ0 + gx1;
+                int base01 = baseZ1 + gx0;
+                int base11 = baseZ1 + gx1;
+                int lastGy0 = -1;
+                double x00 = 0.0;
+                double x10 = 0.0;
+                double x01 = 0.0;
+                double x11 = 0.0;
                 int columnMaxY = Math.min(maxY, solidTop - 1);
                 for (int y = minY; y <= columnMaxY; y++) {
                     interpPositions++;
+                    int relY = y - minY;
+                    int gy0 = Math.min(maxGy0, relY / cellY);
+                    if (gy0 != lastGy0) {
+                        lastGy0 = gy0;
+                        int row0 = gy0 * gridX;
+                        int row1 = row0 + gridX;
+                        x00 = lerp(densityGrid[base00 + row0], densityGrid[base10 + row0], tx);
+                        x10 = lerp(densityGrid[base00 + row1], densityGrid[base10 + row1], tx);
+                        x01 = lerp(densityGrid[base01 + row0], densityGrid[base11 + row0], tx);
+                        x11 = lerp(densityGrid[base01 + row1], densityGrid[base11 + row1], tx);
+                    }
+                    int remY = relY - gy0 * cellY;
+                    double ty = remY < NOISE_CAVE_TY_LUT.length
+                        ? NOISE_CAVE_TY_LUT[remY]
+                        : smoothstep01(remY / (double) cellY);
+                    double y0v = lerp(x00, x10, ty);
+                    double y1v = lerp(x01, x11, ty);
+                    double density = lerp(y0v, y1v, tz);
                     int depthBelowSurface = solidTop - y;
-                    double density = interpolatedNoiseCaveDensity(densityGrid, localX, y, localZ, minY, height);
                     if (depthBelowSurface < NOISE_CAVE_MIN_ROOF_THICKNESS && density < 0.38) {
                         continue;
                     }
@@ -6721,8 +6799,14 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                         continue;
                     }
                     int bin = noiseCaveDensityBin(density);
-                    int index = caveIndex(localX, y, localZ, minY, height);
-                    densityBins[index] = (byte) bin;
+                    int index = (relY << 8) | colIdx;
+                    if (candidateCount == candidateIndices.length) {
+                        int newCap = Math.min(cellCount, candidateIndices.length << 1);
+                        candidateIndices = java.util.Arrays.copyOf(candidateIndices, newCap);
+                        candidateBins = java.util.Arrays.copyOf(candidateBins, newCap);
+                    }
+                    candidateIndices[candidateCount] = index;
+                    candidateBins[candidateCount] = (byte) bin;
                     histogram[bin]++;
                     candidateCount++;
                 }
@@ -6736,37 +6820,37 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         int[] carvedIndices = new int[maxRecordedEdits];
         int carvedCount = 0;
         long selectedCells = 0L;
-        for (int localZ = 0; localZ < 16; localZ++) {
-            for (int localX = 0; localX < 16; localX++) {
-                int solidTop = solidTops[localZ * 16 + localX];
-                if (solidTop < minY || solidTop < seaLevelY) {
-                    continue;
-                }
-                int columnMaxY = Math.min(maxY, solidTop - 1);
-                for (int y = minY; y <= columnMaxY; y++) {
-                    int index = caveIndex(localX, y, localZ, minY, height);
-                    int bin = densityBins[index] & 0xff;
-                    if (!threshold.selects(bin)) {
-                        continue;
-                    }
-                    if (bin == threshold.bin() && !selectNoiseCaveThresholdCell(caveSeed, index, threshold.allowedAtThreshold(), threshold.countAtThreshold())) {
-                        continue;
-                    }
-                    selectedCells++;
-                    cursor.set(localX, y, localZ);
-                    BlockState existing = chunk.getBlockState(cursor);
-                    if (!isNoiseCarverReplaceable(existing)) {
-                        continue;
-                    }
-                    int worldX = chunkMinX + localX;
-                    int worldZ = chunkMinZ + localZ;
-                    caveTypes[index] = plannedNoiseCaveFluid(caveSeed, worldX, y, worldZ, minY, maxY);
-                    if (carvedCount < carvedIndices.length) {
-                        carvedIndices[carvedCount++] = index;
-                    }
-                    edits++;
-                }
+        int minSecIdx = chunk.getSectionIndex(minY);
+        int maxSecIdx = chunk.getSectionIndex(maxY);
+        LevelChunkSection[] caveSections = new LevelChunkSection[maxSecIdx - minSecIdx + 1];
+        for (int s = 0; s < caveSections.length; s++) {
+            caveSections[s] = chunk.getSection(minSecIdx + s);
+        }
+        for (int c = 0; c < candidateCount; c++) {
+            int bin = candidateBins[c] & 0xff;
+            if (!threshold.selects(bin)) {
+                continue;
             }
+            int index = candidateIndices[c];
+            if (bin == threshold.bin() && !selectNoiseCaveThresholdCell(caveSeed, index, threshold.allowedAtThreshold(), threshold.countAtThreshold())) {
+                continue;
+            }
+            selectedCells++;
+            int relY = index >>> 8;
+            int localZ = (index >>> 4) & 15;
+            int localX = index & 15;
+            int y = minY + relY;
+            BlockState existing = caveSections[chunk.getSectionIndex(y) - minSecIdx].getBlockState(localX, y & 15, localZ);
+            if (!isNoiseCarverReplaceable(existing)) {
+                continue;
+            }
+            int worldX = chunkMinX + localX;
+            int worldZ = chunkMinZ + localZ;
+            caveTypes[index] = plannedNoiseCaveFluid(caveSeed, worldX, y, worldZ, minY, maxY);
+            if (carvedCount < carvedIndices.length) {
+                carvedIndices[carvedCount++] = index;
+            }
+            edits++;
         }
         long t5 = detailed ? System.nanoTime() : 0L;
         long recordedBeforeSmoothing = carvedCount;
@@ -7334,7 +7418,64 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         return plannedNoiseCaveFluid(caveSeed, worldX, y, worldZ, minY, maxY);
     }
 
-    private static int[] noiseCaveSolidTops(ChunkAccess chunk, int maxY) {
+    private static boolean isSolidTopBlockState(BlockState state) {
+        return !state.isAir() && !state.is(Blocks.WATER) && !state.is(Blocks.LAVA);
+    }
+
+    static int[] noiseCaveSolidTops(ChunkAccess chunk, int maxY) {
+        int[] tops = new int[16 * 16];
+        int minBuildY = chunk.getMinBuildHeight();
+        int topScanY = Math.min(chunk.getMaxBuildHeight() - 1, maxY + 48);
+        if (topScanY < minBuildY) {
+            java.util.Arrays.fill(tops, minBuildY - 1);
+            return tops;
+        }
+        int minSec = chunk.getSectionIndex(minBuildY);
+        int maxSec = chunk.getSectionIndex(topScanY);
+        int secCount = maxSec - minSec + 1;
+        LevelChunkSection[] sections = new LevelChunkSection[secCount];
+        boolean[] secMayHaveSolid = new boolean[secCount];
+        boolean anySolidSection = false;
+        for (int i = 0; i < secCount; i++) {
+            LevelChunkSection sec = chunk.getSection(minSec + i);
+            sections[i] = sec;
+            if (!sec.hasOnlyAir() && sec.maybeHas(UkGeoChunkGenerator::isSolidTopBlockState)) {
+                secMayHaveSolid[i] = true;
+                anySolidSection = true;
+            }
+        }
+        if (!anySolidSection) {
+            java.util.Arrays.fill(tops, minBuildY - 1);
+            return tops;
+        }
+        for (int localZ = 0; localZ < 16; localZ++) {
+            for (int localX = 0; localX < 16; localX++) {
+                int top = minBuildY - 1;
+                outer:
+                for (int i = secCount - 1; i >= 0; i--) {
+                    if (!secMayHaveSolid[i]) {
+                        continue;
+                    }
+                    int secBottom = chunk.getSectionYFromSectionIndex(minSec + i) << 4;
+                    int yTop = Math.min(topScanY, secBottom + 15);
+                    int yBot = Math.max(minBuildY, secBottom);
+                    LevelChunkSection sec = sections[i];
+                    for (int y = yTop; y >= yBot; y--) {
+                        BlockState state = sec.getBlockState(localX, y & 15, localZ);
+                        if (isSolidTopBlockState(state)) {
+                            top = y;
+                            break outer;
+                        }
+                    }
+                }
+                tops[localZ * 16 + localX] = top;
+            }
+        }
+        return tops;
+    }
+
+    /** Exact unpruned solid-top oracle for P3.5 parity tests. */
+    static int[] noiseCaveSolidTopsUnprunedForTest(ChunkAccess chunk, int maxY) {
         int[] tops = new int[16 * 16];
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
         int topScanY = Math.min(chunk.getMaxBuildHeight() - 1, maxY + 48);
@@ -7352,6 +7493,14 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             }
         }
         return tops;
+    }
+
+    private static double[] buildSmoothstepFractionLut(int size) {
+        double[] lut = new double[size];
+        for (int i = 0; i < size; i++) {
+            lut[i] = smoothstep01(i / (double) size);
+        }
+        return lut;
     }
 
     private static double[] buildNoiseCaveDensityGrid(long seed, int chunkMinX, int chunkMinZ, int minY, int maxY, int[] solidTops, int[] gridStatsOut) {
@@ -7383,7 +7532,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         return (gz * gridY + gy) * gridX + gx;
     }
 
-    private static double interpolatedNoiseCaveDensity(double[] grid, int localX, int y, int localZ, int minY, int height) {
+    static double interpolatedNoiseCaveDensity(double[] grid, int localX, int y, int localZ, int minY, int height) {
         int gridX = 15 / NOISE_CAVE_CELL_SIZE_XZ + 2;
         int gridY = (height - 1) / NOISE_CAVE_CELL_SIZE_Y + 2;
         int gx0 = Math.min(gridX - 2, localX / NOISE_CAVE_CELL_SIZE_XZ);
