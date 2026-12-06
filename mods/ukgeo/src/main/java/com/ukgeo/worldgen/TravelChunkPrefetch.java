@@ -65,6 +65,9 @@ public final class TravelChunkPrefetch {
     private static long ticketsRefreshed;
     private static long ticketsRemoved;
     private static long candidatesDroppedByCap;
+    private static long ticketsAlreadyLoaded;
+    private static long ticketsUnsavedOrPending;
+    private static int fairRotationStep;
 
     private TravelChunkPrefetch() {
     }
@@ -101,8 +104,7 @@ public final class TravelChunkPrefetch {
         }
 
         List<ServerPlayer> players = server.getPlayerList().getPlayers();
-        Set<Long> desired = new LinkedHashSet<>();
-        boolean anyFast = false;
+        List<PlayerCorridorRequest> fastRequests = new ArrayList<>();
         boolean anyHighSpeedVd = false;
         double maxSpeed = 0.0;
         String maxSpeedName = "-";
@@ -140,11 +142,14 @@ public final class TravelChunkPrefetch {
                 continue;
             }
 
-            anyFast = true;
             double inv = 1.0 / dist;
-            double dirX = dx * inv;
-            double dirZ = dz * inv;
-            addCorridor(desired, player.chunkPosition(), dirX, dirZ, speedBps);
+            fastRequests.add(new PlayerCorridorRequest(
+                player.getUUID(),
+                player.chunkPosition(),
+                dx * inv,
+                dz * inv,
+                speedBps
+            ));
         }
 
         lastPlayerSpeedBps = maxSpeed;
@@ -159,9 +164,13 @@ public final class TravelChunkPrefetch {
             LAST_SAMPLES.keySet().retainAll(online);
         }
 
-        if (!anyFast) {
+        Set<Long> desired = Set.of();
+        if (fastRequests.isEmpty()) {
             releaseAll(overworld);
         } else {
+            FairSelection selection = selectFairCorridors(fastRequests, MAX_TICKETS, fairRotationStep++, LOOK_AHEAD_SECONDS, HALF_WIDTH_CHUNKS);
+            candidatesDroppedByCap += selection.droppedCount();
+            desired = selection.desired();
             syncTickets(overworld, desired);
         }
 
@@ -183,16 +192,97 @@ public final class TravelChunkPrefetch {
         }
     }
 
-    private static void addCorridor(Set<Long> desired, ChunkPos origin, double dirX, double dirZ, double speedBps) {
-        int lengthChunks = Math.max(1, (int) Math.ceil(speedBps * LOOK_AHEAD_SECONDS / 16.0));
+    record PlayerCorridorRequest(UUID playerId, ChunkPos origin, double dirX, double dirZ, double speedBps) {
+    }
+
+    record FairSelection(Set<Long> desired, Map<UUID, Integer> grantedByPlayer, Map<UUID, Integer> droppedByPlayer, long droppedCount) {
+    }
+
+    static FairSelection selectFairCorridors(
+        List<PlayerCorridorRequest> requests,
+        int maxTickets,
+        int rotationStep,
+        double lookAheadSeconds,
+        int halfWidthChunks
+    ) {
+        Set<Long> desired = new LinkedHashSet<>();
+        Map<UUID, Integer> granted = new HashMap<>();
+        Map<UUID, Integer> dropped = new HashMap<>();
+        if (requests.isEmpty() || maxTickets <= 0) {
+            return new FairSelection(desired, granted, dropped, 0L);
+        }
+        // Sort deterministically by UUID so selection is independent of ServerPlayer list order.
+        List<PlayerCorridorRequest> ordered = new ArrayList<>(requests);
+        ordered.sort(Comparator.comparing(PlayerCorridorRequest::playerId));
+        int n = ordered.size();
+        int start = Math.floorMod(rotationStep, n);
+
+        List<List<ChunkCandidate>> perPlayer = new ArrayList<>(n);
+        int maxCandLen = 0;
+        for (int i = 0; i < n; i++) {
+            PlayerCorridorRequest req = ordered.get((start + i) % n);
+            List<ChunkCandidate> cands = buildCorridorCandidates(req.origin(), req.dirX(), req.dirZ(), req.speedBps(), lookAheadSeconds, halfWidthChunks);
+            perPlayer.add(cands);
+            maxCandLen = Math.max(maxCandLen, cands.size());
+            granted.put(req.playerId(), 0);
+            dropped.put(req.playerId(), 0);
+        }
+
+        long totalDropped = 0L;
+        int[] cursor = new int[n];
+        // Interleave round-robin by urgency rank so all active aircraft receive balanced imminent chunks.
+        while (desired.size() < maxTickets) {
+            boolean progressed = false;
+            for (int i = 0; i < n && desired.size() < maxTickets; i++) {
+                PlayerCorridorRequest req = ordered.get((start + i) % n);
+                List<ChunkCandidate> cands = perPlayer.get(i);
+                while (cursor[i] < cands.size()) {
+                    long key = cands.get(cursor[i]++).key();
+                    if (desired.add(key)) {
+                        granted.merge(req.playerId(), 1, Integer::sum);
+                        progressed = true;
+                        break;
+                    }
+                    // Already covered by another player or earlier offset: count shared coverage without wasting ticket cap.
+                    granted.merge(req.playerId(), 1, Integer::sum);
+                }
+            }
+            if (!progressed) {
+                break;
+            }
+        }
+
+        for (int i = 0; i < n; i++) {
+            PlayerCorridorRequest req = ordered.get((start + i) % n);
+            List<ChunkCandidate> cands = perPlayer.get(i);
+            while (cursor[i] < cands.size()) {
+                long key = cands.get(cursor[i]++).key();
+                if (!desired.contains(key)) {
+                    dropped.merge(req.playerId(), 1, Integer::sum);
+                    totalDropped++;
+                }
+            }
+        }
+        return new FairSelection(desired, granted, dropped, totalDropped);
+    }
+
+    private static List<ChunkCandidate> buildCorridorCandidates(
+        ChunkPos origin,
+        double dirX,
+        double dirZ,
+        double speedBps,
+        double lookAheadSeconds,
+        int halfWidthChunks
+    ) {
+        int lengthChunks = Math.max(1, (int) Math.ceil(speedBps * lookAheadSeconds / 16.0));
         double perpX = -dirZ;
         double perpZ = dirX;
 
-        List<ChunkCandidate> candidates = new ArrayList<>(lengthChunks * (HALF_WIDTH_CHUNKS * 2 + 1));
+        List<ChunkCandidate> candidates = new ArrayList<>(lengthChunks * (halfWidthChunks * 2 + 1));
         for (int along = 1; along <= lengthChunks; along++) {
             double centerX = origin.x + dirX * along;
             double centerZ = origin.z + dirZ * along;
-            for (int across = -HALF_WIDTH_CHUNKS; across <= HALF_WIDTH_CHUNKS; across++) {
+            for (int across = -halfWidthChunks; across <= halfWidthChunks; across++) {
                 int chunkX = (int) Math.round(centerX + perpX * across);
                 int chunkZ = (int) Math.round(centerZ + perpZ * across);
                 if (chunkX == origin.x && chunkZ == origin.z) {
@@ -206,17 +296,7 @@ public final class TravelChunkPrefetch {
         candidates.sort(Comparator
             .comparingInt(ChunkCandidate::along)
             .thenComparingInt(ChunkCandidate::acrossAbs));
-
-        int remaining = MAX_TICKETS - desired.size();
-        for (ChunkCandidate candidate : candidates) {
-            if (remaining <= 0) {
-                candidatesDroppedByCap++;
-                continue;
-            }
-            if (desired.add(candidate.key())) {
-                remaining--;
-            }
-        }
+        return candidates;
     }
 
     private static void syncTickets(ServerLevel level, Set<Long> desired) {
@@ -257,6 +337,11 @@ public final class TravelChunkPrefetch {
                 pos = new ChunkPos(ChunkPos.getX(key), ChunkPos.getZ(key));
                 ACTIVE_TICKETS.put(key, pos);
                 ticketsAdded++;
+                if (level.getChunkSource().getChunkNow(pos.x, pos.z) != null) {
+                    ticketsAlreadyLoaded++;
+                } else {
+                    ticketsUnsavedOrPending++;
+                }
                 if (ukGeo != null) {
                     ukGeo.recordPrefetchTicket(pos, nowNanos);
                 }
@@ -330,6 +415,8 @@ public final class TravelChunkPrefetch {
             + " intervalTicks=" + INTERVAL_TICKS
             + " ticketTimeoutTicks=" + TICKET_TIMEOUT_TICKS
             + " ticketsAdded=" + ticketsAdded
+            + " ticketsAlreadyLoaded=" + ticketsAlreadyLoaded
+            + " ticketsPendingGen=" + ticketsUnsavedOrPending
             + " ticketsRefreshed=" + ticketsRefreshed
             + " ticketsRemoved=" + ticketsRemoved
             + " droppedByCap=" + candidatesDroppedByCap

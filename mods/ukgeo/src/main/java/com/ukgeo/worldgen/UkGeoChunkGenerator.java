@@ -502,11 +502,15 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     private final Map<Integer, BlockState> surfaceBlockCache = new ConcurrentHashMap<>();
     private final Map<String, OptionalBlock> optionalPlantCache = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, ChunkTerrainPlanner.Plan> chunkPlans = new ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentLinkedDeque<Long> chunkPlanOrder = new java.util.concurrent.ConcurrentLinkedDeque<>();
+    private final AtomicInteger chunkPlanOrderCount = new AtomicInteger();
     private static final AtomicBoolean DECORATION_CONFIG_LOGGED = new AtomicBoolean();
     private static final AtomicBoolean BASE_HEIGHT_QUERY_MODE_LOGGED = new AtomicBoolean();
     private static final AtomicBoolean FULL_BIOME_DECORATION_RUNTIME_DISABLED = new AtomicBoolean();
     private static final AtomicInteger ACTIVE_FULL_BIOME_DECORATIONS = new AtomicInteger();
     private final ConcurrentHashMap<Long, ChunkTerrainPlanner.Plan> decorationWaterPlans = new ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentLinkedDeque<Long> decorationWaterPlanOrder = new java.util.concurrent.ConcurrentLinkedDeque<>();
+    private final AtomicInteger decorationWaterPlanOrderCount = new AtomicInteger();
     private final BoundedCache<BaseQueryKey, BaseColumnPlan> baseColumnCache = new BoundedCache<>(MAX_BASE_COLUMN_CACHE);
     private final BoundedCache<Long, Set<ResourceKey<PlacedFeature>>> chunkTreeFeatureCache = new BoundedCache<>(MAX_TREE_FEATURE_CACHE);
 
@@ -828,8 +832,10 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             java.util.function.Function<ChunkTerrainPlanner.Plan, ChunkAccess> applyPlan = plan -> {
                 long applyStartNanos = System.nanoTime();
                 long applyHandoffNanos = Math.max(0L, applyStartNanos - planDoneNanos.get());
-                chunkPlans.put(noiseChunk.getPos().toLong(), plan);
-                int trimmed = trimChunkPlanMap(chunkPlans, noiseChunk.getPos());
+                int trimmed = putAndTrimChunkPlanMap(
+                    chunkPlans, chunkPlanOrder, chunkPlanOrderCount,
+                    noiseChunk.getPos().toLong(), plan, MAX_PENDING_CHUNK_PLANS
+                );
                 if (trimmed > 0) {
                     perf.chunkPlansTrimmed.add(trimmed);
                 }
@@ -4327,8 +4333,10 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             ChunkTerrainPlanner.Plan plan = chunkPlans.remove(pos.toLong());
             if (plan != null) {
                 perf.surfacePlanHits.increment();
-                decorationWaterPlans.put(pos.toLong(), plan);
-                int trimmed = trimChunkPlanMap(decorationWaterPlans, pos);
+                int trimmed = putAndTrimChunkPlanMap(
+                    decorationWaterPlans, decorationWaterPlanOrder, decorationWaterPlanOrderCount,
+                    pos.toLong(), plan, MAX_PENDING_CHUNK_PLANS
+                );
                 if (trimmed > 0) {
                     perf.decorationPlansTrimmed.add(trimmed);
                 }
@@ -6559,22 +6567,44 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         );
     }
 
-    private static int trimChunkPlanMap(ConcurrentHashMap<Long, ChunkTerrainPlanner.Plan> plans, ChunkPos center) {
-        if (plans.size() <= MAX_PENDING_CHUNK_PLANS) {
+    static int putAndTrimChunkPlanMap(
+        ConcurrentHashMap<Long, ChunkTerrainPlanner.Plan> plans,
+        java.util.concurrent.ConcurrentLinkedDeque<Long> order,
+        AtomicInteger orderCount,
+        long key,
+        ChunkTerrainPlanner.Plan plan,
+        int maxPendingPlans
+    ) {
+        if (plans.put(key, plan) == null) {
+            order.addLast(key);
+            orderCount.incrementAndGet();
+        }
+        for (int i = 0; i < 4; i++) {
+            Long head = order.peekFirst();
+            if (head == null || plans.containsKey(head)) {
+                break;
+            }
+            if (order.pollFirst() != null) {
+                orderCount.decrementAndGet();
+            }
+        }
+        int approxOrderSize = orderCount.get();
+        if (approxOrderSize > maxPendingPlans * 2 + 256 && orderCount.compareAndSet(approxOrderSize, 0)) {
+            order.removeIf(k -> !plans.containsKey(k));
+            orderCount.addAndGet(order.size());
+        }
+        if (plans.size() <= maxPendingPlans) {
             return 0;
         }
-        int keepRadius = 96;
         int trimmed = 0;
-        for (Long key : plans.keySet()) {
-            int x = ChunkPos.getX(key);
-            int z = ChunkPos.getZ(key);
-            if (Math.abs(x - center.x) > keepRadius || Math.abs(z - center.z) > keepRadius) {
-                if (plans.remove(key) != null) {
-                    trimmed++;
-                }
-                if (plans.size() <= MAX_PENDING_CHUNK_PLANS) {
-                    return trimmed;
-                }
+        while (plans.size() > maxPendingPlans) {
+            Long oldest = order.pollFirst();
+            if (oldest == null) {
+                break;
+            }
+            orderCount.decrementAndGet();
+            if (plans.remove(oldest) != null) {
+                trimmed++;
             }
         }
         return trimmed;

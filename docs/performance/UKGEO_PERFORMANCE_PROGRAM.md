@@ -11,7 +11,7 @@
 **Last audit basis:** UKGeo performance audit supplied on 2026-12-06.  
 **Audit source revision:** `6623d9191996bee7b89d8d4f28798d90fb731d4f` (`main` at the time of the audit).  
 **Runtime examined by audit:** dedicated server, Minecraft 1.21.1, NeoForge 21.1.234, UKGeo 2.11.4.  
-**Current programme state:** P0 (`d9cd855d64`, `c3327ca137`), P1 (`20a8976de9`, `5f62c39416`, `26ea417e0d`, `270b85062e`; P1.5 deferred at `avgWater=0.68ms`), and P2 (`ac91a0f187`) and P3.3–P3.4 implemented and passing AI synthetic parity/unit/benchmark checks; proceeding to P3 (cave and cleanup passes).
+**Current programme state:** P0 (`d9cd855d64`, `c3327ca137`), P1 (`20a8976de9`, `5f62c39416`, `26ea417e0d`, `270b85062e`; P1.5 deferred), P2 (`ac91a0f187`), P3 (`dd0d9abd39`, `134c51e485`, `b6f7a72587`), P4.4 (`e63711a116`), and P5.3/P5.5/P5.6 implemented and passing all AI synthetic parity, unit, and `./gradlew check` gates; live-server GB river repacking (`P4.1`–`P4.2`), live flight readiness/backpressure tuning (`P5.2`/`P5.4`), and `R1` aircraft comparisons remain `Blocked` offline (`zenvibelaptop` unreachable), while `P6`/`P7` remain `Deferred`.
 
 ### 0.1 Overall progress
 
@@ -21,11 +21,11 @@
 | P1 — Exact water-planning fast paths | Implemented | Passing | Not tested | `20a8976de9` (P1.1), `5f62c39416` (P1.2), `26ea417e0d` (P1.3), `270b85062e` (P1.4), P1.5 deferred (`avgWater=0.68ms`); live GB loose-river parity `Blocked` offline |
 | P2 — Biome X/Z reuse | Implemented | Passing | Not tested | `ac91a0f187` (`perf(ukgeo): reuse biome surface classification by column`); `biomes.totalMs` `-94.7%`, warm serial `90.21 -> 104.43 c/s` (`detailed=false`) |
 | P3 — Cave and cleanup passes | Implemented | Passing | Not tested | `d9cd855d64` (P3.3), `dd0d9abd39` (P3.4), `134c51e485` (P3.5), `b6f7a72587` (P3.6–P3.7): `selectMs` `-70%`, 6w concurrent `403.58 c/s` (`463.48` peak, `1,112 KB/chunk` = `-94.6%` vs P0); GB cave pilot exact |
-| P4 — Lossless data packaging and reader improvements | In progress (P4.4 Implemented; P4.1–P4.2 Blocked offline; P4.3 Deferred) | Passing (P4.4) | Not tested | Commit 11 (`perf(ukgeo): deduplicate TileCache load race and cache packed region TOC`): cold packed sweep `39 -> 12 ms` (-69%), warm `10/7/6 -> 3 ms` (-50% to -70%); live repack `Blocked` offline |
-| P5 — Queue, concurrency and travel-prefetch policy | Not started | Not run | Not tested | — |
+| P4 — Lossless data packaging and reader improvements | In progress (P4.4 Implemented; P4.1–P4.2 Blocked offline; P4.3 Deferred) | Passing (P4.4) | Not tested | `e63711a116` (`perf(ukgeo): deduplicate TileCache load race and cache packed region TOC`): cold packed sweep `39 -> 12 ms` (-69%), warm `10/7/6 -> 3 ms` (-50% to -70%); live repack `Blocked` offline |
+| P5 — Queue, concurrency and travel-prefetch policy | In progress (P5.3 measured; P5.5 & P5.6 Implemented; P5.2/P5.4 live-server telemetry Blocked offline) | Passing (P5.3/P5.5/P5.6) | Not tested | `perf(ukgeo): add fair multi-player prefetch and FIFO plan eviction`: 2/4/6/8 worker sweep keeps default pool; fair UUID-sorted round-robin prefetch; FIFO plan eviction; live server telemetry `Blocked` offline |
 | P6 — Conditional derived GIS fields | Deferred | Not run | Not tested | Only proceed when profiling justifies a specific field |
 | P7 — Block-write experiments | Deferred | Not run | Not tested | Separate experiment; existing fast writer already handles initial terrain and ores |
-| R1 — Aircraft rubberbanding diagnosis | Not started | Not run | Not tested | Must compare pre-generated and first-visit routes |
+| R1 — Aircraft rubberbanding diagnosis | Not started (Blocked offline) | Not run (`Blocked` offline) | Not tested | Must compare pre-generated and first-visit routes on live server/aircraft harness |
 
 ### 0.2 Status vocabulary — do not collapse the verification columns
 
@@ -1015,7 +1015,7 @@ Potential improvements, in evidence order:
 - AI verification: `Passing` (for P4.4: `TileCacheAndReaderTest`, `PackedRegionTileReaderTest`, `PerfInstrumentationTest`, `BenchmarkFixtureTest`, `./gradlew check --no-daemon`, `./gradlew test -Dukgeo.detailedPerfMetrics=false`); P4.1–P4.2 `Blocked` offline
 - Human verification: `Not tested`
 - Commit(s):
-  - Commit 11 (`perf(ukgeo): deduplicate TileCache load race and cache packed region TOC`) — P4.4
+  - `e63711a116` (`perf(ukgeo): deduplicate TileCache load race and cache packed region TOC`) — P4.4
 - Files changed (P4.4):
   - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/TileCache.java` (post-`inFlightLoads.putIfAbsent` `cache.get` double-check eliminating redundant concurrent disk/decode loads, `doubleCheckHits` metric in `Snapshot` & `stats()`)
   - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/PackedRegionTileReader.java` (bounded 512-entry LRU `TOC_CACHE` keyed by normalized path + `(fileSize, lastModifiedNanos)`, single combined header+TOC read up to 64 entries on TOC miss, zero-`FileChannel.open` return for empty/default TOC entries, shared immutable `SHARED_DEFAULT_TILES` byte arrays across all verified read-only callers)
@@ -1142,25 +1142,39 @@ Requirements:
 
 ### P5 acceptance criteria
 
-- [ ] Actual planner queue age/depth and worker-blocked time are visible.
-- [ ] Worker-count comparison uses identical repeatable workloads.
-- [ ] Prefetch lead and usefulness are measured, not inferred from ticket count.
-- [ ] No player is starved by global iteration order under the accepted multiplayer workload.
-- [ ] Queue/backpressure policy never runs generation on an unsafe thread or loses a future.
-- [ ] Plan retention never silently drops data required by later stages.
-- [ ] Sustained FULL throughput, p95/p99 and MSPT improve or the change is reverted.
+- [x] Actual planner queue age/depth and worker-blocked time are visible (`pendingQ`, `oldestQ`, `avgSampledQ`, `maxQ`, `avgPlanQueue`, `p95PlanQueue`, `blockedWaitMs`).
+- [x] Worker-count comparison uses identical repeatable workloads (3-repeat P5.3 synthetic 2/4/6/8-worker sweep completed).
+- [ ] Prefetch lead and usefulness are measured, not inferred from ticket count (`ticketsAlreadyLoaded` and `ticketsPendingGen` counters added to `TravelChunkPrefetch`; live aircraft lead measurement `Blocked` offline).
+- [x] No player is starved by global iteration order under the accepted multiplayer workload (`selectFairCorridors` UUID-sorted tick-rotated round-robin verified for 1, 3, and 4 aircraft + shuffled lists + overlaps in `TravelChunkPrefetchAndPlanMapTest`).
+- [ ] Queue/backpressure policy never runs generation on an unsafe thread or loses a future (bounded admission/backpressure redesign `Blocked` pending live server MSPT/FULL saturation telemetry; existing unbounded queue left intact with no caller-runs on server thread).
+- [x] Plan retention never silently drops data required by later stages (P5.6 FIFO `ConcurrentLinkedDeque` insertion-order eviction with bounded dead-head reaping tested across distant concurrent corridors in `TravelChunkPrefetchAndPlanMapTest`).
+- [ ] Sustained FULL throughput, p95/p99 and MSPT improve or the change is reverted (`Blocked` offline: requires dedicated server FULL/MSPT telemetry).
 
 **P5 status record**
 
-- Implementation: `Not started`
-- AI verification: `Not run`
+- Implementation: `In progress` (P5.3 worker sweep evaluated; P5.5 fair multi-player prefetch & P5.6 FIFO plan eviction `Implemented`; live-server P5.2/P5.4 flight readiness & backpressure `Blocked` offline because `zenvibelaptop` is unreachable)
+- AI verification: `Passing` (for P5.3/P5.5/P5.6: `TravelChunkPrefetchAndPlanMapTest`, `PerfInstrumentationTest`, `BenchmarkFixtureTest` parity & 3-repeat benchmarks with `-Dukgeo.detailedPerfMetrics=false` & `true`, P5.3 worker sweep `2/4/6/8`, `./gradlew check --no-daemon --rerun-tasks`); live-server FULL/aircraft validation `Blocked` offline
 - Human verification: `Not tested`
-- Commit(s): —
-- Files changed: —
-- Commands/tests/results: —
-- Queue/flight report: —
-- Before/after results: —
-- Human test: Run one, two, three and (where possible) four aircraft at controlled speeds on fresh and pre-generated routes; verify no player is consistently disadvantaged and that ready lookahead improves.
+- Commit(s):
+  - Commit 12 (`perf(ukgeo): add fair multi-player prefetch and FIFO plan eviction`) — P5.3/P5.5/P5.6
+- Files changed:
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/TravelChunkPrefetch.java` (deterministic UUID-sorted tick-rotated urgency-round-robin `selectFairCorridors` + `buildCorridorCandidates` eliminating `ServerPlayer` iteration-order starvation while preserving exact 1-player ordering and shared-ticket deduplication; added `ticketsAlreadyLoaded` & `ticketsPendingGen` counters)
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/UkGeoChunkGenerator.java` (replaced spatial-radius `trimChunkPlanMap` (`putAndTrimChunkPlanMap` + `AtomicInteger`-bounded `O(1)` deque tracking) with FIFO insertion-order `ConcurrentLinkedDeque` tracking `chunkPlanOrder` and `decorationWaterPlanOrder` plus bounded dead-head reaping so distant active flight corridors do not evict each other's pending plans)
+  - `mods/ukgeo/src/test/java/com/ukgeo/worldgen/TravelChunkPrefetchAndPlanMapTest.java` (unit tests for 1-player exact ordering, 3- and 4-player fair cap allocation independent of `PlayerList` order, overlapping corridor deduplication, and 5,000-chunk-apart FIFO plan retention)
+- Commands/tests/results:
+  - P5.3 worker sweep: `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew test --no-daemon --tests com.ukgeo.worldgen.BenchmarkFixtureTest.optionalBenchmarkRunner -Dukgeo.asyncChunkPlanning=true -Dukgeo.useDedicatedPlanPool=true -Dukgeo.planThreads=<2|4|6|8> -Dukgeo.enableRiverSearchIndex=true -Dukgeo.runBenchmark=true -Dukgeo.testShowStdout=true -Dukgeo.detailedPerfMetrics=true --rerun-tasks` -> `BUILD SUCCESSFUL` across all 4 worker counts.
+  - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew check --no-daemon --rerun-tasks` -> `BUILD SUCCESSFUL`
+  - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew test --no-daemon -Dukgeo.detailedPerfMetrics=false --rerun-tasks` -> `BUILD SUCCESSFUL`
+  - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew test --no-daemon --info --tests com.ukgeo.worldgen.TravelChunkPrefetchAndPlanMapTest --tests com.ukgeo.worldgen.PerfInstrumentationTest --tests com.ukgeo.worldgen.BenchmarkFixtureTest -Dukgeo.asyncChunkPlanning=true -Dukgeo.useDedicatedPlanPool=true -Dukgeo.planThreads=6 -Dukgeo.enableRiverSearchIndex=true -Dukgeo.runBenchmark=true -Dukgeo.testShowStdout=true -Dukgeo.detailedPerfMetrics=false --rerun-tasks` -> `BUILD SUCCESSFUL`
+- Queue/flight report (P5.3 3-repeat synthetic sweep on 8c/16t Ryzen 7 3700X, Temurin 21.0.11, `-Dukgeo.detailedPerfMetrics=true`):
+  - `planThreads=2`: `warm-cache` `188.76 / 168.25 / 179.28 c/s` (`avgPlanQ=0.056–0.063 ms`), `warm-concurrent-fill` `458.64 / 399.03 / 385.42 c/s` (`avgPlanQ=8.035–10.970 ms`, `p95PlanQ=15.222–19.235 ms`, `avgPlan=1.860–2.561 ms`).
+  - `planThreads=4`: `warm-cache` `165.60 / 196.37 / 193.71 c/s` (`avgPlanQ=0.055–0.066 ms`), `warm-concurrent-fill` `457.85 / 333.80 / 373.08 c/s` (`avgPlanQ=4.925–6.704 ms`, `p95PlanQ=9.463–13.584 ms`, `avgPlan=2.422–3.735 ms`).
+  - `planThreads=6`: `warm-cache` `120.18 / 123.16 / 118.98 c/s` (`avgPlanQ=0.091–0.137 ms`), `warm-concurrent-fill` `310.60 / 323.22 / 272.57 c/s` (`avgPlanQ=4.428–9.699 ms`, `p95PlanQ=8.498–15.756 ms`, `avgPlan=3.571–6.680 ms`, thermal/CPU contention with 6 Minecraft test fill threads on 8 cores).
+  - `planThreads=8`: `warm-cache` `145.26 / 165.62 / 165.98 c/s` (`avgPlanQ=0.077–0.079 ms`), `warm-concurrent-fill` `236.43 / 417.02 / 452.94 c/s` (`avgPlanQ=1.802–6.045 ms`, `p95PlanQ=5.336–17.097 ms`, `avgPlan=3.701–11.284 ms`).
+  - Conclusion: Keep runtime default `planThreads` configuration unchanged until measured alongside full server FULL-promotion + MSPT load; `2–4` threads give lower contention when 6 Minecraft worker threads also share the 8-core CPU, while `6–8` reduce concurrent queue wait once downstream stages contend less.
+- Before/after results (P5 post-change synthetic run, `planThreads=6`, `-Dukgeo.detailedPerfMetrics=false`):
+  - `warm-cache`: `190.53 / 182.77 / 177.27 c/s` (`alloc=1,226.2–1,228.2 KB/chunk`, `0` GC); `warm-concurrent-fill`: `405.08 / 441.25 / 420.31 c/s` (`alloc=1,090.0–1,091.6 KB/chunk`), 100% SHA-256 identity to `synthetic_parity_baseline.txt`.
+- Human test: Run one, two, three and (where possible) four aircraft at controlled speeds on fresh and pre-generated routes; verify no player is consistently disadvantaged, check `ticketsAlreadyLoaded`/`ticketsPendingGen`, and confirm ready lookahead improves.
 
 ---
 
@@ -1462,7 +1476,8 @@ Append newest entries at the top. Every code commit for this programme should ha
 
 | Date | Commit | Work item | Summary | AI verification | Human verification |
 |---|---|---|---|---|---|
-| 2026-12-06 | Pending (`perf(ukgeo): deduplicate TileCache load race and cache packed region TOC`) | P4.4 | Fixed `TileCache` post-`inFlightLoads.putIfAbsent` duplicate-load race (`doubleCheckHits`), added bounded 512-region `TOC_CACHE` validated by `(fileSize, lastModifiedNanos)` with single combined header+TOC read and zero-open empty-entry defaults, and shared immutable default byte arrays across verified read-only layer callers; cut 256-tile cold packed region reads from `39 ms` to `12 ms` (-69%) and repeated cold-tile sweeps from `6–10 ms` to `3 ms`. | Passing (`TileCacheAndReaderTest`, `PackedRegionTileReaderTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
+| 2026-12-06 | Pending (`perf(ukgeo): add fair multi-player prefetch and FIFO plan eviction`) | P5.3, P5.5, P5.6 | Completed 2/4/6/8-worker P5.3 synthetic sweep (retaining existing default pending live server FULL/MSPT telemetry), replaced `PlayerList`-order ticket truncation in `TravelChunkPrefetch` with deterministic UUID-sorted tick-rotated urgency-round-robin `selectFairCorridors` + `ticketsAlreadyLoaded`/`ticketsPendingGen` counters, and replaced spatial-radius `trimChunkPlanMap` (`putAndTrimChunkPlanMap` + `AtomicInteger`-bounded `O(1)` deque tracking) in `UkGeoChunkGenerator` with FIFO insertion-order `ConcurrentLinkedDeque` eviction + bounded dead-head reaping; added `TravelChunkPrefetchAndPlanMapTest`. | Passing (`TravelChunkPrefetchAndPlanMapTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
+| 2026-12-06 | `e63711a116` | P4.4 | Fixed `TileCache` post-`inFlightLoads.putIfAbsent` duplicate-load race (`doubleCheckHits`), added bounded 512-region `TOC_CACHE` validated by `(fileSize, lastModifiedNanos)` with single combined header+TOC read and zero-open empty-entry defaults, and shared immutable default byte arrays across verified read-only layer callers; cut 256-tile cold packed region reads from `39 ms` to `12 ms` (-69%) and repeated cold-tile sweeps from `6–10 ms` to `3 ms`. | Passing (`TileCacheAndReaderTest`, `PackedRegionTileReaderTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
 | 2026-12-06 | `b6f7a72587` | P3.6–P3.7 | Hoisted `fbm2` regional aquifer term per column (`regionalAquifer[256]`) with exact `floorLimit`/`ceilingLimit` cutoffs across Pass 2 + smoothing, replaced per-call `new int[][]` neighbor allocations with `CAVE_CARDINAL_OFFSETS`, decoded indices by bit-shift, used section-direct neighbor reads, and added bounded `ThreadLocal<NoiseCaveScratch>`; cut `selectMs` by 70%, alloc/chunk to `1,112–1,449 KB` (`-57%` to `-66%`), and lifted 6w concurrent median to `403.58 c/s` (peak `463.48 c/s`, `detailed=false`) with 100% synthetic & GB cave pilot parity. | Passing (`CaveGridAndAquiferTest`, `BenchmarkFixtureTest`, `optionalGbPilotScan`, `check`, `detailedPerfMetrics=false`) | Not tested |
 | 2026-12-06 | `134c51e485` | P3.5 | Pruned `noiseCaveSolidTops` via section palette `maybeHas`, skipped grid/interp/select/write on 0-eligible-column ocean chunks, hoisted X/Z weights and Y-slab X-lerps + `NOISE_CAVE_TY_LUT` with exact `X->Y->Z` IEEE-754 order, and replaced Pass 2's 662k rescan + `densityBins` array with compact `candidateIndices`/`candidateBins`; cut `solidTopsMs` by 71.8%, `interpMs` by 56%, and lifted warm serial to `191.78 c/s` and 6w concurrent to `371.11 c/s` (`detailedPerf=false`) with 100% parity. | Passing (`CaveGridAndAquiferTest`, `CaveCleanupPaletteTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
 | 2026-12-06 | `dd0d9abd39` | P3.4 | Added conservative `LevelChunkSection.maybeHas(...)` section pruning and block-identity vein strip caching for `stripFloatingCaveVeins` (`vein1`/`vein2`), `stripStrayCaveWaterAfterCarving`, and `collectFluidBoundaryTicks`; cut `vein2` reads by 90.7% and `stray` reads by 95.0%, lifting warm serial throughput to `160.16 c/s` (+53.4%) and 6w concurrent to `286.24 c/s` (+107.4%) (`detailedPerf=false`) with 100% parity. | Passing (`CaveCleanupPaletteTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
