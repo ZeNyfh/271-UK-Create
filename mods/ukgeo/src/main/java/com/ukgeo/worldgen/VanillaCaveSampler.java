@@ -873,6 +873,9 @@ final class VanillaCaveSampler {
         double[] cornerGrid = new double[5 * 5 * 49 * 5];
         int[] cornerSurfaceScratch = new int[25];
         int[] columnMaxCarveY = new int[256];
+        int[] columnDryGuardY = new int[256];
+        int[] columnSurfaceTop = new int[256];
+        boolean[] columnSteep = new boolean[256];
 
         // Reusable aquifer Voronoi grid buffers (populated per chunk in VanillaCaveAquifer).
         long[] aquiferFluidMeta = new long[1];

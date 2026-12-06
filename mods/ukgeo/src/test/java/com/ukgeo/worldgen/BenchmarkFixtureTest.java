@@ -34,6 +34,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 class BenchmarkFixtureTest {
     private static final Path BASELINE_DIGESTS_PATH = Path.of("src/test/resources/synthetic_parity_baseline.txt");
+    private static final Path LEGACY_BASELINE_DIGESTS_PATH = Path.of("src/test/resources/synthetic_parity_legacy_baseline.txt");
 
     @TempDir
     Path temp;
@@ -90,7 +91,19 @@ class BenchmarkFixtureTest {
             for (int i = 0; i < run1.size(); i++) {
                 String expected = expectedLines.get(i);
                 String actual = BenchmarkWorkloads.SYNTHETIC_WORKLOAD.get(i).label() + "|" + run1.get(i).summaryLine();
-                assertEquals(expected, actual, "Parity drift vs committed P0 baseline at index " + i);
+                assertEquals(expected, actual, "Parity drift vs committed vanilla cave baseline at index " + i);
+            }
+        }
+
+        // Also verify fallback LEGACY cave mode remains bit-for-bit identical to the pre-change baseline.
+        if (Files.exists(LEGACY_BASELINE_DIGESTS_PATH)) {
+            List<ChunkParitySnapshot> legacyRun = runSyntheticSuite(dataset, UkGeoChunkGenerator.NoiseCaveMode.LEGACY);
+            List<String> expectedLegacy = Files.readAllLines(LEGACY_BASELINE_DIGESTS_PATH, StandardCharsets.UTF_8);
+            assertEquals(legacyRun.size(), expectedLegacy.size(), "Legacy baseline digest line count mismatch");
+            for (int i = 0; i < legacyRun.size(); i++) {
+                String expected = expectedLegacy.get(i);
+                String actual = BenchmarkWorkloads.SYNTHETIC_WORKLOAD.get(i).label() + "|" + legacyRun.get(i).summaryLine();
+                assertEquals(expected, actual, "Fallback LEGACY cave mode drifted from pre-change baseline at index " + i);
             }
         }
     }
@@ -202,7 +215,17 @@ class BenchmarkFixtureTest {
     }
 
     private static List<ChunkParitySnapshot> runSyntheticSuite(Path dataset) throws Exception {
+        return runSyntheticSuite(dataset, null);
+    }
+
+    private static List<ChunkParitySnapshot> runSyntheticSuite(
+        Path dataset,
+        UkGeoChunkGenerator.NoiseCaveMode modeOverride
+    ) throws Exception {
         BenchmarkWorkloads.GeneratorRig rig = BenchmarkWorkloads.createRig(dataset);
+        if (modeOverride != null) {
+            rig.generator().setNoiseCaveModeForTest(modeOverride);
+        }
         Map<Long, ChunkTerrainPlanner.Plan> planMap = chunkPlanMap(rig.generator());
         List<ChunkParitySnapshot> snapshots = new ArrayList<>(BenchmarkWorkloads.SYNTHETIC_WORKLOAD.size());
         for (BenchmarkWorkloads.NamedChunk nc : BenchmarkWorkloads.SYNTHETIC_WORKLOAD) {

@@ -443,6 +443,15 @@ final class ChunkTerrainPlanner {
     }
 
     static void stripStrayCaveWaterAfterCarving(Plan plan, ChunkAccess chunk, ChunkLifecycleMetrics perf) {
+        stripStrayCaveWaterAfterCarving(plan, chunk, perf, false);
+    }
+
+    static void stripStrayCaveWaterAfterCarving(
+        Plan plan,
+        ChunkAccess chunk,
+        ChunkLifecycleMetrics perf,
+        boolean preserveUndergroundAquifers
+    ) {
         boolean detailed = TileIoMetrics.ENABLED && perf != null;
         long startNanos = (detailed || DEBUG_GEN_TIMINGS) ? System.nanoTime() : 0L;
         int minBuildY = chunk.getMinBuildHeight();
@@ -482,7 +491,14 @@ final class ChunkTerrainPlanner {
                 if (!dryLand && plannedSurface == Integer.MIN_VALUE) {
                     continue;
                 }
-                int minStrayY = dryLand ? minBuildY : Math.max(minBuildY, plannedSurface + 1);
+                int minStrayY;
+                if (dryLand) {
+                    minStrayY = preserveUndergroundAquifers
+                        ? Math.max(minBuildY, column.terrainTop() - 5)
+                        : minBuildY;
+                } else {
+                    minStrayY = Math.max(minBuildY, plannedSurface + 1);
+                }
                 if (minStrayY > maxBuildY) {
                     continue;
                 }

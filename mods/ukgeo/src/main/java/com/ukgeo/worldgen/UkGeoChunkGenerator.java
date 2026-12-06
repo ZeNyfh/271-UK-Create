@@ -1,5 +1,7 @@
 package com.ukgeo.worldgen;
 
+import net.minecraft.util.Mth;
+
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
@@ -132,7 +134,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     private static final NoiseCaveMode DEFAULT_NOISE_CAVE_MODE = NoiseCaveMode.resolve(
         System.getProperty("ukgeo.noiseCaveMode"),
         !ENABLE_NOISE_CAVES,
-        NoiseCaveMode.LEGACY
+        NoiseCaveMode.VANILLA
     );
     private static final boolean PRESERVE_DELEGATE_NOISE_CAVES = Boolean.getBoolean("ukgeo.preserveDelegateNoiseCaves");
     private static final boolean ENABLE_VANILLA_CARVERS = !Boolean.getBoolean("ukgeo.disableVanillaCarvers");
@@ -7106,7 +7108,10 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             return;
         }
         int minY = chunk.getMinBuildHeight();
-        int maxY = Math.min(chunk.getMaxBuildHeight() - 1, Math.max(seaLevelY + 4, NOISE_CAVE_MAX_Y));
+        int configuredCaveMaxY = effectiveNoiseCaveMode() == NoiseCaveMode.LEGACY
+            ? NOISE_CAVE_MAX_Y
+            : Math.max(NOISE_CAVE_MAX_Y, VANILLA_MAX_Y);
+        int maxY = Math.min(chunk.getMaxBuildHeight() - 1, Math.max(seaLevelY + 4, configuredCaveMaxY));
         if (minY > maxY) {
             return;
         }
@@ -7595,7 +7600,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                     if (detailed) {
                         perf.carverEnforceWaterNanos.add(Math.max(0L, System.nanoTime() - enforceStart));
                     }
-                    ChunkTerrainPlanner.stripStrayCaveWaterAfterCarving(plan, chunk, perf);
+                    boolean preserveAquifers = activeCaveMode == NoiseCaveMode.VANILLA
+                        || activeCaveMode == NoiseCaveMode.BOTH;
+                    ChunkTerrainPlanner.stripStrayCaveWaterAfterCarving(plan, chunk, perf, preserveAquifers);
                 }
             }
             success = true;
@@ -7612,10 +7619,757 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         ChunkTerrainPlanner.Plan plan,
         NoiseCaveMode mode
     ) {
-        if (mode == NoiseCaveMode.OFF) {
+        switch (mode) {
+            case OFF -> {
+            }
+            case LEGACY -> applyLegacyNoiseCaves(seed, chunk, plan);
+            case VANILLA -> applyVanillaNoiseCaves(seed, random, chunk, plan, null);
+            case BOTH -> applyBothNoiseCaves(seed, random, chunk, plan);
+        }
+    }
+
+    /**
+     * Diagnostic comparison mode ({@code -Dukgeo.noiseCaveMode=both}):
+     * evaluates the legacy cave mask without mutating blocks to record exact overlap metrics
+     * against vanilla Caves & Cliffs, then applies authoritative vanilla carving across
+     * {@code [-64..319]} without uncontrolled double carving.
+     */
+    private void applyBothNoiseCaves(
+        long seed,
+        RandomState random,
+        ChunkAccess chunk,
+        ChunkTerrainPlanner.Plan plan
+    ) {
+        java.util.BitSet legacyMask = computeLegacyCaveComparisonMask(seed, chunk, plan);
+        int legacyMinY = Math.max(chunk.getMinBuildHeight() + NOISE_CAVE_BOTTOM_MARGIN, NOISE_CAVE_MIN_Y);
+        int legacyMaxY = Math.min(chunk.getMaxBuildHeight() - 1, NOISE_CAVE_MAX_Y);
+        applyVanillaNoiseCaves(seed, random, chunk, plan, new LegacyComparisonMask(legacyMask, legacyMinY, legacyMaxY));
+    }
+
+    private record LegacyComparisonMask(java.util.BitSet mask, int minY, int maxY) {
+        boolean isCarved(int localX, int y, int localZ) {
+            if (mask == null || y < minY || y > maxY) {
+                return false;
+            }
+            int idx = ((y - minY) << 8) | (localZ << 4) | localX;
+            return mask.get(idx);
+        }
+    }
+
+    private java.util.BitSet computeLegacyCaveComparisonMask(long seed, ChunkAccess chunk, ChunkTerrainPlanner.Plan plan) {
+        int minY = Math.max(chunk.getMinBuildHeight() + NOISE_CAVE_BOTTOM_MARGIN, NOISE_CAVE_MIN_Y);
+        int maxY = Math.min(chunk.getMaxBuildHeight() - 1, NOISE_CAVE_MAX_Y);
+        if (minY > maxY || NOISE_CAVE_MAX_BLOCK_EDITS_PER_CHUNK <= 0) {
+            return new java.util.BitSet(0);
+        }
+        int[] solidTops = noiseCaveSolidTops(chunk, maxY);
+        int height = maxY - minY + 1;
+        int cellCount = 16 * height * 16;
+        int cellXZ = NOISE_CAVE_CELL_SIZE_XZ;
+        int cellY = NOISE_CAVE_CELL_SIZE_Y;
+        int gridX = 15 / cellXZ + 2;
+        int gridZ = 15 / cellXZ + 2;
+        int gridY = (height - 1) / cellY + 2;
+        double[] densityGrid = new double[gridX * gridY * gridZ];
+        long caveSeed = seed ^ 0x4e4f495345554b47L;
+        ChunkPos pos = chunk.getPos();
+        buildNoiseCaveDensityGrid(caveSeed, pos.getMinBlockX(), pos.getMinBlockZ(), minY, maxY, solidTops, null, densityGrid);
+
+        int[] histogram = new int[NOISE_CAVE_DENSITY_BINS];
+        int[] candidateIndices = new int[Math.min(cellCount, 16_384)];
+        byte[] candidateBins = new byte[candidateIndices.length];
+        int candidateCount = 0;
+        int maxGy0 = gridY - 2;
+        int maxGx0 = gridX - 2;
+        int maxGz0 = gridZ - 2;
+
+        for (int localZ = 0; localZ < 16; localZ++) {
+            int gz0 = Math.min(maxGz0, localZ / cellXZ);
+            double tz = smoothstep01((localZ - gz0 * cellXZ) / (double) cellXZ);
+            int baseZ0 = (gz0 * gridY) * gridX;
+            int baseZ1 = ((gz0 + 1) * gridY) * gridX;
+            for (int localX = 0; localX < 16; localX++) {
+                int colIdx = (localZ << 4) + localX;
+                int solidTop = solidTops[colIdx];
+                if (solidTop < minY || solidTop < seaLevelY) {
+                    continue;
+                }
+                int gx0 = Math.min(maxGx0, localX / cellXZ);
+                double tx = smoothstep01((localX - gx0 * cellXZ) / (double) cellXZ);
+                int base00 = baseZ0 + gx0;
+                int base10 = baseZ0 + gx0 + 1;
+                int base01 = baseZ1 + gx0;
+                int base11 = baseZ1 + gx0 + 1;
+                int columnMaxY = Math.min(maxY, solidTop - 1);
+                for (int y = minY; y <= columnMaxY; y++) {
+                    int relY = y - minY;
+                    int gy0 = Math.min(maxGy0, relY / cellY);
+                    int row0 = gy0 * gridX;
+                    int row1 = row0 + gridX;
+                    double x00 = lerp(densityGrid[base00 + row0], densityGrid[base10 + row0], tx);
+                    double x10 = lerp(densityGrid[base00 + row1], densityGrid[base10 + row1], tx);
+                    double x01 = lerp(densityGrid[base01 + row0], densityGrid[base11 + row0], tx);
+                    double x11 = lerp(densityGrid[base01 + row1], densityGrid[base11 + row1], tx);
+                    int remY = relY - gy0 * cellY;
+                    double ty = remY < NOISE_CAVE_TY_LUT.length ? NOISE_CAVE_TY_LUT[remY] : smoothstep01(remY / (double) cellY);
+                    double density = lerp(lerp(x00, x10, ty), lerp(x01, x11, ty), tz);
+                    if ((solidTop - y) < NOISE_CAVE_MIN_ROOF_THICKNESS && density < 0.38) {
+                        continue;
+                    }
+                    if (density <= 0.0) {
+                        continue;
+                    }
+                    int bin = noiseCaveDensityBin(density);
+                    if (candidateCount == candidateIndices.length) {
+                        candidateIndices = java.util.Arrays.copyOf(candidateIndices, Math.min(cellCount, candidateIndices.length << 1));
+                        candidateBins = java.util.Arrays.copyOf(candidateBins, candidateIndices.length);
+                    }
+                    int index = (relY << 8) | colIdx;
+                    candidateIndices[candidateCount] = index;
+                    candidateBins[candidateCount] = (byte) bin;
+                    histogram[bin]++;
+                    candidateCount++;
+                }
+            }
+        }
+        NoiseCaveThreshold threshold = noiseCaveThreshold(histogram, candidateCount, NOISE_CAVE_MAX_BLOCK_EDITS_PER_CHUNK);
+        java.util.BitSet out = new java.util.BitSet(cellCount);
+        for (int c = 0; c < candidateCount; c++) {
+            int bin = candidateBins[c] & 0xff;
+            if (!threshold.selects(bin)) {
+                continue;
+            }
+            int index = candidateIndices[c];
+            if (bin == threshold.bin() && !selectNoiseCaveThresholdCell(caveSeed, index, threshold.allowedAtThreshold(), threshold.countAtThreshold())) {
+                continue;
+            }
+            out.set(index);
+        }
+        return out;
+    }
+
+    /**
+     * Fast O(1) approximate terrain elevation lookup for {@link VanillaCaveAquifer} using already-cached
+     * height tiles (or exact {@link ChunkTerrainPlanner.Plan} columns inside the active chunk).
+     */
+    int fastApproximatePreliminarySurfaceY(
+        RuntimeData runtime,
+        ChunkTerrainPlanner.Plan plan,
+        int chunkMinX,
+        int chunkMinZ,
+        int worldX,
+        int worldZ
+    ) {
+        if (plan != null
+            && worldX >= chunkMinX && worldX < chunkMinX + 16
+            && worldZ >= chunkMinZ && worldZ < chunkMinZ + 16) {
+            int lx = worldX - chunkMinX;
+            int lz = worldZ - chunkMinZ;
+            return plan.columns()[(lz << 4) + lx].terrainTop();
+        }
+        if (runtime == null || runtime.height == null) {
+            return seaLevelY;
+        }
+        int dm = runtime.height.sampleDecimetresOrNodata(worldX, worldZ);
+        if (dm == R16HeightTileLayer.NODATA || dm <= 0) {
+            return seaLevelY - 12;
+        }
+        double metres = dm / 10.0;
+        double highlandWeight = smoothstep((metres - highlandStartMetres) / (highlandFullMetres - highlandStartMetres));
+        double lowlandWeight = 1.0 - Math.clamp(metres / lowlandCeilingMetres, 0.0, 1.0);
+        double scale = lerp(heightScale + lowlandExtraScale * lowlandWeight, highlandScale, highlandWeight);
+        return seaLevelY + Math.round((float) (metres * scale));
+    }
+
+    private void applyVanillaNoiseCaves(
+        long seed,
+        RandomState random,
+        ChunkAccess chunk,
+        ChunkTerrainPlanner.Plan plan,
+        LegacyComparisonMask bothComparison
+    ) {
+        boolean detailed = TileIoMetrics.ENABLED;
+        long startNanos = System.nanoTime();
+        ChunkPos chunkPos = chunk.getPos();
+        int chunkMinX = chunkPos.getMinBlockX();
+        int chunkMinZ = chunkPos.getMinBlockZ();
+
+        NoiseGeneratorSettings settings = caveSettings
+            .map(Holder::value)
+            .orElseGet(VanillaCaveSampler.BuiltInWorldgenLookup::overworldSettings);
+        VanillaCaveSampler.SeedBoundCaveRouter router = VanillaCaveSampler.getOrCompileRouter(settings, seed, random);
+
+        int minCaveY = Math.max(chunk.getMinBuildHeight() + 1, router.minCaveY);
+        int maxCaveY = Math.min(chunk.getMaxBuildHeight() - 1, router.maxCaveY);
+        if (minCaveY > maxCaveY) {
+            perf.recordNoiseCaveSample(System.nanoTime() - startNanos);
             return;
         }
-        applyLegacyNoiseCaves(seed, chunk, plan);
+
+        long t0 = detailed ? System.nanoTime() : 0L;
+        int[] solidTops = noiseCaveSolidTops(chunk, maxCaveY);
+        long t1 = detailed ? System.nanoTime() : 0L;
+
+        VanillaCaveSampler.ChunkCaveScratch scratch = VanillaCaveSampler.threadScratch();
+        int[] columnMaxCarveY = scratch.columnMaxCarveY;
+        int[] columnDryGuardY = scratch.columnDryGuardY;
+        int[] columnSurfaceTop = scratch.columnSurfaceTop;
+        boolean[] columnSteep = scratch.columnSteep;
+
+        int highestCarveY = minCaveY - 1;
+        long eligibleColumns = 0L;
+        ChunkTerrainPlanner.ColumnPlan[] planCols = plan != null ? plan.columns() : null;
+        int planSeaLevel = plan != null ? plan.seaLevelY() : seaLevelY;
+
+        for (int i = 0; i < 256; i++) {
+            int rawSolidTop = solidTops[i];
+            ChunkTerrainPlanner.ColumnPlan col = planCols != null ? planCols[i] : null;
+            int plannedWater = col != null
+                ? ChunkTerrainPlanner.plannedWaterSurfaceY(col, planSeaLevel)
+                : Integer.MIN_VALUE;
+
+            int maxColY;
+            if (plannedWater != Integer.MIN_VALUE) {
+                // Authoritative UKGeo river/lake/sea protection: keep at least 6 solid blocks below the waterbed floor.
+                int floorY = col.terrainTop();
+                columnSurfaceTop[i] = floorY;
+                maxColY = Math.min(maxCaveY, floorY - 6);
+                columnDryGuardY[i] = Integer.MAX_VALUE;
+                columnSteep[i] = false;
+            } else {
+                int surfTop = col != null ? Math.min(rawSolidTop, col.terrainTop()) : rawSolidTop;
+                columnSurfaceTop[i] = surfTop;
+                maxColY = Math.min(maxCaveY, surfTop);
+                columnDryGuardY[i] = surfTop - 6;
+                columnSteep[i] = col != null && col.steep();
+            }
+            columnMaxCarveY[i] = maxColY;
+            if (maxColY >= minCaveY) {
+                eligibleColumns++;
+                if (maxColY > highestCarveY) {
+                    highestCarveY = maxColY;
+                }
+            }
+        }
+
+        if (highestCarveY < minCaveY) {
+            long caveNanos = System.nanoTime() - startNanos;
+            if (detailed) {
+                perf.recordNoiseCaveDetails(
+                    caveNanos, Math.max(0L, t1 - t0),
+                    0L, 0, 0, 0L, 0L, 0L, 0L,
+                    0L, 0L, 0L, 0L, 0L, 0L, 0L,
+                    0L, 0L, 0L, 0L, null
+                );
+            } else {
+                perf.recordNoiseCaveSample(caveNanos);
+            }
+            if (bothComparison != null && bothComparison.mask() != null) {
+                perf.caveBothLegacyCarved.add(bothComparison.mask().cardinality());
+            }
+            return;
+        }
+
+        int cellWidth = router.cellWidth;
+        int cellHeight = router.cellHeight;
+        int cellCountX = 16 / cellWidth;
+        int cellCountZ = 16 / cellWidth;
+        int gridCountX = cellCountX + 1;
+        int gridCountZ = cellCountZ + 1;
+
+        RuntimeData runtime = data();
+        int[] cornerSurfaceY;
+        if (plan != null && plan.caveCornerSurfaceY() != null && gridCountX == 5 && gridCountZ == 5) {
+            cornerSurfaceY = plan.caveCornerSurfaceY();
+        } else {
+            int requiredCorners = gridCountX * gridCountZ;
+            if (scratch.cornerSurfaceScratch.length < requiredCorners) {
+                scratch.cornerSurfaceScratch = new int[requiredCorners];
+            }
+            cornerSurfaceY = scratch.cornerSurfaceScratch;
+            for (int gz = 0; gz < gridCountZ; gz++) {
+                int wz = chunkMinZ + gz * cellWidth;
+                for (int gx = 0; gx < gridCountX; gx++) {
+                    int wx = chunkMinX + gx * cellWidth;
+                    if (runtime != null && runtime.height != null) {
+                        cornerSurfaceY[gz * gridCountX + gx] = fastApproximatePreliminarySurfaceY(
+                            runtime, plan, chunkMinX, chunkMinZ, wx, wz
+                        );
+                    } else {
+                        int lx = Math.min(15, gx * cellWidth);
+                        int lz = Math.min(15, gz * cellWidth);
+                        cornerSurfaceY[gz * gridCountX + gx] = columnSurfaceTop[(lz << 4) + lx];
+                    }
+                }
+            }
+        }
+
+        int minCellY = Math.floorDiv(minCaveY, cellHeight);
+        int maxCellY = Math.floorDiv(highestCarveY, cellHeight);
+        int activeCellCountY = maxCellY - minCellY + 1;
+        int activeGridCountY = activeCellCountY + 1;
+
+        int gridNodes = VanillaCaveSampler.sampleChunkCornerGrid(
+            router,
+            scratch,
+            chunkMinX,
+            chunkMinZ,
+            minCellY,
+            activeCellCountY,
+            cornerSurfaceY,
+            gridCountX,
+            gridCountZ
+        );
+        long t2 = detailed ? System.nanoTime() : 0L;
+
+        VanillaCaveAquifer aquifer = settings.isAquifersEnabled()
+            ? new VanillaCaveAquifer(
+                router,
+                scratch,
+                chunkMinX,
+                chunkMinZ,
+                router.minCaveY,
+                router.maxCaveY - router.minCaveY + 1,
+                seaLevelY,
+                (wx, wz) -> fastApproximatePreliminarySurfaceY(runtime, plan, chunkMinX, chunkMinZ, wx, wz)
+            )
+            : null;
+
+        LevelChunkSection[] allSections = chunk.getSections();
+        int minSectionY = chunk.getMinSection();
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        BlockState airState = Blocks.AIR.defaultBlockState();
+        BlockState waterState = Blocks.WATER.defaultBlockState();
+        BlockState lavaState = Blocks.LAVA.defaultBlockState();
+
+        double[] grid = scratch.cornerGrid;
+        int numSlots = router.interpolatedFunctions.length;
+        int colStride = activeGridCountY * numSlots;
+        int gxStride = gridCountZ * colStride;
+        double invCellW = 1.0 / cellWidth;
+        double invCellH = 1.0 / cellHeight;
+
+        long totalCells = 0L;
+        long skippedSolidCells = 0L;
+        long interpolatedPositions = 0L;
+        long candidateNegatives = 0L;
+        long blocksWritten = 0L;
+        long carvedAir = 0L;
+        long carvedWater = 0L;
+        long carvedLava = 0L;
+        long aquiferDecisions = 0L;
+        long aquiferBarrierSeals = 0L;
+        long aquiferFluidTicks = 0L;
+        long bothOverlap = 0L;
+
+        for (int cx = 0; cx < cellCountX; cx++) {
+            int baseLocalX = cx * cellWidth;
+            for (int cz = 0; cz < cellCountZ; cz++) {
+                int baseLocalZ = cz * cellWidth;
+
+                int cellMaxColY = minCaveY - 1;
+                for (int dz = 0; dz < cellWidth; dz++) {
+                    int row = (baseLocalZ + dz) << 4;
+                    for (int dx = 0; dx < cellWidth; dx++) {
+                        int cy = columnMaxCarveY[row + baseLocalX + dx];
+                        if (cy > cellMaxColY) {
+                            cellMaxColY = cy;
+                        }
+                    }
+                }
+                if (cellMaxColY < minCaveY) {
+                    continue;
+                }
+                int cellMaxIdxY = Math.min(
+                    activeCellCountY - 1,
+                    Math.floorDiv(Math.min(maxCaveY, cellMaxColY), cellHeight) - minCellY
+                );
+
+                int c00Col = cx * gxStride + cz * colStride;
+                int c01Col = cx * gxStride + (cz + 1) * colStride;
+                int c10Col = (cx + 1) * gxStride + cz * colStride;
+                int c11Col = (cx + 1) * gxStride + (cz + 1) * colStride;
+
+                for (int cyLocal = 0; cyLocal <= cellMaxIdxY; cyLocal++) {
+                    totalCells++;
+                    int yOff0 = cyLocal * numSlots;
+                    int yOff1 = (cyLocal + 1) * numSlots;
+
+                    int i000 = c00Col + yOff0;
+                    int i100 = c00Col + yOff1;
+                    int i001 = c01Col + yOff0;
+                    int i101 = c01Col + yOff1;
+                    int i010 = c10Col + yOff0;
+                    int i110 = c10Col + yOff1;
+                    int i011 = c11Col + yOff0;
+                    int i111 = c11Col + yOff1;
+
+                    boolean noodleCanCarve = true;
+                    double m000 = grid[i000], m100 = grid[i100], m001 = grid[i001], m101 = grid[i101];
+                    double m010 = grid[i010], m110 = grid[i110], m011 = grid[i011], m111 = grid[i111];
+
+                    if (router.standardOverworld5Slot) {
+                        boolean mainCanCarve = (m000 <= 0.0 || m100 <= 0.0 || m001 <= 0.0 || m101 <= 0.0
+                            || m010 <= 0.0 || m110 <= 0.0 || m011 <= 0.0 || m111 <= 0.0);
+                        noodleCanCarve = VanillaCaveSampler.canNoodleCarveCell(
+                            grid, i000, i100, i001, i101, i010, i110, i011, i111
+                        );
+                        if (!mainCanCarve && !noodleCanCarve) {
+                            skippedSolidCells++;
+                            continue;
+                        }
+                    }
+
+                    int cellBaseY = (minCellY + cyLocal) * cellHeight;
+                    for (int dy = 0; dy < cellHeight; dy++) {
+                        int blockY = cellBaseY + dy;
+                        if (blockY < minCaveY) {
+                            continue;
+                        }
+                        if (blockY > maxCaveY) {
+                            break;
+                        }
+
+                        LevelChunkSection section = allSections[(blockY >> 4) - minSectionY];
+                        if (section.hasOnlyAir()) {
+                            continue;
+                        }
+                        int inSecY = blockY & 15;
+                        double fy = dy * invCellH;
+
+                        if (router.standardOverworld5Slot && !noodleCanCarve) {
+                            double mx00 = Mth.lerp(fy, m000, m100);
+                            double mx10 = Mth.lerp(fy, m010, m110);
+                            double mx01 = Mth.lerp(fy, m001, m101);
+                            double mx11 = Mth.lerp(fy, m011, m111);
+
+                            for (int dx = 0; dx < cellWidth; dx++) {
+                                double fx = dx * invCellW;
+                                double mz0 = Mth.lerp(fx, mx00, mx10);
+                                double mz1 = Mth.lerp(fx, mx01, mx11);
+                                int localX = baseLocalX + dx;
+                                int worldX = chunkMinX + localX;
+
+                                for (int dz = 0; dz < cellWidth; dz++) {
+                                    int localZ = baseLocalZ + dz;
+                                    int colIdx = (localZ << 4) + localX;
+                                    if (blockY > columnMaxCarveY[colIdx]) {
+                                        continue;
+                                    }
+                                    interpolatedPositions++;
+                                    double rawMain = Mth.lerp(dz * invCellW, mz0, mz1);
+                                    if (rawMain > 0.0) {
+                                        continue;
+                                    }
+                                    double finalDensity = VanillaCaveSampler.postProcessSqueeze(rawMain);
+                                    if (finalDensity > 0.0) {
+                                        continue;
+                                    }
+                                    candidateNegatives++;
+                                    if (!isNoiseCarverReplaceable(section.getBlockState(localX, inSecY, localZ))) {
+                                        continue;
+                                    }
+
+                                    int worldZ = chunkMinZ + localZ;
+                                    BlockState targetState;
+                                    boolean scheduleFluid = false;
+                                    if (blockY > columnDryGuardY[colIdx]) {
+                                        targetState = airState;
+                                    } else if (aquifer != null) {
+                                        aquiferDecisions++;
+                                        targetState = aquifer.computeSubstance(worldX, blockY, worldZ, finalDensity);
+                                        if (targetState == null) {
+                                            if (aquifer.wasSealedByBarrier()) {
+                                                aquiferBarrierSeals++;
+                                            }
+                                            continue;
+                                        }
+                                        if (!ENABLE_NOISE_CAVE_LAVA && targetState == lavaState) {
+                                            targetState = airState;
+                                        } else {
+                                            scheduleFluid = aquifer.shouldScheduleFluidUpdate()
+                                                && (targetState == waterState || targetState == lavaState);
+                                        }
+                                    } else {
+                                        targetState = blockY < Math.min(-54, seaLevelY) && ENABLE_NOISE_CAVE_LAVA
+                                            ? lavaState
+                                            : airState;
+                                    }
+
+                                    if (blockY >= columnSurfaceTop[colIdx]) {
+                                        chunk.setBlockState(cursor.set(localX, blockY, localZ), targetState, false);
+                                    } else {
+                                        section.setBlockState(localX, inSecY, localZ, targetState, false);
+                                    }
+                                    if (scheduleFluid) {
+                                        chunk.markPosForPostprocessing(cursor.set(localX, blockY, localZ));
+                                        aquiferFluidTicks++;
+                                    }
+                                    blocksWritten++;
+                                    if (targetState == waterState) {
+                                        carvedWater++;
+                                    } else if (targetState == lavaState) {
+                                        carvedLava++;
+                                    } else {
+                                        carvedAir++;
+                                    }
+                                    if (bothComparison != null && bothComparison.isCarved(localX, blockY, localZ)) {
+                                        bothOverlap++;
+                                    }
+                                }
+                            }
+                        } else if (router.standardOverworld5Slot) {
+                            double mx00 = Mth.lerp(fy, m000, m100);
+                            double mx10 = Mth.lerp(fy, m010, m110);
+                            double mx01 = Mth.lerp(fy, m001, m101);
+                            double mx11 = Mth.lerp(fy, m011, m111);
+
+                            double tx00 = Mth.lerp(fy, grid[i000 + 1], grid[i100 + 1]);
+                            double tx10 = Mth.lerp(fy, grid[i010 + 1], grid[i110 + 1]);
+                            double tx01 = Mth.lerp(fy, grid[i001 + 1], grid[i101 + 1]);
+                            double tx11 = Mth.lerp(fy, grid[i011 + 1], grid[i111 + 1]);
+
+                            double thx00 = Mth.lerp(fy, grid[i000 + 2], grid[i100 + 2]);
+                            double thx10 = Mth.lerp(fy, grid[i010 + 2], grid[i110 + 2]);
+                            double thx01 = Mth.lerp(fy, grid[i001 + 2], grid[i101 + 2]);
+                            double thx11 = Mth.lerp(fy, grid[i011 + 2], grid[i111 + 2]);
+
+                            double rax00 = Mth.lerp(fy, grid[i000 + 3], grid[i100 + 3]);
+                            double rax10 = Mth.lerp(fy, grid[i010 + 3], grid[i110 + 3]);
+                            double rax01 = Mth.lerp(fy, grid[i001 + 3], grid[i101 + 3]);
+                            double rax11 = Mth.lerp(fy, grid[i011 + 3], grid[i111 + 3]);
+
+                            double rbx00 = Mth.lerp(fy, grid[i000 + 4], grid[i100 + 4]);
+                            double rbx10 = Mth.lerp(fy, grid[i010 + 4], grid[i110 + 4]);
+                            double rbx01 = Mth.lerp(fy, grid[i001 + 4], grid[i101 + 4]);
+                            double rbx11 = Mth.lerp(fy, grid[i011 + 4], grid[i111 + 4]);
+
+                            for (int dx = 0; dx < cellWidth; dx++) {
+                                double fx = dx * invCellW;
+                                double mz0 = Mth.lerp(fx, mx00, mx10);
+                                double mz1 = Mth.lerp(fx, mx01, mx11);
+                                double tz0 = Mth.lerp(fx, tx00, tx10);
+                                double tz1 = Mth.lerp(fx, tx01, tx11);
+                                double thz0 = Mth.lerp(fx, thx00, thx10);
+                                double thz1 = Mth.lerp(fx, thx01, thx11);
+                                double raz0 = Mth.lerp(fx, rax00, rax10);
+                                double raz1 = Mth.lerp(fx, rax01, rax11);
+                                double rbz0 = Mth.lerp(fx, rbx00, rbx10);
+                                double rbz1 = Mth.lerp(fx, rbx01, rbx11);
+
+                                int localX = baseLocalX + dx;
+                                int worldX = chunkMinX + localX;
+
+                                for (int dz = 0; dz < cellWidth; dz++) {
+                                    int localZ = baseLocalZ + dz;
+                                    int colIdx = (localZ << 4) + localX;
+                                    if (blockY > columnMaxCarveY[colIdx]) {
+                                        continue;
+                                    }
+                                    interpolatedPositions++;
+                                    double fz = dz * invCellW;
+                                    double mainVal = VanillaCaveSampler.postProcessSqueeze(Mth.lerp(fz, mz0, mz1));
+                                    double toggle = Mth.lerp(fz, tz0, tz1);
+                                    double noodleVal;
+                                    if (toggle >= -1000000.0 && toggle < 0.0) {
+                                        noodleVal = 64.0;
+                                    } else {
+                                        double thick = Mth.lerp(fz, thz0, thz1);
+                                        double ra = Math.abs(Mth.lerp(fz, raz0, raz1));
+                                        double rb = Math.abs(Mth.lerp(fz, rbz0, rbz1));
+                                        noodleVal = thick + 1.5 * Math.max(ra, rb);
+                                    }
+                                    // Prevent 1-block noodle pinholes on steep cliff faces within 2 blocks of surface
+                                    double finalDensity = (columnSteep[colIdx] && blockY > columnSurfaceTop[colIdx] - 3)
+                                        ? mainVal
+                                        : Math.min(mainVal, noodleVal);
+                                    if (finalDensity > 0.0) {
+                                        continue;
+                                    }
+                                    candidateNegatives++;
+                                    if (!isNoiseCarverReplaceable(section.getBlockState(localX, inSecY, localZ))) {
+                                        continue;
+                                    }
+
+                                    int worldZ = chunkMinZ + localZ;
+                                    BlockState targetState;
+                                    boolean scheduleFluid = false;
+                                    if (blockY > columnDryGuardY[colIdx]) {
+                                        targetState = airState;
+                                    } else if (aquifer != null) {
+                                        aquiferDecisions++;
+                                        targetState = aquifer.computeSubstance(worldX, blockY, worldZ, finalDensity);
+                                        if (targetState == null) {
+                                            if (aquifer.wasSealedByBarrier()) {
+                                                aquiferBarrierSeals++;
+                                            }
+                                            continue;
+                                        }
+                                        if (!ENABLE_NOISE_CAVE_LAVA && targetState == lavaState) {
+                                            targetState = airState;
+                                        } else {
+                                            scheduleFluid = aquifer.shouldScheduleFluidUpdate()
+                                                && (targetState == waterState || targetState == lavaState);
+                                        }
+                                    } else {
+                                        targetState = blockY < Math.min(-54, seaLevelY) && ENABLE_NOISE_CAVE_LAVA
+                                            ? lavaState
+                                            : airState;
+                                    }
+
+                                    if (blockY >= columnSurfaceTop[colIdx]) {
+                                        chunk.setBlockState(cursor.set(localX, blockY, localZ), targetState, false);
+                                    } else {
+                                        section.setBlockState(localX, inSecY, localZ, targetState, false);
+                                    }
+                                    if (scheduleFluid) {
+                                        chunk.markPosForPostprocessing(cursor.set(localX, blockY, localZ));
+                                        aquiferFluidTicks++;
+                                    }
+                                    blocksWritten++;
+                                    if (targetState == waterState) {
+                                        carvedWater++;
+                                    } else if (targetState == lavaState) {
+                                        carvedLava++;
+                                    } else {
+                                        carvedAir++;
+                                    }
+                                    if (bothComparison != null && bothComparison.isCarved(localX, blockY, localZ)) {
+                                        bothOverlap++;
+                                    }
+                                }
+                            }
+                        } else {
+                            for (int dx = 0; dx < cellWidth; dx++) {
+                                double fx = dx * invCellW;
+                                int localX = baseLocalX + dx;
+                                int worldX = chunkMinX + localX;
+                                for (int dz = 0; dz < cellWidth; dz++) {
+                                    int localZ = baseLocalZ + dz;
+                                    int colIdx = (localZ << 4) + localX;
+                                    if (blockY > columnMaxCarveY[colIdx]) {
+                                        continue;
+                                    }
+                                    interpolatedPositions++;
+                                    double fz = dz * invCellW;
+                                    for (int s = 0; s < numSlots; s++) {
+                                        scratch.interpolatedValues[s] = VanillaCaveSampler.trilinearYxz(
+                                            fy, fx, fz,
+                                            grid[i000 + s], grid[i100 + s],
+                                            grid[i010 + s], grid[i110 + s],
+                                            grid[i001 + s], grid[i101 + s],
+                                            grid[i011 + s], grid[i111 + s]
+                                        );
+                                    }
+                                    int worldZ = chunkMinZ + localZ;
+                                    scratch.beginBlockEval(worldX, blockY, worldZ);
+                                    double finalDensity = router.compiledFinalDensity.compute(scratch);
+                                    if (finalDensity > 0.0) {
+                                        continue;
+                                    }
+                                    candidateNegatives++;
+                                    if (!isNoiseCarverReplaceable(section.getBlockState(localX, inSecY, localZ))) {
+                                        continue;
+                                    }
+
+                                    BlockState targetState;
+                                    boolean scheduleFluid = false;
+                                    if (blockY > columnDryGuardY[colIdx]) {
+                                        targetState = airState;
+                                    } else if (aquifer != null) {
+                                        aquiferDecisions++;
+                                        targetState = aquifer.computeSubstance(worldX, blockY, worldZ, finalDensity);
+                                        if (targetState == null) {
+                                            if (aquifer.wasSealedByBarrier()) {
+                                                aquiferBarrierSeals++;
+                                            }
+                                            continue;
+                                        }
+                                        if (!ENABLE_NOISE_CAVE_LAVA && targetState == lavaState) {
+                                            targetState = airState;
+                                        } else {
+                                            scheduleFluid = aquifer.shouldScheduleFluidUpdate()
+                                                && (targetState == waterState || targetState == lavaState);
+                                        }
+                                    } else {
+                                        targetState = blockY < Math.min(-54, seaLevelY) && ENABLE_NOISE_CAVE_LAVA
+                                            ? lavaState
+                                            : airState;
+                                    }
+
+                                    if (blockY >= columnSurfaceTop[colIdx]) {
+                                        chunk.setBlockState(cursor.set(localX, blockY, localZ), targetState, false);
+                                    } else {
+                                        section.setBlockState(localX, inSecY, localZ, targetState, false);
+                                    }
+                                    if (scheduleFluid) {
+                                        chunk.markPosForPostprocessing(cursor.set(localX, blockY, localZ));
+                                        aquiferFluidTicks++;
+                                    }
+                                    blocksWritten++;
+                                    if (targetState == waterState) {
+                                        carvedWater++;
+                                    } else if (targetState == lavaState) {
+                                        carvedLava++;
+                                    } else {
+                                        carvedAir++;
+                                    }
+                                    if (bothComparison != null && bothComparison.isCarved(localX, blockY, localZ)) {
+                                        bothOverlap++;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        long tEnd = System.nanoTime();
+        long caveNanos = tEnd - startNanos;
+        if (detailed) {
+            perf.recordNoiseCaveDetails(
+                caveNanos,
+                Math.max(0L, t1 - t0),
+                Math.max(0L, t2 - t1),
+                gridNodes,
+                gridNodes * numSlots,
+                Math.max(0L, tEnd - t2),
+                interpolatedPositions,
+                eligibleColumns,
+                candidateNegatives,
+                0L,
+                0L,
+                blocksWritten,
+                blocksWritten,
+                0L,
+                0L,
+                0L,
+                0L,
+                aquiferBarrierSeals,
+                0L,
+                blocksWritten,
+                null
+            );
+        } else {
+            perf.recordNoiseCaveSample(caveNanos);
+        }
+        perf.recordCaveFluidAndCellStats(
+            totalCells,
+            skippedSolidCells,
+            carvedAir,
+            carvedWater,
+            carvedLava,
+            aquiferDecisions,
+            aquiferBarrierSeals,
+            aquiferFluidTicks
+        );
+        if (bothComparison != null && bothComparison.mask() != null) {
+            perf.caveBothLegacyCarved.add(bothComparison.mask().cardinality());
+            perf.caveBothVanillaCarved.add(blocksWritten);
+            perf.caveBothOverlap.add(bothOverlap);
+        }
+        logTiming("applyVanillaNoiseCaves", chunkPos, startNanos);
     }
 
     private void applyLegacyNoiseCaves(long seed, ChunkAccess chunk, ChunkTerrainPlanner.Plan plan) {
