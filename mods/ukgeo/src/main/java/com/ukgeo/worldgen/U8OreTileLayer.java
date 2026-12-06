@@ -79,6 +79,18 @@ public final class U8OreTileLayer {
         return oreName + ":" + cache.stats();
     }
 
+    TileCache.Snapshot cacheSnapshot() {
+        return cache.snapshot();
+    }
+
+    void resetCacheStats() {
+        cache.resetStats();
+    }
+
+    String layerName() {
+        return oreName;
+    }
+
     private static int cacheEntriesFor(String oreName) {
         int defaultEntries = switch (oreName) {
             case "vegetation", "biome_regions", "surface_geology", "rivers", "river_half_width", "river_order", "river_distance", "river_nearest_half_width", "river_flow_azimuth" -> 192;

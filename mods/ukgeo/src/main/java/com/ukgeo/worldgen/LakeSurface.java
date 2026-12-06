@@ -6,6 +6,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.LongAdder;
 
 /** One terrain-derived plane per connected lake, independent of chunks and query order. */
 final class LakeSurface {
@@ -29,6 +30,10 @@ final class LakeSurface {
     private final BoundedCache<Long, Boolean> negativeSamples = new BoundedCache<>(MAX_NEGATIVE_SAMPLES);
     // Rasterize once per coarse cell, then all block/shore-distance queries use one lookup.
     private final BoundedCache<Long, ShoreCell> shores = new BoundedCache<>(16_384);
+    private final Object planeLock = new Object();
+    private final LongAdder planeResolves = new LongAdder();
+    private final LongAdder planeResolveNanos = new LongAdder();
+    private final LongAdder planeLockWaitNanos = new LongAdder();
 
     LakeSurface(int originX, int originZ, int cellBlocks, int widthBlocks, int depthBlocks, Source source) {
         this.originX = originX;
@@ -145,43 +150,71 @@ final class LakeSurface {
     }
 
     // Serialize only new component planes; cached levels and coverage queries stay independent.
-    private synchronized int resolvePlane(int cx, int cz) {
-        long seed = key(cx, cz);
-        Integer plane = planes.get(seed);
-        if (plane != null) {
-            return plane;
-        }
-        if (sample(cx, cz) == NODATA) {
-            return NODATA;
-        }
-        var queue = new ArrayDeque<Long>();
-        Set<Long> visited = new HashSet<>();
-        var cells = new ArrayList<Long>();
-        var heights = new ArrayList<Integer>();
-        queue.add(seed);
-        visited.add(seed);
-        while (!queue.isEmpty()) {
-            long cell = queue.removeFirst();
-            int sx = (int) (cell >> 32), sz = (int) cell;
-            int height = sample(sx, sz);
-            if (height == NODATA) {
-                continue;
-            }
-            cells.add(cell);
-            heights.add(height);
-            for (int[] offset : NEIGHBOURS) {
-                long neighbour = key(sx + offset[0], sz + offset[1]);
-                if (visited.add(neighbour)) {
-                    queue.addLast(neighbour);
+    private int resolvePlane(int cx, int cz) {
+        long waitStart = TileIoMetrics.ENABLED ? System.nanoTime() : 0L;
+        synchronized (planeLock) {
+            if (TileIoMetrics.ENABLED) {
+                long waited = Math.max(0L, System.nanoTime() - waitStart);
+                if (waited > 0L) {
+                    planeLockWaitNanos.add(waited);
+                    TileCache.recordScopedWait(waited);
                 }
             }
+            long resolveStart = TileIoMetrics.ENABLED ? System.nanoTime() : 0L;
+            long seed = key(cx, cz);
+            Integer plane = planes.get(seed);
+            if (plane != null) {
+                return plane;
+            }
+            if (sample(cx, cz) == NODATA) {
+                return NODATA;
+            }
+            var queue = new ArrayDeque<Long>();
+            Set<Long> visited = new HashSet<>();
+            var cells = new ArrayList<Long>();
+            var heights = new ArrayList<Integer>();
+            queue.add(seed);
+            visited.add(seed);
+            while (!queue.isEmpty()) {
+                long cell = queue.removeFirst();
+                int sx = (int) (cell >> 32), sz = (int) cell;
+                int height = sample(sx, sz);
+                if (height == NODATA) {
+                    continue;
+                }
+                cells.add(cell);
+                heights.add(height);
+                for (int[] offset : NEIGHBOURS) {
+                    long neighbour = key(sx + offset[0], sz + offset[1]);
+                    if (visited.add(neighbour)) {
+                        queue.addLast(neighbour);
+                    }
+                }
+            }
+            heights.sort(Integer::compareTo);
+            // A lower decile ignores isolated DEM pits and high shoreline contamination.
+            // Unlike a moving maximum, shore cliffs cannot lift a patch of lake water.
+            int water = heights.get((heights.size() - 1) / 10);
+            cells.forEach(cell -> planes.put(cell, water));
+            if (TileIoMetrics.ENABLED) {
+                planeResolves.increment();
+                planeResolveNanos.add(Math.max(0L, System.nanoTime() - resolveStart));
+            }
+            return water;
         }
-        heights.sort(Integer::compareTo);
-        // A lower decile ignores isolated DEM pits and high shoreline contamination.
-        // Unlike a moving maximum, shore cliffs cannot lift a patch of lake water.
-        int water = heights.get((heights.size() - 1) / 10);
-        cells.forEach(cell -> planes.put(cell, water));
-        return water;
+    }
+
+    MetricsSnapshot metricsSnapshot() {
+        return new MetricsSnapshot(planeResolves.sum(), planeResolveNanos.sum(), planeLockWaitNanos.sum(), planes.size());
+    }
+
+    void resetMetrics() {
+        planeResolves.reset();
+        planeResolveNanos.reset();
+        planeLockWaitNanos.reset();
+    }
+
+    record MetricsSnapshot(long planeResolves, long planeResolveNanos, long planeLockWaitNanos, int resolvedCells) {
     }
 
     private int sample(int cx, int cz) {

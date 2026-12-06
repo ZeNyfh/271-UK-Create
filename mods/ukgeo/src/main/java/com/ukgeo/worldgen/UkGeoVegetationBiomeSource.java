@@ -6,6 +6,7 @@ import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Optional;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.stream.Stream;
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.biome.Biome;
@@ -56,6 +57,8 @@ public final class UkGeoVegetationBiomeSource extends BiomeSource {
     private final Holder<Biome> paleGarden;
     private final Holder<Biome> dappledForest;
     private final Holder<Biome> sulfurCaves;
+    private final Path explicitDataRoot;
+    private final BiomeMetrics metrics = new BiomeMetrics();
     private volatile RuntimeData runtimeData;
     private volatile boolean attemptedDataLoad;
 
@@ -123,6 +126,52 @@ public final class UkGeoVegetationBiomeSource extends BiomeSource {
         this.paleGarden = resolved == null ? null : resolved.paleGarden().orElse(null);
         this.dappledForest = resolved == null ? null : resolved.dappledForest().orElse(null);
         this.sulfurCaves = resolved == null ? null : resolved.sulfurCaves().orElse(null);
+        this.explicitDataRoot = null;
+    }
+
+    UkGeoVegetationBiomeSource(
+        Holder<Biome> fallback,
+        Holder<Biome> ocean,
+        Holder<Biome> river,
+        Holder<Biome> broadleafWoodland,
+        Holder<Biome> coniferWoodland,
+        Holder<Biome> arable,
+        Holder<Biome> improvedGrassland,
+        Holder<Biome> neutralGrassland,
+        Holder<Biome> calcareousGrassland,
+        Holder<Biome> acidGrassland,
+        Holder<Biome> wetland,
+        Holder<Biome> heath,
+        Holder<Biome> freshwater,
+        Holder<Biome> urban,
+        Holder<Biome> rocky,
+        Optional<ExtraBiomes> extras,
+        Path explicitDataRoot
+    ) {
+        this.fallback = fallback;
+        this.ocean = ocean;
+        this.river = river;
+        this.broadleafWoodland = broadleafWoodland;
+        this.coniferWoodland = coniferWoodland;
+        this.arable = arable;
+        this.improvedGrassland = improvedGrassland;
+        this.neutralGrassland = neutralGrassland;
+        this.calcareousGrassland = calcareousGrassland;
+        this.acidGrassland = acidGrassland;
+        this.wetland = wetland;
+        this.heath = heath;
+        this.freshwater = freshwater;
+        this.urban = urban;
+        this.rocky = rocky;
+        ExtraBiomes resolved = extras.orElse(null);
+        this.mountains = resolved == null ? rocky : resolved.mountains();
+        this.lushCaves = resolved == null ? fallback : resolved.lushCaves();
+        this.deepDark = resolved == null ? this.mountains : resolved.deepDark();
+        this.dripstoneCaves = resolved == null ? rocky : resolved.dripstoneCaves();
+        this.paleGarden = resolved == null ? null : resolved.paleGarden().orElse(null);
+        this.dappledForest = resolved == null ? null : resolved.dappledForest().orElse(null);
+        this.sulfurCaves = resolved == null ? null : resolved.sulfurCaves().orElse(null);
+        this.explicitDataRoot = explicitDataRoot;
     }
 
     @Override
@@ -160,10 +209,19 @@ public final class UkGeoVegetationBiomeSource extends BiomeSource {
 
     @Override
     public Holder<Biome> getNoiseBiome(int quartX, int quartY, int quartZ, Climate.Sampler sampler) {
+        boolean detailed = TileIoMetrics.ENABLED;
+        long totalStart = detailed ? System.nanoTime() : 0L;
+        if (detailed) {
+            metrics.calls.increment();
+        }
         int blockX = quartX << 2;
         int blockZ = quartZ << 2;
         RuntimeData data = data();
         if (data == null) {
+            if (detailed) {
+                metrics.fallbackCalls.increment();
+                metrics.totalNanos.add(Math.max(0L, System.nanoTime() - totalStart));
+            }
             return fallback;
         }
         int sourceHeightDecimetres = data.height.sampleDecimetresOrNodata(blockX, blockZ);
@@ -171,13 +229,21 @@ public final class UkGeoVegetationBiomeSource extends BiomeSource {
             // The UKGeo height layer uses no-data/negative height for the surrounding sea.
             // Treat that area as ocean for structure/biome purposes so ocean structures can
             // select those chunks instead of falling back to a land biome.
+            if (detailed) {
+                metrics.nodataOceanCalls.increment();
+                metrics.totalNanos.add(Math.max(0L, System.nanoTime() - totalStart));
+            }
             return ocean;
         }
         double easting = Double.NaN;
         double northing = Double.NaN;
         boolean haveBng = false;
         if (data.reference != null) {
+            long bngStart = detailed ? System.nanoTime() : 0L;
             var bng = data.reference.minecraftToBng(blockX, blockZ);
+            if (detailed) {
+                metrics.bngLookupNanos.add(Math.max(0L, System.nanoTime() - bngStart));
+            }
             if (bng.isPresent()) {
                 easting = bng.get().easting();
                 northing = bng.get().northing();
@@ -187,15 +253,32 @@ public final class UkGeoVegetationBiomeSource extends BiomeSource {
         Holder<Biome> underground = undergroundBiomeFor(
             blockYFromQuart(quartY), sourceHeightDecimetres, blockX, blockZ, haveBng, easting, northing);
         if (underground != null) {
+            if (detailed) {
+                metrics.undergroundCalls.increment();
+                metrics.totalNanos.add(Math.max(0L, System.nanoTime() - totalStart));
+            }
             return underground;
         }
         if (data.riverLayer != null && data.riverLayer.sampleOrDefault(blockX, blockZ, 0) > 0) {
+            if (detailed) {
+                metrics.riverCalls.increment();
+                metrics.totalNanos.add(Math.max(0L, System.nanoTime() - totalStart));
+            }
             return river;
         }
         if (isHighMountainSourceHeight(sourceHeightDecimetres)) {
+            if (detailed) {
+                metrics.mountainCalls.increment();
+                metrics.totalNanos.add(Math.max(0L, System.nanoTime() - totalStart));
+            }
             return mountains;
         }
+        long smoothStart = detailed ? System.nanoTime() : 0L;
         int biomeClass = smoothedBiomeClass(data, blockX, blockZ);
+        if (detailed) {
+            metrics.smoothedClassNanos.add(Math.max(0L, System.nanoTime() - smoothStart));
+            metrics.surfaceClassCalls.increment();
+        }
         if (haveBng && VanillaBackportBiomeRegions.shouldExpandForest(easting, northing, biomeClass, 0L)) {
             biomeClass = VanillaBackportBiomeRegions.expandedWoodlandClass(easting, northing);
         }
@@ -203,21 +286,40 @@ public final class UkGeoVegetationBiomeSource extends BiomeSource {
             && WOODLAND_EDGE_SOFT_ENABLED
             && WOODLAND_EDGE_SOFT_BLOCKS > 0
             && data.vegetationLayer != null) {
+            long softenStart = detailed ? System.nanoTime() : 0L;
+            long[] localProbes = detailed ? new long[1] : null;
             biomeClass = WoodlandEdgeSoftener.soften(
                 biomeClass,
                 blockX,
                 blockZ,
                 WOODLAND_EDGE_SOFT_BLOCKS,
                 data.vegetationCellBlocks,
-                (x, z) -> effectiveWoodlandSample(data, x, z),
+                localProbes == null
+                    ? (x, z) -> effectiveWoodlandSample(data, x, z)
+                    : (x, z) -> {
+                        localProbes[0]++;
+                        return effectiveWoodlandSample(data, x, z);
+                    },
                 WoodlandEdgeSoftener::unitHash
             );
+            if (detailed) {
+                metrics.woodlandSoftenCalls.increment();
+                metrics.woodlandSoftenProbes.add(localProbes[0]);
+                metrics.woodlandSoftenNanos.add(Math.max(0L, System.nanoTime() - softenStart));
+            }
         }
         if (haveBng && (biomeClass == 1 || biomeClass == 2)) {
             Holder<Biome> remapped = vanillaBackportWoodland(easting, northing);
             if (remapped != null) {
+                if (detailed) {
+                    metrics.vanillaBackportRemapCalls.increment();
+                    metrics.totalNanos.add(Math.max(0L, System.nanoTime() - totalStart));
+                }
                 return remapped;
             }
+        }
+        if (detailed) {
+            metrics.totalNanos.add(Math.max(0L, System.nanoTime() - totalStart));
         }
         return biomeForVegetationClass(biomeClass);
     }
@@ -404,7 +506,9 @@ public final class UkGeoVegetationBiomeSource extends BiomeSource {
                 return runtimeData;
             }
             attemptedDataLoad = true;
-            Path root = UkGeoConfig.dataRoot(Path.of(".").toAbsolutePath().normalize());
+            Path root = explicitDataRoot != null
+                ? explicitDataRoot
+                : UkGeoConfig.dataRoot(Path.of(".").toAbsolutePath().normalize());
             try {
                 TileManifest manifest = TileManifest.load(root);
                 R16HeightTileLayer height = new R16HeightTileLayer(manifest);
@@ -450,6 +554,104 @@ public final class UkGeoVegetationBiomeSource extends BiomeSource {
             Biome.CODEC.optionalFieldOf("dappled_forest").forGetter(ExtraBiomes::dappledForest),
             Biome.CODEC.optionalFieldOf("sulfur_caves").forGetter(ExtraBiomes::sulfurCaves)
         ).apply(instance, ExtraBiomes::new));
+    }
+
+    String perfSummary() {
+        long c = metrics.calls.sum();
+        return ("calls=%d totalMs=%.3f avgUs=%.2f nodataOcean=%d underground=%d river=%d mountain=%d surface=%d "
+            + "bngMs=%.3f smoothMs=%.3f softenCalls=%d softenProbes=%d softenMs=%.3f vbRemap=%d fallback=%d"
+            ).formatted(
+                c,
+                metrics.totalNanos.sum() / 1_000_000.0,
+                c <= 0 ? 0.0 : (metrics.totalNanos.sum() / (double) c) / 1_000.0,
+                metrics.nodataOceanCalls.sum(),
+                metrics.undergroundCalls.sum(),
+                metrics.riverCalls.sum(),
+                metrics.mountainCalls.sum(),
+                metrics.surfaceClassCalls.sum(),
+                metrics.bngLookupNanos.sum() / 1_000_000.0,
+                metrics.smoothedClassNanos.sum() / 1_000_000.0,
+                metrics.woodlandSoftenCalls.sum(),
+                metrics.woodlandSoftenProbes.sum(),
+                metrics.woodlandSoftenNanos.sum() / 1_000_000.0,
+                metrics.vanillaBackportRemapCalls.sum(),
+                metrics.fallbackCalls.sum()
+            );
+    }
+
+    BiomeMetricsSnapshot perfSnapshot() {
+        return new BiomeMetricsSnapshot(
+            metrics.calls.sum(),
+            metrics.totalNanos.sum(),
+            metrics.nodataOceanCalls.sum(),
+            metrics.undergroundCalls.sum(),
+            metrics.riverCalls.sum(),
+            metrics.mountainCalls.sum(),
+            metrics.surfaceClassCalls.sum(),
+            metrics.woodlandSoftenCalls.sum(),
+            metrics.woodlandSoftenProbes.sum(),
+            metrics.woodlandSoftenNanos.sum(),
+            metrics.vanillaBackportRemapCalls.sum(),
+            metrics.fallbackCalls.sum(),
+            metrics.bngLookupNanos.sum(),
+            metrics.smoothedClassNanos.sum()
+        );
+    }
+
+    void resetPerfMetrics() {
+        metrics.reset();
+    }
+
+    record BiomeMetricsSnapshot(
+        long calls,
+        long totalNanos,
+        long nodataOceanCalls,
+        long undergroundCalls,
+        long riverCalls,
+        long mountainCalls,
+        long surfaceClassCalls,
+        long woodlandSoftenCalls,
+        long woodlandSoftenProbes,
+        long woodlandSoftenNanos,
+        long vanillaBackportRemapCalls,
+        long fallbackCalls,
+        long bngLookupNanos,
+        long smoothedClassNanos
+    ) {
+    }
+
+    private static final class BiomeMetrics {
+        final LongAdder calls = new LongAdder();
+        final LongAdder totalNanos = new LongAdder();
+        final LongAdder nodataOceanCalls = new LongAdder();
+        final LongAdder undergroundCalls = new LongAdder();
+        final LongAdder riverCalls = new LongAdder();
+        final LongAdder mountainCalls = new LongAdder();
+        final LongAdder surfaceClassCalls = new LongAdder();
+        final LongAdder woodlandSoftenCalls = new LongAdder();
+        final LongAdder woodlandSoftenProbes = new LongAdder();
+        final LongAdder woodlandSoftenNanos = new LongAdder();
+        final LongAdder vanillaBackportRemapCalls = new LongAdder();
+        final LongAdder fallbackCalls = new LongAdder();
+        final LongAdder bngLookupNanos = new LongAdder();
+        final LongAdder smoothedClassNanos = new LongAdder();
+
+        void reset() {
+            calls.reset();
+            totalNanos.reset();
+            nodataOceanCalls.reset();
+            undergroundCalls.reset();
+            riverCalls.reset();
+            mountainCalls.reset();
+            surfaceClassCalls.reset();
+            woodlandSoftenCalls.reset();
+            woodlandSoftenProbes.reset();
+            woodlandSoftenNanos.reset();
+            vanillaBackportRemapCalls.reset();
+            fallbackCalls.reset();
+            bngLookupNanos.reset();
+            smoothedClassNanos.reset();
+        }
     }
 
     private record RuntimeData(

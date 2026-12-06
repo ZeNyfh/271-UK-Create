@@ -61,6 +61,10 @@ public final class TravelChunkPrefetch {
     private static String lastPlayerName = "-";
     private static Integer savedViewDistance;
     private static boolean highSpeedVdActive;
+    private static long ticketsAdded;
+    private static long ticketsRefreshed;
+    private static long ticketsRemoved;
+    private static long candidatesDroppedByCap;
 
     private TravelChunkPrefetch() {
     }
@@ -206,7 +210,8 @@ public final class TravelChunkPrefetch {
         int remaining = MAX_TICKETS - desired.size();
         for (ChunkCandidate candidate : candidates) {
             if (remaining <= 0) {
-                break;
+                candidatesDroppedByCap++;
+                continue;
             }
             if (desired.add(candidate.key())) {
                 remaining--;
@@ -238,15 +243,25 @@ public final class TravelChunkPrefetch {
             ChunkPos pos = ACTIVE_TICKETS.remove(key);
             if (pos != null) {
                 level.getChunkSource().removeRegionTicket(PREFETCH_TICKET, pos, REGION_RADIUS, pos);
+                ticketsRemoved++;
             }
         }
 
         // Add / refresh tickets still desired (re-add refreshes createdTick via DistanceManager).
+        ChunkGenerator generator = level.getChunkSource().getGenerator();
+        UkGeoChunkGenerator ukGeo = generator instanceof UkGeoChunkGenerator g ? g : null;
+        long nowNanos = System.nanoTime();
         for (Long key : desired) {
             ChunkPos pos = ACTIVE_TICKETS.get(key);
             if (pos == null) {
                 pos = new ChunkPos(ChunkPos.getX(key), ChunkPos.getZ(key));
                 ACTIVE_TICKETS.put(key, pos);
+                ticketsAdded++;
+                if (ukGeo != null) {
+                    ukGeo.recordPrefetchTicket(pos, nowNanos);
+                }
+            } else {
+                ticketsRefreshed++;
             }
             level.getChunkSource().addRegionTicket(PREFETCH_TICKET, pos, REGION_RADIUS, pos);
         }
@@ -259,6 +274,7 @@ public final class TravelChunkPrefetch {
         if (level != null) {
             for (ChunkPos pos : ACTIVE_TICKETS.values()) {
                 level.getChunkSource().removeRegionTicket(PREFETCH_TICKET, pos, REGION_RADIUS, pos);
+                ticketsRemoved++;
             }
         }
         ACTIVE_TICKETS.clear();
@@ -313,6 +329,10 @@ public final class TravelChunkPrefetch {
             + " halfWidth=" + HALF_WIDTH_CHUNKS
             + " intervalTicks=" + INTERVAL_TICKS
             + " ticketTimeoutTicks=" + TICKET_TIMEOUT_TICKS
+            + " ticketsAdded=" + ticketsAdded
+            + " ticketsRefreshed=" + ticketsRefreshed
+            + " ticketsRemoved=" + ticketsRemoved
+            + " droppedByCap=" + candidatesDroppedByCap
             + " highSpeedVD=" + ENABLE_HIGH_SPEED_VD
             + (highSpeedVdActive ? " (active→" + HIGH_SPEED_VIEW_DISTANCE + ")" : "");
     }

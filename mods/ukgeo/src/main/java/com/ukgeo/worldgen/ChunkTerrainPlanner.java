@@ -48,6 +48,8 @@ final class ChunkTerrainPlanner {
 
     static Plan compute(UkGeoChunkGenerator generator, UkGeoChunkGenerator.RuntimeData data, ChunkAccess chunk) throws IOException {
         long startNanos = System.nanoTime();
+        boolean detailed = TileIoMetrics.ENABLED;
+        ChunkLifecycleMetrics.WaterPlanStats waterStats = detailed ? new ChunkLifecycleMetrics.WaterPlanStats() : null;
         int chunkMinX = chunk.getPos().getMinBlockX();
         int chunkMinZ = chunk.getPos().getMinBlockZ();
         int minBuildY = chunk.getMinBuildHeight();
@@ -59,30 +61,65 @@ final class ChunkTerrainPlanner {
         logTiming("HeightTileWindow.forChunk", chunk, windowStartNanos);
 
         logParallelModeOnce();
-        UkGeoChunkGenerator.RiverSearchIndex riverSearchIndex = generator.buildRiverSearchIndex(data, chunkMinX, chunkMinZ);
+        UkGeoChunkGenerator.RiverSearchIndex riverSearchIndex = generator.buildRiverSearchIndex(data, chunkMinX, chunkMinZ, waterStats);
 
         long surfaceStartNanos = System.nanoTime();
         int gridSize = CHUNK_SIZE + BORDER * 2;
         int[] surfaceGrid = new int[gridSize * gridSize];
-        forEachPlanningCell(gridSize * gridSize, PARALLEL_SURFACE_GRID_THRESHOLD, index -> {
-            int gz = index / gridSize;
-            int gx = index - gz * gridSize;
-            int worldX = chunkMinX + gx - BORDER;
-            int worldZ = chunkMinZ + gz - BORDER;
-            surfaceGrid[index] = generator.computeSurfaceY(data, heightWindow, worldX, worldZ);
-        });
+        boolean parallelGrid = shouldParallelize(gridSize * gridSize, PARALLEL_SURFACE_GRID_THRESHOLD);
+        if (parallelGrid || !detailed) {
+            forEachPlanningCell(gridSize * gridSize, PARALLEL_SURFACE_GRID_THRESHOLD, index -> {
+                int gz = index / gridSize;
+                int gx = index - gz * gridSize;
+                int worldX = chunkMinX + gx - BORDER;
+                int worldZ = chunkMinZ + gz - BORDER;
+                if (detailed) {
+                    ChunkLifecycleMetrics.WaterPlanStats localStats = new ChunkLifecycleMetrics.WaterPlanStats();
+                    UkGeoChunkGenerator.WaterPlanStatsScope.set(localStats);
+                    try {
+                        surfaceGrid[index] = generator.computeSurfaceY(data, heightWindow, worldX, worldZ);
+                    } finally {
+                        UkGeoChunkGenerator.WaterPlanStatsScope.clear();
+                        generator.perf.recordWaterPlanStats(localStats);
+                    }
+                } else {
+                    surfaceGrid[index] = generator.computeSurfaceY(data, heightWindow, worldX, worldZ);
+                }
+            });
+        } else {
+            UkGeoChunkGenerator.WaterPlanStatsScope.set(waterStats);
+            try {
+                for (int index = 0; index < gridSize * gridSize; index++) {
+                    int gz = index / gridSize;
+                    int gx = index - gz * gridSize;
+                    int worldX = chunkMinX + gx - BORDER;
+                    int worldZ = chunkMinZ + gz - BORDER;
+                    surfaceGrid[index] = generator.computeSurfaceY(data, heightWindow, worldX, worldZ);
+                }
+            } finally {
+                UkGeoChunkGenerator.WaterPlanStatsScope.clear();
+            }
+        }
+        long despikeStartNanos = detailed ? System.nanoTime() : 0L;
         despikeShoreGrid(surfaceGrid, gridSize, generator.seaLevel());
+        if (detailed) {
+            waterStats.surfaceDespikeNanos += Math.max(0L, System.nanoTime() - despikeStartNanos);
+        }
         long surfaceElapsedNanos = System.nanoTime() - surfaceStartNanos;
         logTiming("ChunkTerrainPlanner.surfaceGrid", chunk, surfaceStartNanos);
 
         long waterStartNanos = System.nanoTime();
         ColumnPlan[] columns = new ColumnPlan[CHUNK_SIZE * CHUNK_SIZE];
         if (shouldParallelize(CHUNK_SIZE * CHUNK_SIZE, PARALLEL_COLUMN_THRESHOLD)) {
-            forEachPlanningCell(CHUNK_SIZE * CHUNK_SIZE, PARALLEL_COLUMN_THRESHOLD, index ->
-                planColumn(generator, data, heightWindow, columns, surfaceGrid, gridSize, chunkMinX, chunkMinZ, minBuildY, maxBuildY, index, new UkGeoChunkGenerator.WaterShapeCache(riverSearchIndex))
-            );
+            forEachPlanningCell(CHUNK_SIZE * CHUNK_SIZE, PARALLEL_COLUMN_THRESHOLD, index -> {
+                ChunkLifecycleMetrics.WaterPlanStats localStats = detailed ? new ChunkLifecycleMetrics.WaterPlanStats() : null;
+                planColumn(generator, data, heightWindow, columns, surfaceGrid, gridSize, chunkMinX, chunkMinZ, minBuildY, maxBuildY, index, new UkGeoChunkGenerator.WaterShapeCache(riverSearchIndex, localStats));
+                if (localStats != null) {
+                    generator.perf.recordWaterPlanStats(localStats);
+                }
+            });
         } else {
-            UkGeoChunkGenerator.WaterShapeCache waterShapeCache = new UkGeoChunkGenerator.WaterShapeCache(riverSearchIndex);
+            UkGeoChunkGenerator.WaterShapeCache waterShapeCache = new UkGeoChunkGenerator.WaterShapeCache(riverSearchIndex, waterStats);
             for (int index = 0; index < CHUNK_SIZE * CHUNK_SIZE; index++) {
                 planColumn(generator, data, heightWindow, columns, surfaceGrid, gridSize, chunkMinX, chunkMinZ, minBuildY, maxBuildY, index, waterShapeCache);
             }
@@ -91,7 +128,12 @@ final class ChunkTerrainPlanner {
         logTiming("ChunkTerrainPlanner.waterPlanning", chunk, waterStartNanos);
         // Baked station water Y is authoritative. Do not call fitWaterToBanks*,
         // levelGentleReachWater, or smoothRiverWaterSurfacesLocally.
+        long finishWaterStartNanos = detailed ? System.nanoTime() : 0L;
         finishWaterPlanning(columns, minBuildY, maxBuildY);
+        if (detailed) {
+            waterStats.finishWaterPlanningNanos += Math.max(0L, System.nanoTime() - finishWaterStartNanos);
+            generator.perf.recordWaterPlanStats(waterStats);
+        }
         long oreStartNanos = System.nanoTime();
         Plan plan = new Plan(columns, generator.buildOrePlacements(data, chunk, columns), generator.seaLevel());
         long oreElapsedNanos = System.nanoTime() - oreStartNanos;
@@ -364,24 +406,38 @@ final class ChunkTerrainPlanner {
      * the reach surface inflate top_span even when the channel plane is flat.
      */
     static void stripStrayCaveWaterAfterCarving(Plan plan, ChunkAccess chunk) {
-        long startNanos = System.nanoTime();
+        stripStrayCaveWaterAfterCarving(plan, chunk, null);
+    }
+
+    static void stripStrayCaveWaterAfterCarving(Plan plan, ChunkAccess chunk, ChunkLifecycleMetrics perf) {
+        boolean detailed = TileIoMetrics.ENABLED && perf != null;
+        long startNanos = (detailed || DEBUG_GEN_TIMINGS) ? System.nanoTime() : 0L;
         int minBuildY = chunk.getMinBuildHeight();
         int maxBuildY = chunk.getMaxBuildHeight() - 1;
         int seaLevelY = plan.seaLevelY();
+        long positions = 0L;
+        long reads = 0L;
+        long removed = 0L;
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
         for (int localZ = 0; localZ < CHUNK_SIZE; localZ++) {
             for (int localX = 0; localX < CHUNK_SIZE; localX++) {
                 ColumnPlan column = plan.columns[localZ * CHUNK_SIZE + localX];
-                int landTop = Math.max(column.terrainTop(), column.originalSurfaceY());
                 int plannedSurface = plannedWaterSurfaceY(column, seaLevelY);
                 boolean dryLand = plannedSurface == Integer.MIN_VALUE && column.originalSurfaceY() >= seaLevelY;
                 for (int y = minBuildY; y <= maxBuildY; y++) {
-                    if (isStrayCaveWater(y, plannedSurface, dryLand)
-                        && chunk.getBlockState(cursor.set(localX, y, localZ)).is(Blocks.WATER)) {
-                        setBlock(chunk, cursor, localX, y, localZ, Blocks.AIR.defaultBlockState());
+                    positions++;
+                    if (isStrayCaveWater(y, plannedSurface, dryLand)) {
+                        reads++;
+                        if (chunk.getBlockState(cursor.set(localX, y, localZ)).is(Blocks.WATER)) {
+                            setBlock(chunk, cursor, localX, y, localZ, Blocks.AIR.defaultBlockState());
+                            removed++;
+                        }
                     }
                 }
             }
+        }
+        if (detailed) {
+            perf.recordStrayWaterCleanup(Math.max(0L, System.nanoTime() - startNanos), positions, reads, removed);
         }
         logTiming("ChunkTerrainPlanner.stripStrayCaveWater", chunk, startNanos);
     }

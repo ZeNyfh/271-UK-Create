@@ -77,10 +77,14 @@ public final class R16HeightTileLayer {
             }
             data = readTileBytes(resolved, manifest.tileSize * manifest.tileSize * 2);
         }
+        long decodeStart = TileIoMetrics.ENABLED ? System.nanoTime() : 0L;
         short[] values = new short[manifest.tileSize * manifest.tileSize];
         ByteBuffer buffer = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
         for (int i = 0; i < values.length; i++) {
             values[i] = buffer.getShort();
+        }
+        if (TileIoMetrics.ENABLED) {
+            TileIoMetrics.recordLayerDecode(System.nanoTime() - decodeStart);
         }
         return values;
     }
@@ -96,14 +100,19 @@ public final class R16HeightTileLayer {
     }
 
     static byte[] readTileBytes(Path path, int expectedSize) throws IOException {
+        long readStart = TileIoMetrics.ENABLED ? System.nanoTime() : 0L;
         Path resolved = resolveTilePath(path);
+        boolean gzip = resolved.getFileName().toString().endsWith(".gz");
         byte[] data;
-        if (resolved.getFileName().toString().endsWith(".gz")) {
+        if (gzip) {
             try (InputStream in = new GZIPInputStream(Files.newInputStream(resolved))) {
                 data = in.readAllBytes();
             }
         } else {
             data = Files.readAllBytes(resolved);
+        }
+        if (TileIoMetrics.ENABLED) {
+            TileIoMetrics.recordLooseRead(data.length, System.nanoTime() - readStart, gzip);
         }
         if (data.length != expectedSize) {
             throw new IOException(resolved + " raw tile size was " + data.length + " bytes, expected " + expectedSize);
@@ -138,5 +147,13 @@ public final class R16HeightTileLayer {
 
     public String cacheStats() {
         return cache.stats();
+    }
+
+    TileCache.Snapshot cacheSnapshot() {
+        return cache.snapshot();
+    }
+
+    void resetCacheStats() {
+        cache.resetStats();
     }
 }

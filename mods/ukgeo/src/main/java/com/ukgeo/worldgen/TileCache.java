@@ -16,6 +16,42 @@ public final class TileCache<K, V> {
     private final ConcurrentHashMap<K, CompletableFuture<V>> inFlightLoads = new ConcurrentHashMap<>();
     private final LongAdder hits = new LongAdder();
     private final LongAdder misses = new LongAdder();
+    private final LongAdder loadsStarted = new LongAdder();
+    private final LongAdder inFlightWaits = new LongAdder();
+    private final LongAdder inFlightWaitNanos = new LongAdder();
+    private final LongAdder loadNanos = new LongAdder();
+    private final LongAdder evictions = new LongAdder();
+
+    private static final ThreadLocal<long[]> SCOPED_WAIT_NANOS = new ThreadLocal<>();
+
+    static void beginWaitScope() {
+        long[] acc = SCOPED_WAIT_NANOS.get();
+        if (acc == null) {
+            SCOPED_WAIT_NANOS.set(new long[1]);
+        } else {
+            acc[0] = 0L;
+        }
+    }
+
+    static long endWaitScope() {
+        long[] acc = SCOPED_WAIT_NANOS.get();
+        if (acc == null) {
+            return 0L;
+        }
+        long waited = acc[0];
+        SCOPED_WAIT_NANOS.remove();
+        return waited;
+    }
+
+    static void recordScopedWait(long nanos) {
+        if (nanos <= 0L) {
+            return;
+        }
+        long[] acc = SCOPED_WAIT_NANOS.get();
+        if (acc != null) {
+            acc[0] += nanos;
+        }
+    }
 
     public TileCache(int maxEntries) {
         this.maxEntries = maxEntries;
@@ -35,13 +71,17 @@ public final class TileCache<K, V> {
         CompletableFuture<V> loadFuture = new CompletableFuture<>();
         CompletableFuture<V> existingFuture = inFlightLoads.putIfAbsent(key, loadFuture);
         if (existingFuture != null) {
+            inFlightWaits.increment();
             return awaitLoad(key, existingFuture);
         }
 
+        loadsStarted.increment();
         try {
             long startNanos = System.nanoTime();
             V loaded = loader.load(key);
-            long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
+            long elapsedNanos = Math.max(0L, System.nanoTime() - startNanos);
+            loadNanos.add(elapsedNanos);
+            long elapsedMs = elapsedNanos / 1_000_000L;
             if (DEBUG_TILE_CACHE && elapsedMs >= SLOW_TILE_LOAD_WARN_MS) {
                 UkGeoMod.LOGGER.warn("UKGeo tile cache slow load key={} elapsed={}ms threshold={}ms", key, elapsedMs, SLOW_TILE_LOAD_WARN_MS);
             }
@@ -70,11 +110,13 @@ public final class TileCache<K, V> {
         while (excess > 0 && keys.hasNext()) {
             keys.next();
             keys.remove();
+            evictions.increment();
             excess--;
         }
     }
 
     private V awaitLoad(K key, CompletableFuture<V> future) throws IOException {
+        long waitStart = System.nanoTime();
         try {
             return future.get();
         } catch (InterruptedException ex) {
@@ -89,11 +131,61 @@ public final class TileCache<K, V> {
                 throw runtime;
             }
             throw new IOException("Failed to load tile " + key, cause);
+        } finally {
+            long waited = Math.max(0L, System.nanoTime() - waitStart);
+            inFlightWaitNanos.add(waited);
+            recordScopedWait(waited);
         }
     }
 
     public String stats() {
-        return "entries=%d hits=%d misses=%d".formatted(cache.size(), hits.sum(), misses.sum());
+        return "entries=%d hits=%d misses=%d loads=%d waits=%d waitMs=%.3f loadMs=%.3f evictions=%d".formatted(
+            cache.size(),
+            hits.sum(),
+            misses.sum(),
+            loadsStarted.sum(),
+            inFlightWaits.sum(),
+            inFlightWaitNanos.sum() / 1_000_000.0,
+            loadNanos.sum() / 1_000_000.0,
+            evictions.sum()
+        );
+    }
+
+    Snapshot snapshot() {
+        return new Snapshot(
+            cache.size(),
+            maxEntries,
+            hits.sum(),
+            misses.sum(),
+            loadsStarted.sum(),
+            inFlightWaits.sum(),
+            inFlightWaitNanos.sum(),
+            loadNanos.sum(),
+            evictions.sum()
+        );
+    }
+
+    void resetStats() {
+        hits.reset();
+        misses.reset();
+        loadsStarted.reset();
+        inFlightWaits.reset();
+        inFlightWaitNanos.reset();
+        loadNanos.reset();
+        evictions.reset();
+    }
+
+    record Snapshot(
+        int entries,
+        int maxEntries,
+        long hits,
+        long misses,
+        long loadsStarted,
+        long inFlightWaits,
+        long inFlightWaitNanos,
+        long loadNanos,
+        long evictions
+    ) {
     }
 
     private void maybeLogStats() {

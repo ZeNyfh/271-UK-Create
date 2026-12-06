@@ -38,6 +38,7 @@ final class PackedRegionTileReader {
         int index = localZ * regionTiles + localX;
         Path regionPath = root.resolve(storage.regionPath()).resolve("%03d_%03d%s".formatted(regionX, regionZ, storage.regionExtension()));
         if (!Files.exists(regionPath)) {
+            TileIoMetrics.recordPackedDefaultTile();
             return defaultTile(tileBytes, bytesPerCell, defaultValue);
         }
         if (REGION_FILE_CACHE != null) {
@@ -55,6 +56,8 @@ final class PackedRegionTileReader {
         int bytesPerCell,
         int defaultValue
     ) throws IOException {
+        long readStart = TileIoMetrics.ENABLED ? System.nanoTime() : 0L;
+        int bytesRead = 0;
         try (FileChannel channel = FileChannel.open(regionPath, StandardOpenOption.READ)) {
             long fileSize = channel.size();
             if (fileSize < HEADER_BYTES) {
@@ -62,6 +65,7 @@ final class PackedRegionTileReader {
             }
             ByteBuffer header = ByteBuffer.allocate(HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN);
             readFully(channel, header, 0L);
+            bytesRead += HEADER_BYTES;
             header.flip();
             for (byte expected : MAGIC) {
                 if (header.get() != expected) {
@@ -78,6 +82,8 @@ final class PackedRegionTileReader {
                 throw new IOException(regionPath + " packed region metadata does not match manifest");
             }
             if (index >= entryCount) {
+                TileIoMetrics.recordPackedRead(bytesRead, TileIoMetrics.ENABLED ? System.nanoTime() - readStart : 0L);
+                TileIoMetrics.recordPackedDefaultTile();
                 return defaultTile(tileBytes, bytesPerCell, storedDefault);
             }
             int entryOffset = HEADER_BYTES + index * ENTRY_BYTES;
@@ -86,10 +92,13 @@ final class PackedRegionTileReader {
             }
             ByteBuffer entry = ByteBuffer.allocate(ENTRY_BYTES).order(ByteOrder.LITTLE_ENDIAN);
             readFully(channel, entry, entryOffset);
+            bytesRead += ENTRY_BYTES;
             entry.flip();
             long payloadOffset = entry.getLong();
             int payloadSize = entry.getInt();
             if (payloadOffset == 0L || payloadSize == 0) {
+                TileIoMetrics.recordPackedRead(bytesRead, TileIoMetrics.ENABLED ? System.nanoTime() - readStart : 0L);
+                TileIoMetrics.recordPackedDefaultTile();
                 return defaultTile(tileBytes, bytesPerCell, storedDefault);
             }
             if (payloadSize <= 0 || payloadOffset < 0 || payloadOffset + payloadSize > fileSize) {
@@ -97,6 +106,8 @@ final class PackedRegionTileReader {
             }
             ByteBuffer payloadBuf = ByteBuffer.allocate(payloadSize);
             readFully(channel, payloadBuf, payloadOffset);
+            bytesRead += payloadSize;
+            TileIoMetrics.recordPackedRead(bytesRead, TileIoMetrics.ENABLED ? System.nanoTime() - readStart : 0L);
             byte[] payload = payloadBuf.array();
             if (payloadSize == tileBytes) {
                 return payload;
@@ -167,6 +178,7 @@ final class PackedRegionTileReader {
     }
 
     private static byte[] inflate(Path path, byte[] payload, int expectedSize) throws IOException {
+        long start = TileIoMetrics.ENABLED ? System.nanoTime() : 0L;
         Inflater inflater = new Inflater();
         try {
             inflater.setInput(payload);
@@ -175,6 +187,7 @@ final class PackedRegionTileReader {
             if (length != expectedSize || !inflater.finished()) {
                 throw new IOException(path + " packed region payload decompressed to " + length + " bytes, expected " + expectedSize);
             }
+            TileIoMetrics.recordPackedInflate(TileIoMetrics.ENABLED ? System.nanoTime() - start : 0L);
             return data;
         } catch (DataFormatException ex) {
             throw new IOException(path + " packed region payload is not valid deflate data", ex);

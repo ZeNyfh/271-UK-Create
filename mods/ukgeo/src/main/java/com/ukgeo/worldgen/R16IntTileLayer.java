@@ -71,12 +71,28 @@ public final class R16IntTileLayer {
             }
             data = R16HeightTileLayer.readTileBytes(resolved, cells * 2);
         }
+        long decodeStart = TileIoMetrics.ENABLED ? System.nanoTime() : 0L;
         short[] values = new short[cells];
         ByteBuffer buffer = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
         for (int i = 0; i < values.length; i++) {
             values[i] = buffer.getShort();
         }
+        if (TileIoMetrics.ENABLED) {
+            TileIoMetrics.recordLayerDecode(System.nanoTime() - decodeStart);
+        }
         return values;
+    }
+
+    TileCache.Snapshot cacheSnapshot() {
+        return cache.snapshot();
+    }
+
+    void resetCacheStats() {
+        cache.resetStats();
+    }
+
+    public String cacheStats() {
+        return layerName + ":" + cache.stats();
     }
 
     private boolean isValidTile(TileCoord coord) {

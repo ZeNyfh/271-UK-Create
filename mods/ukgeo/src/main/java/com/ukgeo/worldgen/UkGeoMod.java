@@ -4,6 +4,7 @@ import com.mojang.serialization.MapCodec;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.biome.BiomeSource;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.bus.api.EventPriority;
@@ -12,6 +13,8 @@ import net.neoforged.fml.ModList;
 import net.neoforged.fml.config.ModConfig;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.level.ChunkEvent;
+import net.neoforged.neoforge.event.level.ChunkWatchEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import com.ukgeo.worldgen.pregen.ChunkyPregenWatchdog;
@@ -36,6 +39,9 @@ public final class UkGeoMod {
         NeoForge.EVENT_BUS.addListener(TravelChunkPrefetch::onServerTick);
         NeoForge.EVENT_BUS.addListener(UkGeoMod::onServerTick);
         NeoForge.EVENT_BUS.addListener(UkGeoMod::onServerStarted);
+        NeoForge.EVENT_BUS.addListener(UkGeoMod::onChunkLoad);
+        NeoForge.EVENT_BUS.addListener(UkGeoMod::onChunkWatch);
+        NeoForge.EVENT_BUS.addListener(UkGeoMod::onChunkSent);
         maybeInitDistantHorizonsLodGenerator();
     }
 
@@ -66,6 +72,33 @@ public final class UkGeoMod {
 
     private static void onServerTick(ServerTickEvent.Post event) {
         UkGeoChunkGenerator.refreshPlayerChunkSnapshot(event.getServer());
+        long nowNanos = System.nanoTime();
+        for (ServerLevel level : event.getServer().getAllLevels()) {
+            if (level.getChunkSource().getGenerator() instanceof UkGeoChunkGenerator ukGeo) {
+                ukGeo.samplePerfTick(nowNanos);
+            }
+        }
+    }
+
+    private static void onChunkLoad(ChunkEvent.Load event) {
+        if (!event.isNewChunk() || !(event.getLevel() instanceof ServerLevel level)) {
+            return;
+        }
+        if (level.getChunkSource().getGenerator() instanceof UkGeoChunkGenerator ukGeo) {
+            ukGeo.recordChunkFullPromotion(event.getChunk().getPos(), System.nanoTime());
+        }
+    }
+
+    private static void onChunkWatch(ChunkWatchEvent.Watch event) {
+        if (event.getLevel().getChunkSource().getGenerator() instanceof UkGeoChunkGenerator ukGeo) {
+            ukGeo.recordChunkPacketQueued(event.getPos(), System.nanoTime());
+        }
+    }
+
+    private static void onChunkSent(ChunkWatchEvent.Sent event) {
+        if (event.getLevel().getChunkSource().getGenerator() instanceof UkGeoChunkGenerator ukGeo) {
+            ukGeo.recordChunkPacketSent(event.getPos(), System.nanoTime());
+        }
     }
 
     private void register(RegisterEvent event) {

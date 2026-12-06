@@ -33,15 +33,44 @@ public final class UkGeoCommands {
                     ctx.getSource().sendSuccess(() -> Component.literal(generator == null ? "No ukgeo generator cache" : generator.status()), false);
                     return 1;
                 }))
-                .then(Commands.literal("perf").requires(source -> source.hasPermission(2)).executes(ctx -> {
-                    UkGeoChunkGenerator generator = generator(ctx.getSource().getLevel().getChunkSource().getGenerator());
-                    if (generator == null) {
-                        ctx.getSource().sendFailure(Component.literal("Active generator is not ukgeo:heightmap"));
-                        return 0;
-                    }
-                    ctx.getSource().sendSuccess(() -> Component.literal(generator.dumpPerfSummary()), false);
-                    return 1;
-                }))
+                .then(Commands.literal("perf").requires(source -> source.hasPermission(2))
+                    .executes(ctx -> {
+                        UkGeoChunkGenerator generator = generator(ctx.getSource().getLevel().getChunkSource().getGenerator());
+                        if (generator == null) {
+                            ctx.getSource().sendFailure(Component.literal("Active generator is not ukgeo:heightmap"));
+                            return 0;
+                        }
+                        ctx.getSource().sendSuccess(() -> Component.literal(generator.dumpPerfSummary()), false);
+                        return 1;
+                    })
+                    .then(Commands.literal("lifecycle").executes(ctx -> {
+                        UkGeoChunkGenerator generator = generator(ctx.getSource().getLevel().getChunkSource().getGenerator());
+                        if (generator == null) {
+                            ctx.getSource().sendFailure(Component.literal("Active generator is not ukgeo:heightmap"));
+                            return 0;
+                        }
+                        ctx.getSource().sendSuccess(() -> Component.literal(generator.dumpLifecycleSummary()), false);
+                        return 1;
+                    }))
+                    .then(Commands.literal("detail").executes(ctx -> {
+                        UkGeoChunkGenerator generator = generator(ctx.getSource().getLevel().getChunkSource().getGenerator());
+                        if (generator == null) {
+                            ctx.getSource().sendFailure(Component.literal("Active generator is not ukgeo:heightmap"));
+                            return 0;
+                        }
+                        ctx.getSource().sendSuccess(() -> Component.literal(generator.dumpDetailedPerfSummary()), false);
+                        return 1;
+                    }))
+                    .then(Commands.literal("reset").executes(ctx -> {
+                        UkGeoChunkGenerator generator = generator(ctx.getSource().getLevel().getChunkSource().getGenerator());
+                        if (generator == null) {
+                            ctx.getSource().sendFailure(Component.literal("Active generator is not ukgeo:heightmap"));
+                            return 0;
+                        }
+                        generator.resetPerfMetrics();
+                        ctx.getSource().sendSuccess(() -> Component.literal("Reset ukgeo perf metrics"), false);
+                        return 1;
+                    })))
                 .then(Commands.literal("prefetch").requires(source -> source.hasPermission(2)).executes(ctx -> {
                     ctx.getSource().sendSuccess(() -> Component.literal(TravelChunkPrefetch.statusLine()), false);
                     return 1;

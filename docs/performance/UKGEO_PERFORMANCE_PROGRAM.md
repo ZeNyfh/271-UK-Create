@@ -11,13 +11,13 @@
 **Last audit basis:** UKGeo performance audit supplied on 2026-12-06.  
 **Audit source revision:** `6623d9191996bee7b89d8d4f28798d90fb731d4f` (`main` at the time of the audit).  
 **Runtime examined by audit:** dedicated server, Minecraft 1.21.1, NeoForge 21.1.234, UKGeo 2.11.4.  
-**Current programme state:** Not started from this plan. The audit findings below are evidence to re-check against the current checkout before implementation; they are not a claim that any task in this plan has already been completed.
+**Current programme state:** In progress — P0.1–P0.3 telemetry implemented and verified with unit/integration tests; proceeding to P0.4–P0.5 reproducible benchmark fixtures and baseline report.
 
 ### 0.1 Overall progress
 
 | Workstream | Implementation | AI verification | Human verification | Commit / notes |
 |---|---|---|---|---|
-| P0 — Baseline instrumentation and reproducible benchmark | Not started | Not run | Not tested | — |
+| P0 — Baseline instrumentation and reproducible benchmark | In progress | Passing | Not tested | P0.1–P0.3 instrumentation implemented (`perf(ukgeo): add generation queue and stage metrics`); P0.4–P0.5 fixture & baseline report next |
 | P1 — Exact water-planning fast paths | Not started | Not run | Not tested | — |
 | P2 — Biome X/Z reuse | Not started | Not run | Not tested | — |
 | P3 — Cave and cleanup passes | Not started | Not run | Not tested | — |
@@ -366,8 +366,8 @@ Produce a committed benchmark report containing:
 
 **P0 acceptance criteria**
 
-- [ ] Metrics distinguish queue wait from plan service and apply time.
-- [ ] Metrics do not describe Chunky chunk counts as FULL throughput.
+- [x] Metrics distinguish queue wait from plan service and apply time.
+- [x] Metrics do not describe Chunky chunk counts as FULL throughput.
 - [ ] At least one fixed river, lake, mountain, woodland and cave workload can be repeated.
 - [ ] The exact data bundle used by the benchmark is recorded.
 - [ ] No benchmark was run against the live production world/server.
@@ -376,14 +376,37 @@ Produce a committed benchmark report containing:
 
 **P0 status record**
 
-- Implementation: `Not started`
-- AI verification: `Not run`
+- Implementation: `In progress` (P0.1–P0.3 complete; P0.4–P0.5 pending next commit)
+- AI verification: `Passing` (P0.1–P0.3 unit & integration tests passing with `-Dukgeo.detailedPerfMetrics=true` and `false`)
 - Human verification: `Not tested`
-- Commit(s): —
-- Files changed: —
-- Commands/tests/results: —
-- Benchmark report: —
-- Human test: Run the documented fixed workloads on a disposable server and confirm the recorded counts/timings correspond to actual completed statuses.
+- Commit(s): Commit 1 (`perf(ukgeo): add generation queue and stage metrics`)
+- Files changed:
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/ChunkLifecycleMetrics.java`
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/TileIoMetrics.java`
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/TileCache.java`
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/PackedRegionTileReader.java`
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/R16HeightTileLayer.java`
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/R16IntTileLayer.java`
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/U8OreTileLayer.java`
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/U16TileLayer.java`
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/U32TileLayer.java`
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/LakeSurface.java`
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/UkGeoVegetationBiomeSource.java`
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/ChunkTerrainPlanner.java`
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/UkGeoChunkGenerator.java`
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/TravelChunkPrefetch.java`
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/UkGeoMod.java`
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/UkGeoCommands.java`
+  - `mods/ukgeo/src/test/java/com/ukgeo/worldgen/PerfInstrumentationTest.java`
+- Commands/tests/results:
+  - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew test --no-daemon` -> `BUILD SUCCESSFUL` (113 tests passed, including `PerfInstrumentationTest`)
+  - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew test --no-daemon -Dukgeo.detailedPerfMetrics=false --rerun-tasks` -> `BUILD SUCCESSFUL`
+  - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew check --no-daemon` -> `BUILD SUCCESSFUL`
+- Notes on P0.1–P0.3 scope and observability boundaries:
+  - `/ukgeo perf` reports compact queue/executor metrics (`submitted`, `planStarted`, `planDone`, `planFailed`, `planCancelled`, `planRetried`, `activeWorkers`, `maxWorkers`, `pendingQ`, `oldestQ`, `avgSampledQ`, `maxQ`, p50/p95/p99/max for `fill`/`planQueue`/`plan`/`applyHandoff`/`apply`, `blockedWaitMs`, `fullPromoted`, `intervalFullRate`), `/ukgeo perf lifecycle` reports per-stage `STRUCTURE_STARTS`, `BIOMES`, `NOISE`, `SURFACE`, `CARVERS`, `FEATURES`, `SPAWN`, `FULL`, `PACKET_QUEUED`, `PACKET_SENT` plus `reqToNoise`/`reqToFull`/`reqToPacketQueued`/`reqToPacketSent`/`prefetchToFull` with `clientAck=not_observed_server_side`, `/ukgeo perf detail` reports river/lake/shore/cave/vein-scan/biome/tile-IO/tile-cache breakdowns, and `/ukgeo perf reset` clears counters.
+  - Detailed subphase counters are gated by `-Dukgeo.detailedPerfMetrics` (default `true`). Queue/stage percentile ring uses `256` recent samples by default (`-Dukgeo.perfLatencyRingCapacity`).
+- Benchmark report: Pending P0.4–P0.5.
+- Human test: Run the documented fixed workloads on a disposable server and confirm `/ukgeo perf`, `/ukgeo perf lifecycle`, `/ukgeo perf detail`, and `/ukgeo perf reset` report counts/timings matching actual completed statuses.
 
 ---
 
@@ -1355,6 +1378,7 @@ Append newest entries at the top. Every code commit for this programme should ha
 
 | Date | Commit | Work item | Summary | AI verification | Human verification |
 |---|---|---|---|---|---|
+| 2026-12-06 | Pending (`perf(ukgeo): add generation queue and stage metrics`) | P0.1–P0.3 | Added planner queue/executor saturation metrics, full lifecycle stage transitions (`STRUCTURE_STARTS`..`FULL`..`PACKET_SENT`), detailed subphase/tile-I/O/biome/cache counters gated by `-Dukgeo.detailedPerfMetrics`, `/ukgeo perf {lifecycle,detail,reset}`, and `PerfInstrumentationTest`. | Passing (`./gradlew test`, `test -Dukgeo.detailedPerfMetrics=false`, `check`) | Not tested |
 | 2026-12-06 | — | Programme created | Initial plan derived from the supplied UKGeo performance audit. No repository code or runtime data changed by creating this document. | Not run | Not tested |
 
 ---

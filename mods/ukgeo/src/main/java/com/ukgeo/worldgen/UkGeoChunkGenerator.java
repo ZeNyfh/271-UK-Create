@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
@@ -39,6 +40,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderSet;
 import net.minecraft.core.Registry;
+import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
@@ -69,6 +71,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
+import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.levelgen.GenerationStep;
 import net.minecraft.world.level.levelgen.Heightmap;
@@ -84,6 +87,7 @@ import net.minecraft.world.level.levelgen.carver.ConfiguredWorldCarver;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.Structure;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
 import net.minecraft.world.level.material.Fluids;
 
 public final class UkGeoChunkGenerator extends ChunkGenerator {
@@ -323,7 +327,34 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     private static final AtomicInteger debugHeightBoundsLogs = new AtomicInteger();
     private static final Set<String> debuggedOreHeights = ConcurrentHashMap.newKeySet();
     private static final Set<String> debuggedCarverBiomes = ConcurrentHashMap.newKeySet();
-    private static final PerfCounters PERF = new PerfCounters();
+    static final class WaterPlanStatsScope {
+        private static final ThreadLocal<ChunkLifecycleMetrics.WaterPlanStats> CURRENT = new ThreadLocal<>();
+
+        private WaterPlanStatsScope() {
+        }
+
+        static void set(ChunkLifecycleMetrics.WaterPlanStats stats) {
+            if (stats == null) {
+                CURRENT.remove();
+            } else {
+                CURRENT.set(stats);
+            }
+        }
+
+        static ChunkLifecycleMetrics.WaterPlanStats current() {
+            return CURRENT.get();
+        }
+
+        static void clear() {
+            CURRENT.remove();
+        }
+    }
+
+    private enum RiverLookupCaller {
+        COMPUTE_RIVER,
+        ARTIFACT,
+        DEBUG_OR_SAMPLE
+    }
     private static final String[] MODDED_ARABLE_PLANTS = {
         "farmersdelight:wild_cabbages",
         "farmersdelight:wild_onions",
@@ -414,6 +445,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     private final int genDepth;
     private final int fallbackHeight;
     private final boolean useConfigDataRoot;
+    private final Path explicitDataRoot;
+    final ChunkLifecycleMetrics perf = new ChunkLifecycleMetrics();
     private final Optional<Holder<NoiseGeneratorSettings>> caveSettings;
     private final Optional<NoiseBasedChunkGenerator> caveDelegate;
     private volatile RuntimeData runtimeData;
@@ -467,6 +500,47 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         this.genDepth = genDepth;
         this.fallbackHeight = fallbackHeight;
         this.useConfigDataRoot = true;
+        this.explicitDataRoot = null;
+    }
+
+    UkGeoChunkGenerator(
+        BiomeSource biomeSource,
+        Optional<Holder<NoiseGeneratorSettings>> caveSettings,
+        int seaLevelY,
+        double heightScale,
+        double lowlandExtraScale,
+        double lowlandCeilingMetres,
+        double highlandScale,
+        double highlandStartMetres,
+        double highlandFullMetres,
+        int highlandSmoothingRadius,
+        int nodataSurfaceY,
+        int riverWidenRadius,
+        int riverCarveDepth,
+        int minY,
+        int genDepth,
+        int fallbackHeight,
+        Path explicitDataRoot
+    ) {
+        super(biomeSource, UkGeoChunkGenerator::sanitizeBiomeSettings);
+        this.caveSettings = caveSettings;
+        this.caveDelegate = caveSettings.map(settings -> new NoiseBasedChunkGenerator(biomeSource, settings));
+        this.seaLevelY = seaLevelY;
+        this.heightScale = heightScale;
+        this.lowlandExtraScale = Math.max(0.0, lowlandExtraScale);
+        this.lowlandCeilingMetres = Math.max(1.0, lowlandCeilingMetres);
+        this.highlandScale = highlandScale;
+        this.highlandStartMetres = highlandStartMetres;
+        this.highlandFullMetres = Math.max(highlandStartMetres + 1.0, highlandFullMetres);
+        this.highlandSmoothingRadius = Math.max(0, highlandSmoothingRadius);
+        this.nodataSurfaceY = nodataSurfaceY;
+        this.riverWidenRadius = Math.max(0, riverWidenRadius);
+        this.riverCarveDepth = Math.max(1, riverCarveDepth);
+        this.minY = minY;
+        this.genDepth = genDepth;
+        this.fallbackHeight = fallbackHeight;
+        this.useConfigDataRoot = explicitDataRoot != null;
+        this.explicitDataRoot = explicitDataRoot;
     }
 
     private static BiomeGenerationSettings sanitizeBiomeSettings(Holder<Biome> biome) {
@@ -559,13 +633,53 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     }
 
     @Override
+    public void createStructures(
+        RegistryAccess registryAccess,
+        ChunkGeneratorStructureState structureState,
+        StructureManager structureManager,
+        ChunkAccess chunk,
+        StructureTemplateManager structureTemplateManager
+    ) {
+        long startNanos = System.nanoTime();
+        ChunkPos pos = chunk.getPos();
+        perf.recordStageStart(pos, ChunkLifecycleMetrics.Stage.STRUCTURE_STARTS, startNanos);
+        boolean success = false;
+        try {
+            super.createStructures(registryAccess, structureState, structureManager, chunk, structureTemplateManager);
+            success = true;
+        } finally {
+            perf.recordStageEnd(pos, ChunkLifecycleMetrics.Stage.STRUCTURE_STARTS, startNanos, System.nanoTime(), success);
+        }
+    }
+
+    @Override
+    public CompletableFuture<ChunkAccess> createBiomes(
+        RandomState randomState,
+        Blender blender,
+        StructureManager structureManager,
+        ChunkAccess chunk
+    ) {
+        long startNanos = System.nanoTime();
+        ChunkPos pos = chunk.getPos();
+        perf.recordStageStart(pos, ChunkLifecycleMetrics.Stage.BIOMES, startNanos);
+        return super.createBiomes(randomState, blender, structureManager, chunk).whenComplete((result, err) ->
+            perf.recordStageEnd(pos, ChunkLifecycleMetrics.Stage.BIOMES, startNanos, System.nanoTime(), err == null)
+        );
+    }
+
+    @Override
     public CompletableFuture<ChunkAccess> fillFromNoise(Blender blender, RandomState randomState, StructureManager structureManager, ChunkAccess chunk) {
         long fillStartNanos = System.nanoTime();
+        ChunkPos initialPos = chunk.getPos();
+        perf.recordStageStart(initialPos, ChunkLifecycleMetrics.Stage.NOISE, fillStartNanos);
         RuntimeData data = data();
         if (data == null) {
-            return PRESERVE_DELEGATE_NOISE_CAVES ? caveDelegate
+            CompletableFuture<ChunkAccess> fallback = PRESERVE_DELEGATE_NOISE_CAVES ? caveDelegate
                 .map(delegate -> delegate.fillFromNoise(blender, randomState, structureManager, chunk))
                 .orElseGet(() -> CompletableFuture.completedFuture(chunk)) : CompletableFuture.completedFuture(chunk);
+            return fallback.whenComplete((c, err) ->
+                perf.recordStageEnd(initialPos, ChunkLifecycleMetrics.Stage.NOISE, fillStartNanos, System.nanoTime(), err == null)
+            );
         }
         /*
          * Pipeline: compute UK height/biome data, overlay UK terrain/surface/water, prime
@@ -594,53 +708,103 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 ENABLE_VANILLA_CARVERS
             );
         }
-        return baseNoise.thenCompose(noiseChunk -> {
-            PERF.recordFillStarted();
+        CompletableFuture<ChunkAccess> resultFuture = baseNoise.thenCompose(noiseChunk -> {
+            perf.recordFillStarted();
+            long chunkKey = noiseChunk.getPos().toLong();
             long planSubmitNanos = System.nanoTime();
+            long baseWaitNanos = Math.max(0L, planSubmitNanos - fillStartNanos);
             AtomicLong planStartNanos = new AtomicLong(planSubmitNanos);
             AtomicLong planElapsedNanos = new AtomicLong();
+            AtomicLong planDoneNanos = new AtomicLong(planSubmitNanos);
+            AtomicBoolean workerStarted = new AtomicBoolean();
+            perf.recordPlanSubmitted(chunkKey, planSubmitNanos);
             CompletableFuture<ChunkTerrainPlanner.Plan> planFuture;
             if (USE_ASYNC_CHUNK_PLANNING) {
                 Executor planExecutor = (USE_DEDICATED_PLAN_POOL && CHUNK_PLAN_EXECUTOR != null)
                     ? CHUNK_PLAN_EXECUTOR : Util.backgroundExecutor();
                 planFuture = CompletableFuture.supplyAsync(
                     Util.wrapThreadWithTaskName("ukgeo_plan", () -> {
+                        workerStarted.set(true);
+                        long planStart = System.nanoTime();
+                        planStartNanos.set(planStart);
+                        perf.recordPlanStarted(chunkKey, planStart);
+                        TileCache.beginWaitScope();
+                        boolean ok = false;
                         try {
-                            long planStart = System.nanoTime();
-                            planStartNanos.set(planStart);
                             ChunkTerrainPlanner.Plan plan = ChunkTerrainPlanner.compute(this, data, noiseChunk);
-                            planElapsedNanos.set(System.nanoTime() - planStart);
+                            long done = System.nanoTime();
+                            planElapsedNanos.set(done - planStart);
+                            planDoneNanos.set(done);
+                            ok = true;
                             return plan;
                         } catch (IOException ex) {
                             throw new RuntimeException("Failed to plan UKGeo chunk " + noiseChunk.getPos(), ex);
+                        } finally {
+                            long blockedWait = TileCache.endWaitScope();
+                            perf.recordPlanFinished(chunkKey, ok, false, blockedWait);
                         }
                     }),
                     planExecutor
                 );
+                planFuture.whenComplete((plan, err) -> {
+                    if (err != null && !workerStarted.get()) {
+                        if (err instanceof CancellationException) {
+                            perf.recordPlanCancelledBeforeStart(chunkKey);
+                        } else {
+                            perf.queuedSubmitNanos.remove(chunkKey);
+                            perf.planFailed.increment();
+                        }
+                    }
+                });
             } else {
+                workerStarted.set(true);
+                long planStart = System.nanoTime();
+                planStartNanos.set(planStart);
+                perf.recordPlanStarted(chunkKey, planStart);
+                TileCache.beginWaitScope();
+                boolean ok = false;
                 try {
-                    long planStart = System.nanoTime();
-                    planStartNanos.set(planStart);
                     ChunkTerrainPlanner.Plan plan = ChunkTerrainPlanner.compute(this, data, noiseChunk);
-                    planElapsedNanos.set(System.nanoTime() - planStart);
+                    long done = System.nanoTime();
+                    planElapsedNanos.set(done - planStart);
+                    planDoneNanos.set(done);
+                    ok = true;
                     planFuture = CompletableFuture.completedFuture(plan);
                 } catch (IOException ex) {
                     CompletableFuture<ChunkTerrainPlanner.Plan> failed = new CompletableFuture<>();
                     failed.completeExceptionally(new RuntimeException("Failed to plan UKGeo chunk " + noiseChunk.getPos(), ex));
                     planFuture = failed;
+                } finally {
+                    long blockedWait = TileCache.endWaitScope();
+                    perf.recordPlanFinished(chunkKey, ok, false, blockedWait);
                 }
             }
             java.util.function.Function<ChunkTerrainPlanner.Plan, ChunkAccess> applyPlan = plan -> {
-                chunkPlans.put(noiseChunk.getPos().toLong(), plan);
-                trimChunkPlanMap(chunkPlans, noiseChunk.getPos());
                 long applyStartNanos = System.nanoTime();
+                long applyHandoffNanos = Math.max(0L, applyStartNanos - planDoneNanos.get());
+                chunkPlans.put(noiseChunk.getPos().toLong(), plan);
+                int trimmed = trimChunkPlanMap(chunkPlans, noiseChunk.getPos());
+                if (trimmed > 0) {
+                    perf.chunkPlansTrimmed.add(trimmed);
+                }
+                perf.recordPlanMapSizes(chunkPlans.size(), decorationWaterPlans.size());
                 ChunkTerrainPlanner.apply(plan, noiseChunk, caveMask);
-                long applyElapsedNanos = System.nanoTime() - applyStartNanos;
+                long applyEndNanos = System.nanoTime();
+                long applyElapsedNanos = applyEndNanos - applyStartNanos;
                 logTiming("fillFromNoise.apply", noiseChunk.getPos(), applyStartNanos);
-                long elapsedNanos = System.nanoTime() - fillStartNanos;
+                long elapsedNanos = applyEndNanos - fillStartNanos;
                 long planQueueNanos = Math.max(0L, planStartNanos.get() - planSubmitNanos);
-                PERF.recordFill(noiseChunk.getPos(), elapsedNanos, planQueueNanos, planElapsedNanos.get(), applyElapsedNanos);
-                PERF.maybeLog(noiseChunk.getPos());
+                perf.recordFill(
+                    noiseChunk.getPos(),
+                    elapsedNanos,
+                    baseWaitNanos,
+                    planQueueNanos,
+                    planElapsedNanos.get(),
+                    applyHandoffNanos,
+                    applyElapsedNanos,
+                    chebyshevToNearestPlayer(noiseChunk.getPos())
+                );
+                perf.maybeLog(noiseChunk.getPos(), DEBUG_PERF_SUMMARY, PERF_LOG_INTERVAL_CHUNKS);
                 logTiming("fillFromNoise.total", noiseChunk.getPos(), fillStartNanos);
                 logSlowFillBreakdown(noiseChunk.getPos(), fillStartNanos, planSubmitNanos, planStartNanos.get(), planElapsedNanos.get(), applyElapsedNanos, elapsedNanos);
                 logSlowTiming("fillFromNoise.total", noiseChunk.getPos(), elapsedNanos, SLOW_FILL_FROM_NOISE_WARN_MS);
@@ -652,6 +816,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             }
             return planFuture.thenApply(applyPlan);
         });
+        return resultFuture.whenComplete((c, err) ->
+            perf.recordStageEnd(initialPos, ChunkLifecycleMetrics.Stage.NOISE, fillStartNanos, System.nanoTime(), err == null)
+        );
     }
 
     private static ChunkTerrainPlanner.CaveMask caveMask(int delegateMinY, int delegateMaxY, boolean usingDelegate) {
@@ -740,7 +907,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         }
         int bankExtra = Math.max(1, RIVER_SHELF_REMOVAL_EXTRA_WIDTH);
         int searchRadius = riverSearchRadius(data) + bankExtra;
-        RiverDistance distance = nearestRiver(data, x, z, searchRadius, cache);
+        RiverDistance distance = nearestRiver(data, x, z, searchRadius, cache, RiverLookupCaller.COMPUTE_RIVER);
         int vegetationClass = vegetationClassAt(data, x, z, cache);
         double slope = localSurfaceSlope(heightWindow, x, z, originalSurfaceY, cache);
         int riverOrder = riverOrderValue(data, x, z, cache);
@@ -810,16 +977,40 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 return cached;
             }
         }
+        ChunkLifecycleMetrics.WaterPlanStats stats = activeWaterStats(cache);
         RiverShape shape;
         if (isEffectiveLakeCell(data, x, z, cache)) {
+            long branchStart = stats != null ? System.nanoTime() : 0L;
             int waterSurface = lakeWaterSurfaceY(data, heightWindow, x, z, originalSurfaceY, cache);
             int depth = lakeDepth(data, heightWindow, x, z, cache);
             shape = RiverShape.lakeBody(Math.max(minBuildY + 1, waterSurface - depth),
                 waterSurface, stillWaterFloorMaterial(depth));
+            if (stats != null) {
+                stats.waterBranchLakeCount++;
+                stats.waterBranchLakeNanos += Math.max(0L, System.nanoTime() - branchStart);
+            }
         } else {
+            long riverStart = stats != null ? System.nanoTime() : 0L;
             shape = computeRiverShape(data, heightWindow, x, z, originalSurfaceY, minBuildY, cache);
-            if (!shape.influenced()) {
+            long afterRiver = stats != null ? System.nanoTime() : 0L;
+            if (shape.influenced()) {
+                if (stats != null) {
+                    stats.waterBranchRiverCount++;
+                    stats.waterBranchRiverNanos += Math.max(0L, afterRiver - riverStart);
+                }
+            } else {
+                long bankStart = stats != null ? afterRiver : 0L;
                 shape = computeLakeBankShape(data, heightWindow, x, z, originalSurfaceY, minBuildY, vegetationClass, cache);
+                if (stats != null) {
+                    long end = System.nanoTime();
+                    if (shape.influenced()) {
+                        stats.waterBranchLakeBankCount++;
+                        stats.waterBranchLakeBankNanos += Math.max(0L, end - bankStart);
+                    } else {
+                        stats.waterBranchOtherCount++;
+                        stats.waterBranchOtherNanos += Math.max(0L, (afterRiver - riverStart) + (end - bankStart));
+                    }
+                }
             }
         }
         if (cache != null) {
@@ -972,7 +1163,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             }
             return false;
         }
-        RiverDistance seedRiver = nearestRiver(data, x, z, riverSearchRadius(data) + 2, cache);
+        RiverDistance seedRiver = nearestRiver(data, x, z, riverSearchRadius(data) + 2, cache, RiverLookupCaller.ARTIFACT);
         int seedHalfWidth = Math.max(riverWidenRadius, seedRiver.halfWidth());
         if (!seedRiver.found() || seedRiver.blocks() > seedHalfWidth + 2.0) {
             if (cache != null) {
@@ -1022,7 +1213,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             minZ = Math.min(minZ, cz);
             maxZ = Math.max(maxZ, cz);
 
-            RiverDistance river = nearestRiver(data, cx, cz, riverSearchRadius(data) + 2, cache);
+            RiverDistance river = nearestRiver(data, cx, cz, riverSearchRadius(data) + 2, cache, RiverLookupCaller.ARTIFACT);
             int halfWidth = Math.max(riverWidenRadius, river.halfWidth());
             maxHalfWidth = Math.max(maxHalfWidth, halfWidth);
             if (river.found() && river.blocks() <= halfWidth + 1.5) {
@@ -1209,6 +1400,13 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 return cached;
             }
         }
+        ChunkLifecycleMetrics.WaterPlanStats stats = activeWaterStats(cache);
+        if (stats != null) {
+            stats.lakeEdgeSearches++;
+            if (!isEffectiveLakeCell(data, x, z, cache)) {
+                stats.lakeEdgeDryCenterExits++;
+            }
+        }
         double bestDistanceSquared = Double.POSITIVE_INFINITY;
         int radiusSquared = radius * radius;
         for (int dz = -radius; dz <= radius; dz++) {
@@ -1216,6 +1414,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 int distanceSquared = dx * dx + dz * dz;
                 if (distanceSquared > radiusSquared) {
                     continue;
+                }
+                if (stats != null) {
+                    stats.lakeEdgeContainsCalls++;
                 }
                 if (isEffectiveLakeCell(data, x + dx, z + dz, cache)) {
                     continue;
@@ -1249,6 +1450,10 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     }
 
     private LakeDistance nearestEffectiveLake(RuntimeData data, HeightTileWindow heightWindow, int x, int z, int radius, WaterShapeCache cache) {
+        ChunkLifecycleMetrics.WaterPlanStats stats = activeWaterStats(cache);
+        if (stats != null) {
+            stats.lakeNearestSearches++;
+        }
         double bestDistanceSquared = Double.POSITIVE_INFINITY;
         int bestWaterSurfaceY = Integer.MIN_VALUE;
         int radiusSquared = radius * radius;
@@ -1257,6 +1462,13 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 int distanceSquared = dx * dx + dz * dz;
                 if (distanceSquared == 0 || distanceSquared > radiusSquared) {
                     continue;
+                }
+                if (stats != null) {
+                    stats.lakeNearestCandidates++;
+                    if (distanceSquared >= bestDistanceSquared) {
+                        stats.lakeNearestPrunedBeforeContains++;
+                    }
+                    stats.lakeNearestContainsCalls++;
                 }
                 int sampleX = x + dx;
                 int sampleZ = z + dz;
@@ -1445,17 +1657,30 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     }
 
     RiverSearchIndex buildRiverSearchIndex(RuntimeData data, int chunkMinX, int chunkMinZ) {
+        return buildRiverSearchIndex(data, chunkMinX, chunkMinZ, null);
+    }
+
+    RiverSearchIndex buildRiverSearchIndex(RuntimeData data, int chunkMinX, int chunkMinZ, ChunkLifecycleMetrics.WaterPlanStats stats) {
+        if (stats != null) {
+            stats.riverIndexRequests++;
+        }
         if (!ENABLE_RIVER_SEARCH_INDEX || data.riverLayer == null) {
+            if (stats != null) {
+                stats.riverIndexSkipped++;
+            }
             return RiverSearchIndex.empty();
         }
+        long startNanos = stats != null ? System.nanoTime() : 0L;
         int radius = LAKE_ARTIFACT_SCAN_RADIUS + riverSearchRadius(data) + 2;
         int minX = chunkMinX - radius;
         int maxX = chunkMinX + 15 + radius;
         int minZ = chunkMinZ - radius;
         int maxZ = chunkMinZ + 15 + radius;
+        long probes = 0L;
         ArrayList<RiverSample> samples = new ArrayList<>();
         for (int z = minZ; z <= maxZ; z++) {
             for (int x = minX; x <= maxX; x++) {
+                probes++;
                 int score = data.riverLayer.sampleOrDefault(x, z, 0);
                 if (score <= 0) {
                     continue;
@@ -1464,7 +1689,26 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 samples.add(new RiverSample(x, z, score, halfWidth));
             }
         }
+        if (stats != null) {
+            stats.riverIndexBuilt++;
+            if (!samples.isEmpty()) {
+                stats.riverIndexNonEmpty++;
+            }
+            stats.riverIndexMaskProbes += probes;
+            stats.riverIndexSamples += samples.size();
+            stats.riverIndexNanos += Math.max(0L, System.nanoTime() - startNanos);
+        }
         return samples.isEmpty() ? RiverSearchIndex.empty() : new RiverSearchIndex(minX, maxX, minZ, maxZ, samples);
+    }
+
+    private static ChunkLifecycleMetrics.WaterPlanStats activeWaterStats(WaterShapeCache cache) {
+        if (!TileIoMetrics.ENABLED) {
+            return null;
+        }
+        if (cache != null && cache.stats != null) {
+            return cache.stats;
+        }
+        return WaterPlanStatsScope.current();
     }
 
     private int riverHalfWidthValue(RuntimeData data, int x, int z, WaterShapeCache cache) {
@@ -1564,6 +1808,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
 
     static final class WaterShapeCache {
         private final RiverSearchIndex riverSearchIndex;
+        private final ChunkLifecycleMetrics.WaterPlanStats stats;
         private final Map<Long, RiverShape> shapes = new HashMap<>();
         private final Map<Long, Integer> lakeDepths = new HashMap<>();
         private final Map<Long, Integer> riverDepths = new HashMap<>();
@@ -1585,7 +1830,12 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         }
 
         WaterShapeCache(RiverSearchIndex riverSearchIndex) {
+            this(riverSearchIndex, null);
+        }
+
+        WaterShapeCache(RiverSearchIndex riverSearchIndex, ChunkLifecycleMetrics.WaterPlanStats stats) {
             this.riverSearchIndex = riverSearchIndex == null ? RiverSearchIndex.empty() : riverSearchIndex;
+            this.stats = stats;
         }
     }
 
@@ -1745,7 +1995,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 int regionRz = Math.floorDiv(pos.z, ORE_REGION_CHUNK_SIZE);
                 OriginChunkList indexed = ORE_REGION_INDEX.get(new OreRegionKey(regionRx, regionRz, ore.name()));
                 if (indexed != null) {
-                    PERF.recordOreIndexHit();
+                    perf.recordOreIndexHit();
                     long[] origins = indexed.snapshot();
                     for (long packed : origins) {
                         int originChunkX = unpackOriginChunkX(packed);
@@ -1771,11 +2021,12 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                             originChunkZ,
                             bandMin,
                             bandMax,
-                            mineralVeinOre
+                            mineralVeinOre,
+                            perf
                         );
                     }
                 } else {
-                    PERF.recordOreIndexMiss();
+                    perf.recordOreIndexMiss();
                 }
             }
             for (int dz = -reach; dz <= reach; dz++) {
@@ -1810,7 +2061,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                         originChunkZ,
                         bandMin,
                         bandMax,
-                        mineralVeinOre
+                        mineralVeinOre,
+                        perf
                     );
                 }
             }
@@ -1859,9 +2111,10 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         int originChunkZ,
         int bandMin,
         int bandMax,
-        boolean mineralVein
+        boolean mineralVein,
+        ChunkLifecycleMetrics perf
     ) {
-        OreSliceBag bag = oreSliceBagForOrigin(ore, scoreLayer, chunk, originChunkX, originChunkZ, bandMin, bandMax, mineralVein);
+        OreSliceBag bag = oreSliceBagForOrigin(ore, scoreLayer, chunk, originChunkX, originChunkZ, bandMin, bandMax, mineralVein, perf);
         if (bag.isEmpty()) {
             return 0;
         }
@@ -1900,27 +2153,28 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         int originChunkZ,
         int bandMin,
         int bandMax,
-        boolean mineralVein
+        boolean mineralVein,
+        ChunkLifecycleMetrics perf
     ) {
         if (isRememberedEmptyOrigin(originChunkX, originChunkZ, ore.name())) {
-            PERF.recordSliceBagHit();
+            if (perf != null) perf.recordSliceBagHit();
             return EMPTY_ORE_SLICE_BAG;
         }
         OriginOreKey key = new OriginOreKey(originChunkX, originChunkZ, ore.name());
         OreSliceBag cached = ORE_SLICE_BAG_CACHE.get(key);
         if (cached != null) {
-            PERF.recordSliceBagHit();
+            if (perf != null) perf.recordSliceBagHit();
             return cached;
         }
-        PERF.recordSliceBagMiss();
-        OreSliceBag built = buildOreSliceBag(ore, scoreLayer, level, originChunkX, originChunkZ, bandMin, bandMax, mineralVein);
+        if (perf != null) perf.recordSliceBagMiss();
+        OreSliceBag built = buildOreSliceBag(ore, scoreLayer, level, originChunkX, originChunkZ, bandMin, bandMax, mineralVein, perf);
         if (built.isEmpty()) {
-            registerOreSliceBagOrigin(key, built);
+            registerOreSliceBagOrigin(key, built, perf);
             return EMPTY_ORE_SLICE_BAG;
         }
         OreSliceBag existing = ORE_SLICE_BAG_CACHE.putIfAbsent(key, built);
         if (existing == null) {
-            registerOreSliceBagOrigin(key, built);
+            registerOreSliceBagOrigin(key, built, perf);
             return built;
         }
         return existing;
@@ -1934,9 +2188,10 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         int originChunkZ,
         int bandMin,
         int bandMax,
-        boolean mineralVein
+        boolean mineralVein,
+        ChunkLifecycleMetrics perf
     ) {
-        VeinPlan[] plans = oreVeinPlansForOrigin(ore, scoreLayer, level, originChunkX, originChunkZ, bandMin, bandMax, mineralVein);
+        VeinPlan[] plans = oreVeinPlansForOrigin(ore, scoreLayer, level, originChunkX, originChunkZ, bandMin, bandMax, mineralVein, perf);
         if (plans.length == 0) {
             return EMPTY_ORE_SLICE_BAG;
         }
@@ -1960,19 +2215,20 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         int originChunkZ,
         int bandMin,
         int bandMax,
-        boolean mineralVein
+        boolean mineralVein,
+        ChunkLifecycleMetrics perf
     ) {
         if (isRememberedEmptyOrigin(originChunkX, originChunkZ, ore.name())) {
-            PERF.recordVeinPlanHit();
+            if (perf != null) perf.recordVeinPlanHit();
             return NO_ORE_VEIN_PLANS;
         }
         OriginOreKey key = new OriginOreKey(originChunkX, originChunkZ, ore.name());
         VeinPlan[] cached = ORE_VEIN_PLAN_CACHE.get(key);
         if (cached != null) {
-            PERF.recordVeinPlanHit();
+            if (perf != null) perf.recordVeinPlanHit();
             return cached;
         }
-        PERF.recordVeinPlanMiss();
+        if (perf != null) perf.recordVeinPlanMiss();
         VeinPlan[] built = buildOreVeinPlans(ore, scoreLayer, level, originChunkX, originChunkZ, bandMin, bandMax, mineralVein);
         // Empty plans share the sticky set with SliceBag — do not fill BoundedCache with NO_ORE_VEIN_PLANS.
         if (built.length == 0) {
@@ -2074,10 +2330,10 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         return (long) dx * dx + (long) dz * dz <= (long) limit * limit;
     }
 
-    private static void registerOreSliceBagOrigin(OriginOreKey key, OreSliceBag bag) {
+    private static void registerOreSliceBagOrigin(OriginOreKey key, OreSliceBag bag, ChunkLifecycleMetrics perf) {
         if (bag.isEmpty()) {
             if (rememberEmptyOrigin(key.originChunkX(), key.originChunkZ(), key.oreName())) {
-                PERF.recordOreIndexNegHit(); // once per newly remembered empty origin
+                if (perf != null) perf.recordOreIndexNegHit(); // once per newly remembered empty origin
             }
             return;
         }
@@ -2384,10 +2640,14 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     }
 
     private RiverDistance nearestRiver(RuntimeData data, int x, int z, int radius) {
-        return nearestRiver(data, x, z, radius, null);
+        return nearestRiver(data, x, z, radius, null, RiverLookupCaller.DEBUG_OR_SAMPLE);
     }
 
     private RiverDistance nearestRiver(RuntimeData data, int x, int z, int radius, WaterShapeCache cache) {
+        return nearestRiver(data, x, z, radius, cache, RiverLookupCaller.DEBUG_OR_SAMPLE);
+    }
+
+    private RiverDistance nearestRiver(RuntimeData data, int x, int z, int radius, WaterShapeCache cache, RiverLookupCaller caller) {
         NearestRiverKey key = new NearestRiverKey(x, z, radius);
         if (cache != null) {
             RiverDistance cached = cache.nearestRivers.get(key);
@@ -2395,16 +2655,24 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 return cached;
             }
         }
-        if (data.riverDistanceLayer != null && data.riverNearestHalfWidthLayer != null) {
+        ChunkLifecycleMetrics.WaterPlanStats stats = activeWaterStats(cache);
+        boolean missingLayers = data.riverDistanceLayer == null || data.riverNearestHalfWidthLayer == null;
+        if (!missingLayers) {
             int code = data.riverDistanceLayer.sampleOrDefault(x, z, 255);
             if (code < 255) {
                 double blocks = code * 0.5;
+                if (stats != null) {
+                    stats.riverFiniteHits++;
+                }
                 RiverDistance result;
                 if (blocks > radius) {
+                    if (stats != null) {
+                        stats.riverFiniteOutOfRadius++;
+                    }
                     result = RiverDistance.none();
                 } else {
                     int nearestHw = data.riverNearestHalfWidthLayer.sampleOrDefault(x, z, 0);
-                    int[] nearest = nearestRiverMaskCell(data, x, z, blocks, cache);
+                    int[] nearest = nearestRiverMaskCell(data, x, z, blocks, cache, stats);
                     result = new RiverDistance(blocks, 255, nearestHw, nearest[0], nearest[1]);
                 }
                 if (cache != null) {
@@ -2413,6 +2681,21 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 return result;
             }
             // code >= 255 / out-of-range: fall through to mask scan so outer bank columns still conform.
+        }
+        if (stats != null) {
+            stats.riverFallbackCalls++;
+            if (missingLayers) {
+                stats.riverFallbackMissingLayers++;
+            } else {
+                stats.riverFallbackSentinel255++;
+            }
+            if (caller == RiverLookupCaller.COMPUTE_RIVER) {
+                stats.riverFallbackCallerComputeRiver++;
+            } else if (caller == RiverLookupCaller.ARTIFACT) {
+                stats.riverFallbackCallerArtifact++;
+            } else {
+                stats.riverFallbackCallerDebugOrSample++;
+            }
         }
         int bestDistanceSquared = Integer.MAX_VALUE;
         int bestScore = 0;
@@ -2423,6 +2706,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         int radiusSquared = radius * radius;
         int directScanCost = Math.max(1, radius * radius * 3);
         if (!riverSearchIndex.isEmpty() && riverSearchIndex.covers(x, z, radius) && riverSearchIndex.sampleCount() <= directScanCost) {
+            if (stats != null) {
+                stats.riverFallbackIndexUsed++;
+            }
             for (RiverSample sample : riverSearchIndex.samples) {
                 int dx = sample.x() - x;
                 int dz = sample.z() - z;
@@ -2445,6 +2731,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 cache.nearestRivers.put(key, result);
             }
             return result;
+        }
+        if (stats != null) {
+            stats.riverFallbackDirectScan++;
         }
         for (int dz = -radius; dz <= radius; dz++) {
             for (int dx = -radius; dx <= radius; dx++) {
@@ -2478,7 +2767,11 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
      * Resolve the nearest river-mask cell for distance-layer queries. On-mask → (x,z);
      * otherwise search within {@code ceil(blocks)+2} for the closest {@code riverLayer>0} cell.
      */
-    private int[] nearestRiverMaskCell(RuntimeData data, int x, int z, double blocks, WaterShapeCache cache) {
+    private int[] nearestRiverMaskCell(RuntimeData data, int x, int z, double blocks, WaterShapeCache cache, ChunkLifecycleMetrics.WaterPlanStats stats) {
+        if (stats != null) {
+            stats.riverFiniteMaskCoordScans++;
+            stats.riverFiniteMaskCoordProbes++;
+        }
         if (riverLayerValue(data, x, z, cache) > 0) {
             return new int[] {x, z};
         }
@@ -2493,6 +2786,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 int distanceSquared = dx * dx + dz * dz;
                 if (distanceSquared > radiusSquared || distanceSquared >= bestDistanceSquared) {
                     continue;
+                }
+                if (stats != null) {
+                    stats.riverFiniteMaskCoordProbes++;
                 }
                 if (riverLayerValue(data, x + dx, z + dz, cache) <= 0) {
                     continue;
@@ -2724,7 +3020,12 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         if (rawSurfaceY <= seaLevelY) {
             return rawSurfaceY;
         }
+        ChunkLifecycleMetrics.WaterPlanStats stats = activeWaterStats(cache);
+        long startNanos = stats != null ? System.nanoTime() : 0L;
         Optional<WaterDistance> nearestWater = nearestHeightWater(heightWindow, x, z, WATER_EDGE_SMOOTHING_RADIUS, cache);
+        if (stats != null) {
+            stats.shoreSmoothNanos += Math.max(0L, System.nanoTime() - startNanos);
+        }
         if (nearestWater.isEmpty()) {
             return rawSurfaceY;
         }
@@ -2736,8 +3037,13 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     }
 
     private int waterFloorY(RuntimeData data, HeightTileWindow heightWindow, int x, int z, int deepFloorY, WaterShapeCache cache) {
+        ChunkLifecycleMetrics.WaterPlanStats stats = activeWaterStats(cache);
+        long startNanos = stats != null ? System.nanoTime() : 0L;
         int targetDeepFloorY = Math.min(deepFloorY, oceanDeepFloorY());
         Optional<LandDistance> nearestLand = nearestHeightLand(heightWindow, x, z, OCEAN_FLOOR_SLOPE_RADIUS, OCEAN_FLOOR_SLOPE_SAMPLE_STEP, true, cache);
+        if (stats != null) {
+            stats.oceanFloorSlopeNanos += Math.max(0L, System.nanoTime() - startNanos);
+        }
         if (nearestLand.isEmpty()) {
             return targetDeepFloorY;
         }
@@ -2783,10 +3089,12 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 return cached;
             }
         }
+        ChunkLifecycleMetrics.WaterPlanStats stats = activeWaterStats(cache);
         double bestDistanceSquared = Double.POSITIVE_INFINITY;
         int bestDx = 0;
         int bestDz = 0;
         int radiusSquared = radius * radius;
+        long probes = 0L;
 
         for (int dz = -radius; dz <= radius; dz += step) {
             for (int dx = -radius; dx <= radius; dx += step) {
@@ -2794,6 +3102,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 if (distanceSquared > radiusSquared) {
                     continue;
                 }
+                probes++;
                 int sample = sampleDecimetresOrNodata(heightWindow, x + dx, z + dz);
                 boolean matches = water ? (sample == R16HeightTileLayer.NODATA || sample <= 0) : (sample != R16HeightTileLayer.NODATA && sample > 0);
                 if (!matches) {
@@ -2808,6 +3117,13 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         }
 
         if (Double.isInfinite(bestDistanceSquared)) {
+            if (stats != null) {
+                if (water) {
+                    stats.shoreSmoothProbes += probes;
+                } else {
+                    stats.oceanSlopeProbes += probes;
+                }
+            }
             Optional<DistanceSample> result = Optional.empty();
             if (cacheKey != null) {
                 cache.heightDistances.put(cacheKey, result);
@@ -2815,7 +3131,15 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             return result;
         }
 
+        long refineProbes = 0L;
         if (refine && step > 1) {
+            if (stats != null) {
+                if (water) {
+                    stats.shoreSmoothRefines++;
+                } else {
+                    stats.oceanSlopeRefines++;
+                }
+            }
             int minDx = Math.max(-radius, bestDx - step);
             int maxDx = Math.min(radius, bestDx + step);
             int minDz = Math.max(-radius, bestDz - step);
@@ -2826,6 +3150,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                     if (distanceSquared > radiusSquared) {
                         continue;
                     }
+                    refineProbes++;
                     int sample = sampleDecimetresOrNodata(heightWindow, x + dx, z + dz);
                     boolean matches = water ? (sample == R16HeightTileLayer.NODATA || sample <= 0) : (sample != R16HeightTileLayer.NODATA && sample > 0);
                     if (!matches) {
@@ -2835,6 +3160,14 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                         bestDistanceSquared = distanceSquared;
                     }
                 }
+            }
+        }
+
+        if (stats != null) {
+            if (water) {
+                stats.shoreSmoothProbes += probes + refineProbes;
+            } else {
+                stats.oceanSlopeProbes += probes + refineProbes;
             }
         }
 
@@ -3092,7 +3425,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 return null;
             }
             attemptedDataLoad = true;
-            Path root = UkGeoConfig.dataRoot(Path.of(".").toAbsolutePath().normalize());
+            Path root = explicitDataRoot != null
+                ? explicitDataRoot
+                : UkGeoConfig.dataRoot(Path.of(".").toAbsolutePath().normalize());
             try {
                 TileManifest manifest = TileManifest.load(root);
                 Map<String, U8OreTileLayer> layers = new HashMap<>();
@@ -3243,7 +3578,141 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     }
 
     String dumpPerfSummary() {
-        return PERF.dump();
+        perf.updateRates(System.nanoTime());
+        UkGeoVegetationBiomeSource ukBiome = biomeSource instanceof UkGeoVegetationBiomeSource b ? b : null;
+        return perf.dumpCompact(
+            ORE_EMPTY_ORIGINS.size(),
+            MAX_ORE_EMPTY_ORIGIN_CACHE,
+            CHUNK_PLAN_EXECUTOR,
+            null,
+            ukBiome,
+            FULL_BIOME_DECORATION_RUNTIME_DISABLED.get(),
+            USE_ASYNC_CHUNK_PLANNING,
+            USE_DEDICATED_PLAN_POOL,
+            TileIoMetrics.ENABLED
+        );
+    }
+
+    String dumpLifecycleSummary() {
+        return perf.dumpLifecycle();
+    }
+
+    String dumpDetailedPerfSummary() {
+        UkGeoVegetationBiomeSource ukBiome = biomeSource instanceof UkGeoVegetationBiomeSource b ? b : null;
+        return perf.dumpDetailed(ukBiome, lakeSurface, tileCacheSummary());
+    }
+
+    void resetPerfMetrics() {
+        perf.reset();
+        TileIoMetrics.reset();
+        if (lakeSurface != null) {
+            lakeSurface.resetMetrics();
+        }
+        if (biomeSource instanceof UkGeoVegetationBiomeSource b) {
+            b.resetPerfMetrics();
+        }
+        RuntimeData d = runtimeData;
+        if (d != null) {
+            if (d.height != null) d.height.resetCacheStats();
+            if (d.surfaceLayer != null) d.surfaceLayer.resetCacheStats();
+            if (d.vegetationLayer != null) d.vegetationLayer.resetCacheStats();
+            if (d.biomeRegionLayer != null) d.biomeRegionLayer.resetCacheStats();
+            if (d.riverLayer != null) d.riverLayer.resetCacheStats();
+            if (d.riverOrderLayer != null) d.riverOrderLayer.resetCacheStats();
+            if (d.riverHalfWidthLayer != null) d.riverHalfWidthLayer.resetCacheStats();
+            if (d.riverDistanceLayer != null) d.riverDistanceLayer.resetCacheStats();
+            if (d.riverNearestHalfWidthLayer != null) d.riverNearestHalfWidthLayer.resetCacheStats();
+            if (d.riverReachIdLayer != null) d.riverReachIdLayer.resetCacheStats();
+            if (d.riverStationIdLayer != null) d.riverStationIdLayer.resetCacheStats();
+            if (d.riverWaterYLayer != null) d.riverWaterYLayer.resetCacheStats();
+            if (d.riverFlowAzimuthLayer != null) d.riverFlowAzimuthLayer.resetCacheStats();
+            for (U8OreTileLayer layer : d.oreLayers.values()) {
+                layer.resetCacheStats();
+            }
+        }
+    }
+
+    void samplePerfTick(long nowNanos) {
+        perf.sampleQueueState(nowNanos);
+    }
+
+    void recordPrefetchTicket(ChunkPos pos, long nowNanos) {
+        perf.recordPrefetchTicket(pos, nowNanos);
+    }
+
+    void recordChunkFullPromotion(ChunkPos pos, long nowNanos) {
+        perf.recordInstantStage(pos, ChunkLifecycleMetrics.Stage.FULL, nowNanos);
+    }
+
+    void recordChunkPacketQueued(ChunkPos pos, long nowNanos) {
+        perf.recordInstantStage(pos, ChunkLifecycleMetrics.Stage.PACKET_QUEUED, nowNanos);
+    }
+
+    void recordChunkPacketSent(ChunkPos pos, long nowNanos) {
+        perf.recordInstantStage(pos, ChunkLifecycleMetrics.Stage.PACKET_SENT, nowNanos);
+    }
+
+    private String tileCacheSummary() {
+        RuntimeData d = runtimeData;
+        if (d == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        appendCacheSnapshot(sb, "height", d.height == null ? null : d.height.cacheSnapshot());
+        appendCacheSnapshot(sb, "surface", d.surfaceLayer == null ? null : d.surfaceLayer.cacheSnapshot());
+        appendCacheSnapshot(sb, "veg", d.vegetationLayer == null ? null : d.vegetationLayer.cacheSnapshot());
+        appendCacheSnapshot(sb, "biomeReg", d.biomeRegionLayer == null ? null : d.biomeRegionLayer.cacheSnapshot());
+        appendCacheSnapshot(sb, "rivers", d.riverLayer == null ? null : d.riverLayer.cacheSnapshot());
+        appendCacheSnapshot(sb, "riverDist", d.riverDistanceLayer == null ? null : d.riverDistanceLayer.cacheSnapshot());
+        appendCacheSnapshot(sb, "riverNearHw", d.riverNearestHalfWidthLayer == null ? null : d.riverNearestHalfWidthLayer.cacheSnapshot());
+        appendCacheSnapshot(sb, "riverHw", d.riverHalfWidthLayer == null ? null : d.riverHalfWidthLayer.cacheSnapshot());
+        appendCacheSnapshot(sb, "riverOrd", d.riverOrderLayer == null ? null : d.riverOrderLayer.cacheSnapshot());
+        appendCacheSnapshot(sb, "riverReach", d.riverReachIdLayer == null ? null : d.riverReachIdLayer.cacheSnapshot());
+        appendCacheSnapshot(sb, "riverStat", d.riverStationIdLayer == null ? null : d.riverStationIdLayer.cacheSnapshot());
+        appendCacheSnapshot(sb, "riverWy", d.riverWaterYLayer == null ? null : d.riverWaterYLayer.cacheSnapshot());
+        appendCacheSnapshot(sb, "riverAz", d.riverFlowAzimuthLayer == null ? null : d.riverFlowAzimuthLayer.cacheSnapshot());
+        if (!d.oreLayers.isEmpty()) {
+            long oreHits = 0L;
+            long oreMisses = 0L;
+            long oreWaits = 0L;
+            long oreWaitNanos = 0L;
+            long oreLoadNanos = 0L;
+            int oreEntries = 0;
+            for (U8OreTileLayer layer : d.oreLayers.values()) {
+                TileCache.Snapshot s = layer.cacheSnapshot();
+                oreHits += s.hits();
+                oreMisses += s.misses();
+                oreWaits += s.inFlightWaits();
+                oreWaitNanos += s.inFlightWaitNanos();
+                oreLoadNanos += s.loadNanos();
+                oreEntries += s.entries();
+            }
+            if (!sb.isEmpty()) sb.append(", ");
+            sb.append("ores={entries=").append(oreEntries)
+              .append(",hits=").append(oreHits)
+              .append(",misses=").append(oreMisses)
+              .append(",waits=").append(oreWaits)
+              .append(",waitMs=").append(String.format("%.3f", oreWaitNanos / 1_000_000.0))
+              .append(",loadMs=").append(String.format("%.3f", oreLoadNanos / 1_000_000.0))
+              .append("}");
+        }
+        return sb.toString();
+    }
+
+    private static void appendCacheSnapshot(StringBuilder sb, String name, TileCache.Snapshot s) {
+        if (s == null) {
+            return;
+        }
+        if (!sb.isEmpty()) {
+            sb.append(", ");
+        }
+        sb.append(name).append("={sz=").append(s.entries()).append("/").append(s.maxEntries())
+          .append(",hits=").append(s.hits())
+          .append(",miss=").append(s.misses())
+          .append(",waits=").append(s.inFlightWaits())
+          .append(",waitMs=").append(String.format("%.3f", s.inFlightWaitNanos() / 1_000_000.0))
+          .append(",loadMs=").append(String.format("%.3f", s.loadNanos() / 1_000_000.0))
+          .append(",evict=").append(s.evictions()).append("}");
     }
 
     /** Clears ore vein / empty-origin / region-index caches used during bulk pregen. Safe to call mid-run after Chunky pause. */
@@ -3272,7 +3741,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         long orePlanningNanos,
         long totalPlanNanos
     ) {
-        PERF.recordPlanStages(heightWindowNanos, surfaceGridNanos, waterPlanningNanos, orePlanningNanos, totalPlanNanos);
+        perf.recordPlanStages(heightWindowNanos, surfaceGridNanos, waterPlanningNanos, orePlanningNanos, totalPlanNanos);
     }
 
     public int sampleRiverHalfWidth(int x, int z) {
@@ -3467,58 +3936,84 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     @Override
     public void buildSurface(WorldGenRegion level, StructureManager structureManager, RandomState random, ChunkAccess chunk) {
         long startNanos = System.nanoTime();
-        ChunkTerrainPlanner.Plan plan = chunkPlans.remove(chunk.getPos().toLong());
-        if (plan != null) {
-            decorationWaterPlans.put(chunk.getPos().toLong(), plan);
-            trimChunkPlanMap(decorationWaterPlans, chunk.getPos());
-            if (CLEAN_PLANNED_DELEGATE_FLUIDS) {
+        ChunkPos pos = chunk.getPos();
+        perf.recordStageStart(pos, ChunkLifecycleMetrics.Stage.SURFACE, startNanos);
+        boolean detailed = TileIoMetrics.ENABLED;
+        boolean success = false;
+        try {
+            ChunkTerrainPlanner.Plan plan = chunkPlans.remove(pos.toLong());
+            if (plan != null) {
+                perf.surfacePlanHits.increment();
+                decorationWaterPlans.put(pos.toLong(), plan);
+                int trimmed = trimChunkPlanMap(decorationWaterPlans, pos);
+                if (trimmed > 0) {
+                    perf.decorationPlansTrimmed.add(trimmed);
+                }
+                perf.recordPlanMapSizes(chunkPlans.size(), decorationWaterPlans.size());
+                if (CLEAN_PLANNED_DELEGATE_FLUIDS) {
+                    long removeFluidsStartNanos = System.nanoTime();
+                    removeDelegateCaveFluids(chunk, plan, false);
+                    logTiming("removeDelegateCaveFluids(plan)", pos, removeFluidsStartNanos);
+                }
+                long waterTicksStartNanos = System.nanoTime();
+                scheduleWaterTicks(level, chunk, plan);
+                if (detailed) perf.surfaceWaterTicksNanos.add(Math.max(0L, System.nanoTime() - waterTicksStartNanos));
+                logTiming("scheduleWaterTicks(plan)", pos, waterTicksStartNanos);
+                long primeStartNanos = System.nanoTime();
+                primeGenerationHeightmaps(chunk);
+                if (detailed) perf.surfaceHeightmapPrimeNanos.add(Math.max(0L, System.nanoTime() - primeStartNanos));
+                logTiming("primeGenerationHeightmaps.beforeSurfaceFeatures", pos, primeStartNanos);
+            } else {
+                perf.surfacePlanMisses.increment();
                 long removeFluidsStartNanos = System.nanoTime();
-                removeDelegateCaveFluids(chunk, plan, false);
-                logTiming("removeDelegateCaveFluids(plan)", chunk.getPos(), removeFluidsStartNanos);
+                removeDelegateCaveFluids(chunk);
+                logTiming("removeDelegateCaveFluids(fallback)", pos, removeFluidsStartNanos);
+                long primeStartNanos = System.nanoTime();
+                primeGenerationHeightmaps(chunk);
+                if (detailed) perf.surfaceHeightmapPrimeNanos.add(Math.max(0L, System.nanoTime() - primeStartNanos));
+                logTiming("primeGenerationHeightmaps.afterFallbackFluids", pos, primeStartNanos);
+                long waterTicksStartNanos = System.nanoTime();
+                scheduleWaterTicks(level, chunk);
+                if (detailed) perf.surfaceWaterTicksNanos.add(Math.max(0L, System.nanoTime() - waterTicksStartNanos));
+                logTiming("scheduleWaterTicks(fallback)", pos, waterTicksStartNanos);
             }
-            long waterTicksStartNanos = System.nanoTime();
-            scheduleWaterTicks(level, chunk, plan);
-            logTiming("scheduleWaterTicks(plan)", chunk.getPos(), waterTicksStartNanos);
+            long snowPlaceStartNanos = System.nanoTime();
+            placeHighAltitudeSnowAndIce(chunk);
+            if (detailed) perf.surfaceSnowIceNanos.add(Math.max(0L, System.nanoTime() - snowPlaceStartNanos));
+            logTiming("placeHighAltitudeSnowAndIce", pos, snowPlaceStartNanos);
+            long snowRemoveStartNanos = System.nanoTime();
+            removeSnowAndIceBelowMinY(chunk);
+            if (detailed) perf.surfaceSnowIceNanos.add(Math.max(0L, System.nanoTime() - snowRemoveStartNanos));
+            logTiming("removeSnowAndIceBelowMinY", pos, snowRemoveStartNanos);
+            if (plan != null) {
+                long enforceStart = detailed ? System.nanoTime() : 0L;
+                ChunkTerrainPlanner.enforceWaterColumns(plan, chunk);
+                if (detailed) perf.surfaceEnforceWaterNanos.add(Math.max(0L, System.nanoTime() - enforceStart));
+            }
+            long caveFluidTickStartNanos = System.nanoTime();
+            scheduleChunkFluidBoundaryTicks(level, chunk);
+            logTiming("scheduleChunkFluidBoundaryTicks", pos, caveFluidTickStartNanos);
             long primeStartNanos = System.nanoTime();
             primeGenerationHeightmaps(chunk);
-            logTiming("primeGenerationHeightmaps.beforeSurfaceFeatures", chunk.getPos(), primeStartNanos);
-        } else {
-            long removeFluidsStartNanos = System.nanoTime();
-            removeDelegateCaveFluids(chunk);
-            logTiming("removeDelegateCaveFluids(fallback)", chunk.getPos(), removeFluidsStartNanos);
-            long primeStartNanos = System.nanoTime();
-            primeGenerationHeightmaps(chunk);
-            logTiming("primeGenerationHeightmaps.afterFallbackFluids", chunk.getPos(), primeStartNanos);
-            long waterTicksStartNanos = System.nanoTime();
-            scheduleWaterTicks(level, chunk);
-            logTiming("scheduleWaterTicks(fallback)", chunk.getPos(), waterTicksStartNanos);
+            if (detailed) perf.surfaceHeightmapPrimeNanos.add(Math.max(0L, System.nanoTime() - primeStartNanos));
+            logTiming("primeGenerationHeightmaps.finalBuildSurface", pos, primeStartNanos);
+            long oilStartNanos = System.nanoTime();
+            planCreateDieselGeneratorsOil(level.getLevel(), pos);
+            logTiming("planCreateDieselGeneratorsOil", pos, oilStartNanos);
+            logTiming("buildSurface.total", pos, startNanos);
+            success = true;
+        } finally {
+            perf.recordStageEnd(pos, ChunkLifecycleMetrics.Stage.SURFACE, startNanos, System.nanoTime(), success);
         }
-        long snowPlaceStartNanos = System.nanoTime();
-        placeHighAltitudeSnowAndIce(chunk);
-        logTiming("placeHighAltitudeSnowAndIce", chunk.getPos(), snowPlaceStartNanos);
-        long snowRemoveStartNanos = System.nanoTime();
-        removeSnowAndIceBelowMinY(chunk);
-        logTiming("removeSnowAndIceBelowMinY", chunk.getPos(), snowRemoveStartNanos);
-        if (plan != null) {
-            ChunkTerrainPlanner.enforceWaterColumns(plan, chunk);
-        }
-        long caveFluidTickStartNanos = System.nanoTime();
-        scheduleChunkFluidBoundaryTicks(level, chunk);
-        logTiming("scheduleChunkFluidBoundaryTicks", chunk.getPos(), caveFluidTickStartNanos);
-        long primeStartNanos = System.nanoTime();
-        primeGenerationHeightmaps(chunk);
-        logTiming("primeGenerationHeightmaps.finalBuildSurface", chunk.getPos(), primeStartNanos);
-        long oilStartNanos = System.nanoTime();
-        planCreateDieselGeneratorsOil(level.getLevel(), chunk.getPos());
-        logTiming("planCreateDieselGeneratorsOil", chunk.getPos(), oilStartNanos);
-        logTiming("buildSurface.total", chunk.getPos(), startNanos);
     }
 
     @Override
     public void applyBiomeDecoration(WorldGenLevel level, ChunkAccess chunk, StructureManager structureManager) {
         long startNanos = System.nanoTime();
         ChunkPos chunkPos = chunk.getPos();
-
+        perf.recordStageStart(chunkPos, ChunkLifecycleMetrics.Stage.FEATURES, startNanos);
+        boolean success = false;
+        try {
         logDecorationConfigOnce();
 
         /*
@@ -3529,6 +4024,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
          */
         ChunkTerrainPlanner.Plan plan = decorationWaterPlans.remove(chunkPos.toLong());
         if (plan != null) {
+            perf.decorationPlanHits.increment();
             ChunkTerrainPlanner.enforceWaterColumns(plan, chunk);
             long primeStartNanos = System.nanoTime();
             primeGenerationHeightmaps(chunk);
@@ -3537,6 +4033,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             placeVegetation(chunk, plan);
             logTiming("placeVegetation(plan.preDecoration)", chunk.getPos(), vegetationStartNanos);
         } else {
+            perf.decorationPlanMisses.increment();
             long vegetationStartNanos = System.nanoTime();
             placeVegetation(chunk);
             logTiming("placeVegetation(fallback.preDecoration)", chunk.getPos(), vegetationStartNanos);
@@ -3580,7 +4077,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 int remaining = ACTIVE_FULL_BIOME_DECORATIONS.decrementAndGet();
                 long elapsedNanos = System.nanoTime() - biomeFeatureStartNanos;
                 long elapsedMs = elapsedNanos / 1_000_000L;
-                PERF.recordFullDecoration(elapsedNanos);
+                perf.recordFullDecoration(elapsedNanos);
                 if (elapsedMs >= SLOW_BIOME_DECORATION_WARN_MS) {
                     UkGeoMod.LOGGER.warn(
                         "UKGeo full biome decoration SLOW chunk={} elapsed={}ms thread={} remainingActive={} threshold={}ms",
@@ -3621,12 +4118,12 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             long ancientCityCleanupStartNanos = System.nanoTime();
             cleanupBuriedAncientCityAir(chunk);
             long ancientElapsed = System.nanoTime() - ancientCityCleanupStartNanos;
-            PERF.recordAncientCleanup(ancientElapsed);
+            perf.recordAncientCleanup(ancientElapsed);
             logTiming("cleanupBuriedAncientCityAir", chunk.getPos(), ancientCityCleanupStartNanos);
             long unsafeDecorationCleanupStartNanos = System.nanoTime();
             cleanupUnsafeDecoratedWaterAndRice(chunk, plan);
             long riceElapsed = System.nanoTime() - unsafeDecorationCleanupStartNanos;
-            PERF.recordRiceCleanup(riceElapsed);
+            perf.recordRiceCleanup(riceElapsed);
             logTiming("cleanupUnsafeDecoratedWaterAndRice", chunk.getPos(), unsafeDecorationCleanupStartNanos);
         }
         long snowRemoveStartNanos = System.nanoTime();
@@ -3638,10 +4135,14 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         primeGenerationHeightmaps(chunk);
         logTiming("primeGenerationHeightmaps.postDecoration", chunk.getPos(), primeStartNanos);
         long elapsedNanos = System.nanoTime() - startNanos;
-        PERF.recordApplyDecoration(elapsedNanos);
+        perf.recordApplyDecoration(elapsedNanos);
         logTiming("applyBiomeDecoration.total", chunk.getPos(), startNanos);
         logSlowTiming("applyBiomeDecoration.total", chunk.getPos(), elapsedNanos, SLOW_APPLY_BIOME_DECORATION_WARN_MS);
-        PERF.maybeLog(chunk.getPos());
+        perf.maybeLog(chunk.getPos(), DEBUG_PERF_SUMMARY, PERF_LOG_INTERVAL_CHUNKS);
+        success = true;
+        } finally {
+            perf.recordStageEnd(chunkPos, ChunkLifecycleMetrics.Stage.FEATURES, startNanos, System.nanoTime(), success);
+        }
     }
 
     private void placeStructurePieces(WorldGenLevel level, ChunkAccess chunk, StructureManager structureManager) {
@@ -5293,6 +5794,10 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         if (!ENABLE_CAVE_FLUID_TICKS || MAX_CAVE_FLUID_TICKS_PER_CHUNK <= 0) {
             return;
         }
+        boolean detailed = TileIoMetrics.ENABLED;
+        long startNanos = detailed ? System.nanoTime() : 0L;
+        long positions = 0L;
+        long reads = 0L;
         ChunkPos chunkPos = chunk.getPos();
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
         int minY = chunk.getMinBuildHeight();
@@ -5305,6 +5810,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             for (int localX = 0; localX < 16 && scheduled < MAX_CAVE_FLUID_TICKS_PER_CHUNK; localX++) {
                 int worldX = chunkPos.getMinBlockX() + localX;
                 for (int y = minY; y <= maxY && scheduled < MAX_CAVE_FLUID_TICKS_PER_CHUNK; y++) {
+                    positions++;
+                    reads++;
                     cursor.set(localX, y, localZ);
                     BlockState state = chunk.getBlockState(cursor);
                     boolean water = state.getFluidState().is(Fluids.WATER);
@@ -5312,6 +5819,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                     if (!water && !lava) {
                         continue;
                     }
+                    reads += 6L;
                     if (!isFluidBoundary(chunk, cursor, localX, y, localZ, water)) {
                         continue;
                     }
@@ -5319,6 +5827,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                     scheduled++;
                 }
             }
+        }
+        if (detailed) {
+            perf.recordSurfaceFluidBoundary(Math.max(0L, System.nanoTime() - startNanos), positions, reads, scheduled);
         }
         if (DEBUG_CAVES && scheduled > 0) {
             UkGeoMod.LOGGER.info("UKGeo cave fluid ticks chunk={} scheduled={} limit={}", chunkPos, scheduled, MAX_CAVE_FLUID_TICKS_PER_CHUNK);
@@ -5552,301 +6063,42 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         );
     }
 
-    private static void trimChunkPlanMap(ConcurrentHashMap<Long, ChunkTerrainPlanner.Plan> plans, ChunkPos center) {
+    private static int trimChunkPlanMap(ConcurrentHashMap<Long, ChunkTerrainPlanner.Plan> plans, ChunkPos center) {
         if (plans.size() <= MAX_PENDING_CHUNK_PLANS) {
-            return;
+            return 0;
         }
         int keepRadius = 96;
+        int trimmed = 0;
         for (Long key : plans.keySet()) {
             int x = ChunkPos.getX(key);
             int z = ChunkPos.getZ(key);
             if (Math.abs(x - center.x) > keepRadius || Math.abs(z - center.z) > keepRadius) {
-                plans.remove(key);
+                if (plans.remove(key) != null) {
+                    trimmed++;
+                }
                 if (plans.size() <= MAX_PENDING_CHUNK_PLANS) {
-                    return;
+                    return trimmed;
                 }
             }
         }
-    }
-
-    private static final class PerfCounters {
-        private static final int LATENCY_RING_CAPACITY = 256;
-
-        private final LongAdder fillsStarted = new LongAdder();
-        private final LongAdder chunksFilled = new LongAdder();
-        private final LongAdder fillNanos = new LongAdder();
-        private final LongAdder maxFillNanos = new LongAdder();
-        private final LongAdder planQueueNanos = new LongAdder();
-        private final LongAdder maxPlanQueueNanos = new LongAdder();
-        private final LongAdder planNanos = new LongAdder();
-        private final LongAdder applyNanos = new LongAdder();
-        private final LongAdder heightWindowNanos = new LongAdder();
-        private final LongAdder surfaceGridNanos = new LongAdder();
-        private final LongAdder waterPlanningNanos = new LongAdder();
-        private final LongAdder orePlanningNanos = new LongAdder();
-        private final LongAdder plansStaged = new LongAdder();
-        private final LongAdder chunksDecorated = new LongAdder();
-        private final LongAdder decorationNanos = new LongAdder();
-        private final LongAdder maxDecorationNanos = new LongAdder();
-        private final LongAdder fullDecorationCalls = new LongAdder();
-        private final LongAdder fullDecorationNanos = new LongAdder();
-        private final LongAdder maxFullDecorationNanos = new LongAdder();
-        private final LongAdder ancientCleanupCalls = new LongAdder();
-        private final LongAdder ancientCleanupNanos = new LongAdder();
-        private final LongAdder riceCleanupCalls = new LongAdder();
-        private final LongAdder riceCleanupNanos = new LongAdder();
-        private final LongAdder noiseCaveChunks = new LongAdder();
-        private final LongAdder noiseCaveNanos = new LongAdder();
-        private final LongAdder veinPlanHits = new LongAdder();
-        private final LongAdder veinPlanMisses = new LongAdder();
-        private final LongAdder sliceBagHits = new LongAdder();
-        private final LongAdder sliceBagMisses = new LongAdder();
-        private final LongAdder oreIndexHits = new LongAdder();
-        private final LongAdder oreIndexMisses = new LongAdder();
-        private final LongAdder oreIndexNegHits = new LongAdder();
-        private final LongAdder nearFieldFills = new LongAdder();
-        private final LongAdder farFieldFills = new LongAdder();
-        private final LatencySampleRing planQueueSamples = new LatencySampleRing(LATENCY_RING_CAPACITY);
-        private final LatencySampleRing fillSamples = new LatencySampleRing(LATENCY_RING_CAPACITY);
-        private final LatencySampleRing oreSamples = new LatencySampleRing(LATENCY_RING_CAPACITY);
-        private final AtomicLong lastLogNanos = new AtomicLong();
-        private final AtomicLong lastLogFilled = new AtomicLong();
-        private volatile double lastIntervalFillRate;
-
-        void recordFillStarted() {
-            fillsStarted.increment();
-        }
-
-        void recordFill(ChunkPos chunkPos, long totalNanos, long planQueue, long plan, long apply) {
-            chunksFilled.increment();
-            fillNanos.add(totalNanos);
-            planQueueNanos.add(planQueue);
-            planNanos.add(plan);
-            applyNanos.add(apply);
-            addMax(maxFillNanos, totalNanos);
-            addMax(maxPlanQueueNanos, planQueue);
-            fillSamples.add(totalNanos);
-            planQueueSamples.add(planQueue);
-            int playerDist = chebyshevToNearestPlayer(chunkPos);
-            if (playerDist >= 0) {
-                if (playerDist <= 2) {
-                    nearFieldFills.increment();
-                } else if (playerDist > 6) {
-                    farFieldFills.increment();
-                }
-            }
-        }
-
-        void recordPlanStages(
-            long heightWindow,
-            long surfaceGrid,
-            long waterPlanning,
-            long orePlanning,
-            long totalPlan
-        ) {
-            heightWindowNanos.add(heightWindow);
-            surfaceGridNanos.add(surfaceGrid);
-            waterPlanningNanos.add(waterPlanning);
-            orePlanningNanos.add(orePlanning);
-            oreSamples.add(orePlanning);
-            plansStaged.increment();
-        }
-
-        void recordVeinPlanHit() {
-            veinPlanHits.increment();
-        }
-
-        void recordVeinPlanMiss() {
-            veinPlanMisses.increment();
-        }
-
-        void recordSliceBagHit() {
-            sliceBagHits.increment();
-        }
-
-        void recordSliceBagMiss() {
-            sliceBagMisses.increment();
-        }
-
-        void recordOreIndexHit() {
-            oreIndexHits.increment();
-        }
-
-        void recordOreIndexMiss() {
-            oreIndexMisses.increment();
-        }
-
-        void recordOreIndexNegHit() {
-            oreIndexNegHits.increment();
-        }
-
-        void recordApplyDecoration(long nanos) {
-            chunksDecorated.increment();
-            decorationNanos.add(nanos);
-            addMax(maxDecorationNanos, nanos);
-        }
-
-        void recordFullDecoration(long nanos) {
-            fullDecorationCalls.increment();
-            fullDecorationNanos.add(nanos);
-            addMax(maxFullDecorationNanos, nanos);
-        }
-
-        void recordAncientCleanup(long nanos) {
-            ancientCleanupCalls.increment();
-            ancientCleanupNanos.add(nanos);
-        }
-
-        void recordRiceCleanup(long nanos) {
-            riceCleanupCalls.increment();
-            riceCleanupNanos.add(nanos);
-        }
-
-        void recordNoiseCave(long nanos) {
-            noiseCaveChunks.increment();
-            noiseCaveNanos.add(nanos);
-        }
-
-        String dump() {
-            long filled = chunksFilled.sum();
-            long started = fillsStarted.sum();
-            long decorated = chunksDecorated.sum();
-            long fullCalls = fullDecorationCalls.sum();
-            long caves = noiseCaveChunks.sum();
-            long staged = plansStaged.sum();
-            long veinHits = veinPlanHits.sum();
-            long veinMisses = veinPlanMisses.sum();
-            long bagHits = sliceBagHits.sum();
-            long bagMisses = sliceBagMisses.sum();
-            long indexHits = oreIndexHits.sum();
-            long indexMisses = oreIndexMisses.sum();
-            long indexNegHits = oreIndexNegHits.sum();
-            double estFillHz = filled / Math.max(1e-6, fillNanos.sum() / 1_000_000_000.0);
-            return ("UKGeo perf filled=%d fillsStarted=%d avgFill=%.3fms maxFill=%.3fms p99Fill=%.3fms avgPlanQueue=%.3fms maxPlanQueue=%.3fms p99PlanQueue=%.3fms avgPlan=%.3fms avgApply=%.3fms avgHeightWin=%.3fms avgSurface=%.3fms avgWater=%.3fms avgOre=%.3fms p99Ore=%.3fms veinPlanHitRate=%.1f%% sliceBagHitRate=%.1f%% oreIndexHitRate=%.1f%% emptyOriginsCached=%d nearFieldFills=%d farFieldFills=%d estFillHz=%.1f intervalFillRate=%.1fc/s decorated=%d avgDecor=%.3fms maxDecor=%.3fms fullDecorCalls=%d avgFullDecor=%.3fms maxFullDecor=%.3fms noiseCaveChunks=%d avgNoiseCave=%.3fms ancientCleanupCalls=%d ancientCleanupMs=%.3f riceCleanupCalls=%d riceCleanupMs=%.3f fullDecorAutoDisabled=%s"
-                ).formatted(
-                    filled,
-                    started,
-                    avgMillis(fillNanos.sum(), filled),
-                    millis(maxFillNanos.sum()),
-                    fillSamples.p99Millis(),
-                    avgMillis(planQueueNanos.sum(), filled),
-                    millis(maxPlanQueueNanos.sum()),
-                    planQueueSamples.p99Millis(),
-                    avgMillis(planNanos.sum(), filled),
-                    avgMillis(applyNanos.sum(), filled),
-                    avgMillis(heightWindowNanos.sum(), staged),
-                    avgMillis(surfaceGridNanos.sum(), staged),
-                    avgMillis(waterPlanningNanos.sum(), staged),
-                    avgMillis(orePlanningNanos.sum(), staged),
-                    oreSamples.p99Millis(),
-                    hitRatePercent(veinHits, veinMisses),
-                    hitRatePercent(bagHits, bagMisses),
-                    hitRatePercent(indexHits, indexMisses),
-                    ORE_EMPTY_ORIGINS.size(),
-                    nearFieldFills.sum(),
-                    farFieldFills.sum(),
-                    estFillHz,
-                    lastIntervalFillRate,
-                    decorated,
-                    avgMillis(decorationNanos.sum(), decorated),
-                    millis(maxDecorationNanos.sum()),
-                    fullCalls,
-                    avgMillis(fullDecorationNanos.sum(), fullCalls),
-                    millis(maxFullDecorationNanos.sum()),
-                    caves,
-                    avgMillis(noiseCaveNanos.sum(), caves),
-                    ancientCleanupCalls.sum(),
-                    millis(ancientCleanupNanos.sum()),
-                    riceCleanupCalls.sum(),
-                    millis(riceCleanupNanos.sum()),
-                    FULL_BIOME_DECORATION_RUNTIME_DISABLED.get()
-                );
-        }
-
-        void maybeLog(ChunkPos chunkPos) {
-            if (!DEBUG_PERF_SUMMARY) {
-                return;
-            }
-            long filled = chunksFilled.sum();
-            int interval = Math.max(1, PERF_LOG_INTERVAL_CHUNKS);
-            if (filled <= 0 || filled % interval != 0) {
-                return;
-            }
-            long now = System.nanoTime();
-            long prevNanos = lastLogNanos.getAndSet(now);
-            long prevFilled = lastLogFilled.getAndSet(filled);
-            if (prevNanos > 0L && filled > prevFilled) {
-                double elapsedSec = (now - prevNanos) / 1_000_000_000.0;
-                if (elapsedSec > 0.0) {
-                    lastIntervalFillRate = (filled - prevFilled) / elapsedSec;
-                }
-            }
-            UkGeoMod.LOGGER.info("UKGeo perf chunk={} {}", chunkPos, dump());
-        }
-
-        private static void addMax(LongAdder adder, long value) {
-            synchronized (adder) {
-                long current = adder.sum();
-                if (value > current) {
-                    adder.add(value - current);
-                }
-            }
-        }
-
-        private static double avgMillis(long nanos, long count) {
-            return count <= 0 ? 0.0 : millis(nanos / count);
-        }
-
-        private static double millis(long nanos) {
-            return nanos / 1_000_000.0;
-        }
-
-        private static double hitRatePercent(long hits, long misses) {
-            long total = hits + misses;
-            return total <= 0L ? 0.0 : (100.0 * hits) / total;
-        }
-    }
-
-    /** Ring of the last N latency samples for cheap p99 approximation. */
-    private static final class LatencySampleRing {
-        private final long[] samples;
-        private int index;
-        private int count;
-
-        LatencySampleRing(int capacity) {
-            this.samples = new long[Math.max(1, capacity)];
-        }
-
-        void add(long nanos) {
-            synchronized (this) {
-                samples[index] = nanos;
-                index = (index + 1) % samples.length;
-                if (count < samples.length) {
-                    count++;
-                }
-            }
-        }
-
-        double p99Millis() {
-            synchronized (this) {
-                if (count <= 0) {
-                    return 0.0;
-                }
-                long[] copy = Arrays.copyOf(samples, count);
-                Arrays.sort(copy);
-                int idx = Math.min(count - 1, Math.max(0, (count * 99 + 99) / 100 - 1));
-                return copy[idx] / 1_000_000.0;
-            }
-        }
+        return trimmed;
     }
 
     @Override
     public void spawnOriginalMobs(WorldGenRegion level) {
+        long startNanos = System.nanoTime();
         ChunkPos chunkPos = level.getCenter();
-        Holder<Biome> biome = level.getBiome(chunkPos.getWorldPosition().atY(level.getMaxBuildHeight() - 1));
-        WorldgenRandom random = new WorldgenRandom(new LegacyRandomSource(RandomSupport.generateUniqueSeed()));
-        random.setDecorationSeed(level.getSeed(), chunkPos.getMinBlockX(), chunkPos.getMinBlockZ());
-        NaturalSpawner.spawnMobsForChunkGeneration(level, biome, chunkPos, random);
+        perf.recordStageStart(chunkPos, ChunkLifecycleMetrics.Stage.SPAWN, startNanos);
+        boolean success = false;
+        try {
+            Holder<Biome> biome = level.getBiome(chunkPos.getWorldPosition().atY(level.getMaxBuildHeight() - 1));
+            WorldgenRandom random = new WorldgenRandom(new LegacyRandomSource(RandomSupport.generateUniqueSeed()));
+            random.setDecorationSeed(level.getSeed(), chunkPos.getMinBlockX(), chunkPos.getMinBlockZ());
+            NaturalSpawner.spawnMobsForChunkGeneration(level, biome, chunkPos, random);
+            success = true;
+        } finally {
+            perf.recordStageEnd(chunkPos, ChunkLifecycleMetrics.Stage.SPAWN, startNanos, System.nanoTime(), success);
+        }
     }
 
     @Override
@@ -5859,40 +6111,65 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         ChunkAccess chunk,
         GenerationStep.Carving carving
     ) {
-        if (ENABLE_VANILLA_CARVERS) {
-            if (DEBUG_CAVES) {
-                UkGeoMod.LOGGER.info(
-                    "UKGeo cave debug applying vanilla delegate carvers chunk={} step={} chunkY={}..{} noiseCavesEnabled={} preserveDelegateNoiseCaves={} ukgeoDeepCavesEnabled={}",
-                    chunk.getPos(),
-                    carving,
-                    chunk.getMinBuildHeight(),
-                    chunk.getMaxBuildHeight() - 1,
-                    ENABLE_NOISE_CAVES,
-                    PRESERVE_DELEGATE_NOISE_CAVES,
-                    ENABLE_DEEP_CARVERS
-                );
+        long startNanos = System.nanoTime();
+        ChunkPos chunkPos = chunk.getPos();
+        perf.recordStageStart(chunkPos, ChunkLifecycleMetrics.Stage.CARVERS, startNanos);
+        boolean detailed = TileIoMetrics.ENABLED;
+        boolean success = false;
+        try {
+            if (ENABLE_VANILLA_CARVERS) {
+                if (DEBUG_CAVES) {
+                    UkGeoMod.LOGGER.info(
+                        "UKGeo cave debug applying vanilla delegate carvers chunk={} step={} chunkY={}..{} noiseCavesEnabled={} preserveDelegateNoiseCaves={} ukgeoDeepCavesEnabled={}",
+                        chunkPos,
+                        carving,
+                        chunk.getMinBuildHeight(),
+                        chunk.getMaxBuildHeight() - 1,
+                        ENABLE_NOISE_CAVES,
+                        PRESERVE_DELEGATE_NOISE_CAVES,
+                        ENABLE_DEEP_CARVERS
+                    );
+                }
+                long vanillaStart = detailed ? System.nanoTime() : 0L;
+                caveDelegate.ifPresent(delegate -> delegate.applyCarvers(level, seed, random, biomeManager, structureManager, chunk, carving));
+                if (detailed) {
+                    perf.vanillaCarverNanos.add(Math.max(0L, System.nanoTime() - vanillaStart));
+                }
+            } else if (DEBUG_CAVES) {
+                UkGeoMod.LOGGER.info("UKGeo cave debug skipped vanilla delegate carvers chunk={} step={}", chunkPos, carving);
             }
-            caveDelegate.ifPresent(delegate -> delegate.applyCarvers(level, seed, random, biomeManager, structureManager, chunk, carving));
-        } else if (DEBUG_CAVES) {
-            UkGeoMod.LOGGER.info("UKGeo cave debug skipped vanilla delegate carvers chunk={} step={}", chunk.getPos(), carving);
-        }
-        long planKey = chunk.getPos().toLong();
-        ChunkTerrainPlanner.Plan plan = decorationWaterPlans.get(planKey);
-        if (plan == null) {
-            plan = chunkPlans.get(planKey);
-        }
-        if (ENABLE_NOISE_CAVES && carving == GenerationStep.Carving.AIR) {
-            applyNoiseCaves(seed, chunk, plan);
-        }
-        if (ENABLE_DEEP_CARVERS && carving == GenerationStep.Carving.AIR) {
-            applyDeepCaves(seed, chunk);
-        }
-        if (carving == GenerationStep.Carving.AIR) {
-            stripFloatingCaveVeins(chunk, chunk.getMinBuildHeight(), chunk.getMaxBuildHeight() - 1);
-            if (plan != null) {
-                ChunkTerrainPlanner.enforceWaterColumns(plan, chunk);
-                ChunkTerrainPlanner.stripStrayCaveWaterAfterCarving(plan, chunk);
+            long planKey = chunkPos.toLong();
+            ChunkTerrainPlanner.Plan plan = decorationWaterPlans.get(planKey);
+            if (plan == null) {
+                plan = chunkPlans.get(planKey);
             }
+            if (ENABLE_NOISE_CAVES && carving == GenerationStep.Carving.AIR) {
+                applyNoiseCaves(seed, chunk, plan);
+            }
+            if (ENABLE_DEEP_CARVERS && carving == GenerationStep.Carving.AIR) {
+                long deepStart = detailed ? System.nanoTime() : 0L;
+                applyDeepCaves(seed, chunk);
+                if (detailed) {
+                    perf.deepCaveNanos.add(Math.max(0L, System.nanoTime() - deepStart));
+                }
+            }
+            if (carving == GenerationStep.Carving.AIR) {
+                ChunkLifecycleMetrics.VeinScanStats vein2 = stripFloatingCaveVeins(chunk, chunk.getMinBuildHeight(), chunk.getMaxBuildHeight() - 1, detailed);
+                if (vein2 != null) {
+                    perf.recordVeinScan2(vein2);
+                }
+                if (plan != null) {
+                    long enforceStart = detailed ? System.nanoTime() : 0L;
+                    ChunkTerrainPlanner.enforceWaterColumns(plan, chunk);
+                    if (detailed) {
+                        perf.carverEnforceWaterNanos.add(Math.max(0L, System.nanoTime() - enforceStart));
+                    }
+                    ChunkTerrainPlanner.stripStrayCaveWaterAfterCarving(plan, chunk, perf);
+                }
+            }
+            success = true;
+        } finally {
+            perf.recordStageEnd(chunkPos, ChunkLifecycleMetrics.Stage.CARVERS, startNanos, System.nanoTime(), success);
         }
     }
 
@@ -5902,17 +6179,22 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         if (minY > maxY || NOISE_CAVE_MAX_BLOCK_EDITS_PER_CHUNK <= 0) {
             return;
         }
+        boolean detailed = TileIoMetrics.ENABLED;
         long startNanos = System.nanoTime();
         ChunkPos chunkPos = chunk.getPos();
         int chunkMinX = chunkPos.getMinBlockX();
         int chunkMinZ = chunkPos.getMinBlockZ();
+        long t0 = detailed ? System.nanoTime() : 0L;
         int[] solidTops = noiseCaveSolidTops(chunk, maxY);
+        long t1 = detailed ? System.nanoTime() : 0L;
         int height = maxY - minY + 1;
         int cellCount = 16 * height * 16;
         byte[] caveTypes = new byte[cellCount];
         byte[] densityBins = new byte[cellCount];
         int[] histogram = new int[NOISE_CAVE_DENSITY_BINS];
-        double[] densityGrid = buildNoiseCaveDensityGrid(seed ^ 0x4e4f495345554b47L, chunkMinX, chunkMinZ, minY, maxY, solidTops);
+        int[] gridStats = detailed ? new int[2] : null;
+        double[] densityGrid = buildNoiseCaveDensityGrid(seed ^ 0x4e4f495345554b47L, chunkMinX, chunkMinZ, minY, maxY, solidTops, gridStats);
+        long t2 = detailed ? System.nanoTime() : 0L;
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
         int edits = 0;
         int smoothingEdits = 0;
@@ -5922,6 +6204,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         long caveSeed = seed ^ 0x4e4f495345554b47L;
 
         int candidateCount = 0;
+        long interpPositions = 0L;
+        long eligibleColumns = 0L;
         for (int localZ = 0; localZ < 16; localZ++) {
             for (int localX = 0; localX < 16; localX++) {
                 int solidTop = solidTops[localZ * 16 + localX];
@@ -5929,8 +6213,10 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 if (solidTop < minY || solidTop < seaLevelY) {
                     continue;
                 }
+                eligibleColumns++;
                 int columnMaxY = Math.min(maxY, solidTop - 1);
                 for (int y = minY; y <= columnMaxY; y++) {
+                    interpPositions++;
                     int depthBelowSurface = solidTop - y;
                     double density = interpolatedNoiseCaveDensity(densityGrid, localX, y, localZ, minY, height);
                     if (depthBelowSurface < NOISE_CAVE_MIN_ROOF_THICKNESS && density < 0.38) {
@@ -5947,11 +6233,14 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 }
             }
         }
+        long t3 = detailed ? System.nanoTime() : 0L;
 
         NoiseCaveThreshold threshold = noiseCaveThreshold(histogram, candidateCount, NOISE_CAVE_MAX_BLOCK_EDITS_PER_CHUNK);
+        long t4 = detailed ? System.nanoTime() : 0L;
         int maxRecordedEdits = Math.min(cellCount, Math.max(0, NOISE_CAVE_MAX_BLOCK_EDITS_PER_CHUNK) + Math.max(0, NOISE_CAVE_MAX_SMOOTHING_EDITS_PER_CHUNK));
         int[] carvedIndices = new int[maxRecordedEdits];
         int carvedCount = 0;
+        long selectedCells = 0L;
         for (int localZ = 0; localZ < 16; localZ++) {
             for (int localX = 0; localX < 16; localX++) {
                 int solidTop = solidTops[localZ * 16 + localX];
@@ -5968,6 +6257,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                     if (bin == threshold.bin() && !selectNoiseCaveThresholdCell(caveSeed, index, threshold.allowedAtThreshold(), threshold.countAtThreshold())) {
                         continue;
                     }
+                    selectedCells++;
                     cursor.set(localX, y, localZ);
                     BlockState existing = chunk.getBlockState(cursor);
                     if (!isNoiseCarverReplaceable(existing)) {
@@ -5983,11 +6273,15 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 }
             }
         }
+        long t5 = detailed ? System.nanoTime() : 0L;
+        long recordedBeforeSmoothing = carvedCount;
 
-        int afterSmoothingCount = smoothNoiseCaveMask(caveSeed, chunk, caveTypes, carvedIndices, carvedCount, minY, maxY, height, solidTops, chunkMinX, chunkMinZ);
+        int[] smoothVisitOut = detailed ? new int[1] : null;
+        int afterSmoothingCount = smoothNoiseCaveMask(caveSeed, chunk, caveTypes, carvedIndices, carvedCount, minY, maxY, height, solidTops, chunkMinX, chunkMinZ, smoothVisitOut);
         smoothingEdits = afterSmoothingCount - carvedCount;
         carvedCount = afterSmoothingCount;
         edits += smoothingEdits;
+        long t6 = detailed ? System.nanoTime() : 0L;
         // Caves carved under planned river/lake/sea water flood like vanilla instead of staying dry.
         if (plan != null) {
             for (int i = 0; i < carvedCount; i++) {
@@ -6000,7 +6294,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 }
             }
         }
+        long t7 = detailed ? System.nanoTime() : 0L;
         int aquiferDemoteEdits = demoteExposedAquifers(caveTypes, carvedIndices, carvedCount, minY, height);
+        long t8 = detailed ? System.nanoTime() : 0L;
 
         for (int i = 0; i < carvedCount; i++) {
             int index = carvedIndices[i];
@@ -6044,7 +6340,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 airCount++;
             }
         }
-        stripFloatingCaveVeins(chunk, minY, maxY);
+        long t9 = detailed ? System.nanoTime() : 0L;
+        ChunkLifecycleMetrics.VeinScanStats vein1 = stripFloatingCaveVeins(chunk, minY, maxY, detailed);
         if (DEBUG_CAVES) {
             UkGeoMod.LOGGER.info(
                 "UKGeo cave debug applied demoted fast smoothed 3D noise caves chunk={} range={}..{} edits={} smoothingEdits={} aquiferDemoteEdits={} candidates={} thresholdBin={} thresholdKeep={}/{} budget={} air={} water={} lava={} bottom={} cellXZ={} cellY={} aquiferMax={} cheeseThreshold={} spaghettiThickness={} noodleThickness={}",
@@ -6072,7 +6369,34 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             );
         }
         long caveNanos = System.nanoTime() - startNanos;
-        PERF.recordNoiseCave(caveNanos);
+        if (detailed) {
+            perf.recordNoiseCaveDetails(
+                caveNanos,
+                Math.max(0L, t1 - t0),
+                Math.max(0L, t2 - t1),
+                gridStats[0],
+                gridStats[1],
+                Math.max(0L, t3 - t2),
+                interpPositions,
+                eligibleColumns,
+                candidateCount,
+                Math.max(0L, t4 - t3),
+                Math.max(0L, t5 - t4),
+                selectedCells,
+                recordedBeforeSmoothing,
+                Math.max(0L, t6 - t5),
+                smoothVisitOut[0],
+                smoothingEdits,
+                Math.max(0L, t8 - t7),
+                aquiferDemoteEdits,
+                Math.max(0L, t9 - t8),
+                (long) airCount + waterCount + lavaCount,
+                vein1
+            );
+        } else {
+            perf.noiseCaveChunks.increment();
+            perf.noiseCaveNanos.add(caveNanos);
+        }
         logTiming("applyNoiseCaves", chunkPos, startNanos);
     }
 
@@ -6158,25 +6482,43 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         return demotedTotal;
     }
 
-    private static void stripFloatingCaveVeins(ChunkAccess chunk, int minY, int maxY) {
+    private static ChunkLifecycleMetrics.VeinScanStats stripFloatingCaveVeins(ChunkAccess chunk, int minY, int maxY, boolean detailed) {
         if (minY > maxY) {
-            return;
+            return detailed ? new ChunkLifecycleMetrics.VeinScanStats() : null;
         }
+        long startNanos = detailed ? System.nanoTime() : 0L;
+        ChunkLifecycleMetrics.VeinScanStats stats = detailed ? new ChunkLifecycleMetrics.VeinScanStats() : null;
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
         int[][] offsets = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
         int buildMin = chunk.getMinBuildHeight();
         int buildMax = chunk.getMaxBuildHeight();
+        int lastSectionIndex = Integer.MIN_VALUE;
         for (int y = minY; y <= maxY; ) {
-            LevelChunkSection section = chunk.getSection(chunk.getSectionIndex(y));
+            int sectionIndex = chunk.getSectionIndex(y);
+            LevelChunkSection section = chunk.getSection(sectionIndex);
+            if (stats != null && sectionIndex != lastSectionIndex) {
+                stats.sectionsExamined++;
+                lastSectionIndex = sectionIndex;
+            }
             if (section.hasOnlyAir()) {
+                if (stats != null) {
+                    stats.sectionsSkippedAir++;
+                }
                 y = (y & ~15) + 16;
                 continue;
             }
             for (int localZ = 0; localZ < 16; localZ++) {
                 for (int localX = 0; localX < 16; localX++) {
+                    if (stats != null) {
+                        stats.positions++;
+                        stats.reads++;
+                    }
                     BlockState state = chunk.getBlockState(cursor.set(localX, y, localZ));
                     if (!isStripableCaveVeinBlock(state)) {
                         continue;
+                    }
+                    if (stats != null) {
+                        stats.predicateMatches++;
                     }
                     boolean touchesAirOrFluid = false;
                     for (int[] offset : offsets) {
@@ -6186,6 +6528,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                         if (nx < 0 || nx >= 16 || nz < 0 || nz >= 16 || ny < buildMin || ny >= buildMax) {
                             continue;
                         }
+                        if (stats != null) {
+                            stats.reads++;
+                        }
                         BlockState neighbor = chunk.getBlockState(cursor.set(nx, ny, nz));
                         if (neighbor.isAir() || !neighbor.getFluidState().isEmpty()) {
                             touchesAirOrFluid = true;
@@ -6194,11 +6539,18 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                     }
                     if (touchesAirOrFluid) {
                         chunk.setBlockState(cursor.set(localX, y, localZ), Blocks.AIR.defaultBlockState(), false);
+                        if (stats != null) {
+                            stats.removed++;
+                        }
                     }
                 }
             }
             y++;
         }
+        if (stats != null) {
+            stats.nanos = Math.max(0L, System.nanoTime() - startNanos);
+        }
+        return stats;
     }
 
     private static boolean isStripableCaveVeinBlock(BlockState state) {
@@ -6283,7 +6635,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         int height,
         int[] solidTops,
         int chunkMinX,
-        int chunkMinZ
+        int chunkMinZ,
+        int[] visitsOut
     ) {
         if (NOISE_CAVE_EDGE_SMOOTHING_PASSES <= 0 || NOISE_CAVE_MAX_SMOOTHING_EDITS_PER_CHUNK <= 0 || carvedCount <= 0) {
             return carvedCount;
@@ -6311,6 +6664,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 for (int[] offset : offsets) {
                     if (carveCount >= remaining) {
                         break;
+                    }
+                    if (visitsOut != null) {
+                        visitsOut[0]++;
                     }
                     int nx = localX + offset[0];
                     int ny = y + offset[1];
@@ -6423,12 +6779,15 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         return tops;
     }
 
-    private static double[] buildNoiseCaveDensityGrid(long seed, int chunkMinX, int chunkMinZ, int minY, int maxY, int[] solidTops) {
+    private static double[] buildNoiseCaveDensityGrid(long seed, int chunkMinX, int chunkMinZ, int minY, int maxY, int[] solidTops, int[] gridStatsOut) {
         int height = maxY - minY + 1;
         int gridX = 15 / NOISE_CAVE_CELL_SIZE_XZ + 2;
         int gridZ = 15 / NOISE_CAVE_CELL_SIZE_XZ + 2;
         int gridY = (height - 1) / NOISE_CAVE_CELL_SIZE_Y + 2;
         double[] values = new double[gridX * gridY * gridZ];
+        if (gridStatsOut != null) {
+            gridStatsOut[0] = values.length;
+        }
         for (int gz = 0; gz < gridZ; gz++) {
             int localZ = Math.min(15, gz * NOISE_CAVE_CELL_SIZE_XZ);
             int worldZ = chunkMinZ + gz * NOISE_CAVE_CELL_SIZE_XZ;
@@ -6438,7 +6797,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                     int localX = Math.min(15, gx * NOISE_CAVE_CELL_SIZE_XZ);
                     int worldX = chunkMinX + gx * NOISE_CAVE_CELL_SIZE_XZ;
                     int solidTop = solidTops[localZ * 16 + localX];
-                    values[noiseCaveGridIndex(gx, gy, gz, gridX, gridY)] = sampleNoiseCaveDensity(seed, worldX, y, worldZ, solidTop, minY, maxY);
+                    values[noiseCaveGridIndex(gx, gy, gz, gridX, gridY)] = sampleNoiseCaveDensity(seed, worldX, y, worldZ, solidTop, minY, maxY, gridStatsOut);
                 }
             }
         }
@@ -6481,7 +6840,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         return lerp(y0v, y1v, tz);
     }
 
-    private static double sampleNoiseCaveDensity(long seed, int worldX, int y, int worldZ, int solidTop, int minY, int maxY) {
+    private static double sampleNoiseCaveDensity(long seed, int worldX, int y, int worldZ, int solidTop, int minY, int maxY, int[] gridStatsOut) {
         int depthBelowSurface = solidTop - y;
         if (depthBelowSurface < 0) {
             return -1.0;
@@ -6490,6 +6849,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         double topFade = depthBelowSurface >= 22 ? 1.0 : smoothstep01((double) Math.max(0, depthBelowSurface - 2) / 20.0);
         double heightFade = bottomFade * Math.max(0.16, topFade);
 
+        if (gridStatsOut != null) {
+            gridStatsOut[1] += 3;
+        }
         double cheese = fbm3(seed ^ 0x434845455345554bL, worldX * 0.014, y * 0.018, worldZ * 0.014, 2);
         double cheeseWarp = valueNoise3(seed ^ 0x5741525043484545L, worldX * 0.0045, y * 0.0075, worldZ * 0.0045) * 0.24;
         double cheeseDensity = cheese + cheeseWarp - NOISE_CAVE_CHEESE_THRESHOLD - (1.0 - heightFade) * 0.30;
@@ -6497,6 +6859,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             return cheeseDensity;
         }
 
+        if (gridStatsOut != null) {
+            gridStatsOut[1] += 2;
+        }
         double spaghettiA = Math.abs(valueNoise3(seed ^ 0x5350414748455454L, worldX * 0.025, y * 0.020, worldZ * 0.025));
         double spaghettiB = Math.abs(valueNoise3(seed ^ 0x54554e4e454c554bL, worldX * 0.025, y * 0.020, worldZ * 0.025));
         double spaghettiWidth = NOISE_CAVE_SPAGHETTI_THICKNESS * (0.82 + 0.48 * smoothstep01((double) depthBelowSurface / 56.0));
@@ -6506,6 +6871,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             return best;
         }
 
+        if (gridStatsOut != null) {
+            gridStatsOut[1] += 3;
+        }
         double noodleA = Math.abs(valueNoise3(seed ^ 0x4e4f4f444c455531L, worldX * 0.047, y * 0.041, worldZ * 0.047));
         double noodleB = Math.abs(valueNoise3(seed ^ 0x4e4f4f444c455532L, worldX * 0.047, y * 0.041, worldZ * 0.047));
         double squeeze = valueNoise3(seed ^ 0x53515545455a4555L, worldX * 0.018, y * 0.026, worldZ * 0.018);
@@ -6513,6 +6881,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         best = Math.max(best, noodleDensity);
 
         if (depthBelowSurface <= 16) {
+            if (gridStatsOut != null) {
+                gridStatsOut[1] += 1;
+            }
             double openingNoise = valueNoise3(seed ^ 0x535552464f50454eL, worldX * 0.020, y * 0.026, worldZ * 0.020);
             if (openingNoise > 0.72) {
                 best = Math.max(best, openingNoise - 0.72);
