@@ -106,7 +106,34 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     private static final boolean DEBUG_OIL_GEN = Boolean.getBoolean("ukgeo.debugOilGen");
     private static final boolean DEBUG_CAVES = Boolean.getBoolean("ukgeo.debugCaves");
     private static final boolean DEBUG_ORE_HEIGHTS = Boolean.getBoolean("ukgeo.debugOreHeights");
+    public enum NoiseCaveMode {
+        VANILLA,
+        LEGACY,
+        BOTH,
+        OFF;
+
+        public static NoiseCaveMode resolve(String rawProperty, boolean disableNoiseCavesFlag, NoiseCaveMode defaultWhenUnset) {
+            if (rawProperty != null && !rawProperty.isBlank()) {
+                return switch (rawProperty.trim().toLowerCase(Locale.ROOT)) {
+                    case "vanilla" -> VANILLA;
+                    case "legacy" -> LEGACY;
+                    case "both" -> BOTH;
+                    case "off", "none", "false", "disabled" -> OFF;
+                    default -> throw new IllegalArgumentException(
+                        "Unknown -Dukgeo.noiseCaveMode='" + rawProperty + "' (expected vanilla, legacy, both, or off)"
+                    );
+                };
+            }
+            return disableNoiseCavesFlag ? OFF : defaultWhenUnset;
+        }
+    }
+
     private static final boolean ENABLE_NOISE_CAVES = !Boolean.getBoolean("ukgeo.disableNoiseCaves");
+    private static final NoiseCaveMode DEFAULT_NOISE_CAVE_MODE = NoiseCaveMode.resolve(
+        System.getProperty("ukgeo.noiseCaveMode"),
+        !ENABLE_NOISE_CAVES,
+        NoiseCaveMode.LEGACY
+    );
     private static final boolean PRESERVE_DELEGATE_NOISE_CAVES = Boolean.getBoolean("ukgeo.preserveDelegateNoiseCaves");
     private static final boolean ENABLE_VANILLA_CARVERS = !Boolean.getBoolean("ukgeo.disableVanillaCarvers");
     private static final int UNDERGROUND_BIOME_MAX_Y = Integer.getInteger("ukgeo.undergroundBiomeMaxY", 48);
@@ -495,6 +522,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     final ChunkLifecycleMetrics perf = new ChunkLifecycleMetrics();
     private final Optional<Holder<NoiseGeneratorSettings>> caveSettings;
     private final Optional<NoiseBasedChunkGenerator> caveDelegate;
+    private volatile NoiseCaveMode noiseCaveModeOverride;
     private volatile RuntimeData runtimeData;
     LakeSurface lakeSurface;
     private volatile boolean attemptedDataLoad;
@@ -648,12 +676,22 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         UkGeoMod.LOGGER.info("UKGeo cave debug biome={} totalCarvers={} stages=[{}]", biomeId, total, stages);
     }
 
-    private static void logCaveMode(ChunkTerrainPlanner.CaveMask caveMask, int worldMinY, int maxY, int seaLevel) {
+    void setNoiseCaveModeForTest(NoiseCaveMode mode) {
+        this.noiseCaveModeOverride = mode;
+    }
+
+    NoiseCaveMode effectiveNoiseCaveMode() {
+        NoiseCaveMode override = this.noiseCaveModeOverride;
+        return override != null ? override : DEFAULT_NOISE_CAVE_MODE;
+    }
+
+    private static void logCaveMode(NoiseCaveMode mode, ChunkTerrainPlanner.CaveMask caveMask, int worldMinY, int maxY, int seaLevel) {
         if (!caveModeLogged) {
             caveModeLogged = true;
             UkGeoMod.LOGGER.info(
-                "UKGeo cave mode: noiseCaves={} vanillaCarvers={} preserveDelegateNoiseCaves={} ukgeoDeepCaves={} worldY={}..{} delegateRange={}..{} seaLevel={}",
-                ENABLE_NOISE_CAVES,
+                "UKGeo cave mode: noiseCaveMode={} noiseCaves={} vanillaCarvers={} preserveDelegateNoiseCaves={} ukgeoDeepCaves={} worldY={}..{} delegateRange={}..{} seaLevel={}",
+                mode.name().toLowerCase(Locale.ROOT),
+                mode != NoiseCaveMode.OFF,
                 ENABLE_VANILLA_CARVERS,
                 caveMask.usesDelegate(),
                 ENABLE_DEEP_CARVERS,
@@ -747,7 +785,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         int delegateMinY = caveDelegate.map(NoiseBasedChunkGenerator::getMinY).orElse(chunk.getMinBuildHeight());
         int delegateMaxY = caveDelegate.isPresent() ? Math.min(chunk.getMaxBuildHeight() - 1, VANILLA_MAX_Y) : chunk.getMinBuildHeight() - 1;
         ChunkTerrainPlanner.CaveMask caveMask = preserveVanillaCaves ? caveMask(delegateMinY, delegateMaxY, true) : ChunkTerrainPlanner.CaveMask.none();
-        logCaveMode(caveMask, chunk.getMinBuildHeight(), chunk.getMaxBuildHeight() - 1, this.seaLevelY);
+        logCaveMode(effectiveNoiseCaveMode(), caveMask, chunk.getMinBuildHeight(), chunk.getMaxBuildHeight() - 1, this.seaLevelY);
         if (DEBUG_CAVES) {
             UkGeoMod.LOGGER.info(
                 "UKGeo cave debug chunk={} preserveDelegateNoiseCaves={} ranDelegateFillFromNoise={} caveMaskUsesDelegate={} delegateRange={}..{} vanillaCarversEnabled={}",
@@ -7507,23 +7545,26 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         boolean detailed = TileIoMetrics.ENABLED;
         boolean success = false;
         try {
+            NoiseCaveMode activeCaveMode = effectiveNoiseCaveMode();
             if (ENABLE_VANILLA_CARVERS) {
                 if (DEBUG_CAVES) {
                     UkGeoMod.LOGGER.info(
-                        "UKGeo cave debug applying vanilla delegate carvers chunk={} step={} chunkY={}..{} noiseCavesEnabled={} preserveDelegateNoiseCaves={} ukgeoDeepCavesEnabled={}",
+                        "UKGeo cave debug applying vanilla delegate carvers chunk={} step={} chunkY={}..{} noiseCaveMode={} preserveDelegateNoiseCaves={} ukgeoDeepCavesEnabled={}",
                         chunkPos,
                         carving,
                         chunk.getMinBuildHeight(),
                         chunk.getMaxBuildHeight() - 1,
-                        ENABLE_NOISE_CAVES,
+                        activeCaveMode.name().toLowerCase(Locale.ROOT),
                         PRESERVE_DELEGATE_NOISE_CAVES,
                         ENABLE_DEEP_CARVERS
                     );
                 }
-                long vanillaStart = detailed ? System.nanoTime() : 0L;
-                caveDelegate.ifPresent(delegate -> delegate.applyCarvers(level, seed, random, biomeManager, structureManager, chunk, carving));
-                if (detailed) {
-                    perf.vanillaCarverNanos.add(Math.max(0L, System.nanoTime() - vanillaStart));
+                if (level != null && random != null && biomeManager != null) {
+                    long vanillaStart = detailed ? System.nanoTime() : 0L;
+                    caveDelegate.ifPresent(delegate -> delegate.applyCarvers(level, seed, random, biomeManager, structureManager, chunk, carving));
+                    if (detailed) {
+                        perf.vanillaCarverNanos.add(Math.max(0L, System.nanoTime() - vanillaStart));
+                    }
                 }
             } else if (DEBUG_CAVES) {
                 UkGeoMod.LOGGER.info("UKGeo cave debug skipped vanilla delegate carvers chunk={} step={}", chunkPos, carving);
@@ -7533,8 +7574,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             if (plan == null) {
                 plan = chunkPlans.get(planKey);
             }
-            if (ENABLE_NOISE_CAVES && carving == GenerationStep.Carving.AIR) {
-                applyNoiseCaves(seed, chunk, plan);
+            if (activeCaveMode != NoiseCaveMode.OFF && carving == GenerationStep.Carving.AIR) {
+                applyNoiseCaves(level, seed, random, chunk, plan, activeCaveMode);
             }
             if (ENABLE_DEEP_CARVERS && carving == GenerationStep.Carving.AIR) {
                 long deepStart = detailed ? System.nanoTime() : 0L;
@@ -7563,7 +7604,21 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         }
     }
 
-    private void applyNoiseCaves(long seed, ChunkAccess chunk, ChunkTerrainPlanner.Plan plan) {
+    private void applyNoiseCaves(
+        WorldGenRegion level,
+        long seed,
+        RandomState random,
+        ChunkAccess chunk,
+        ChunkTerrainPlanner.Plan plan,
+        NoiseCaveMode mode
+    ) {
+        if (mode == NoiseCaveMode.OFF) {
+            return;
+        }
+        applyLegacyNoiseCaves(seed, chunk, plan);
+    }
+
+    private void applyLegacyNoiseCaves(long seed, ChunkAccess chunk, ChunkTerrainPlanner.Plan plan) {
         int minY = Math.max(chunk.getMinBuildHeight() + NOISE_CAVE_BOTTOM_MARGIN, NOISE_CAVE_MIN_Y);
         int maxY = Math.min(chunk.getMaxBuildHeight() - 1, NOISE_CAVE_MAX_Y);
         if (minY > maxY || NOISE_CAVE_MAX_BLOCK_EDITS_PER_CHUNK <= 0) {
@@ -7602,8 +7657,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                     vein1
                 );
             } else {
-                perf.noiseCaveChunks.increment();
-                perf.noiseCaveNanos.add(caveNanos);
+                perf.recordNoiseCaveSample(caveNanos);
             }
             logTiming("applyNoiseCaves", chunkPos, startNanos);
             return;
@@ -7891,9 +7945,18 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                     (long) airCount + waterCount + lavaCount,
                     vein1
                 );
+                perf.recordCaveFluidAndCellStats(
+                    gridLen,
+                    0L,
+                    airCount,
+                    waterCount,
+                    lavaCount,
+                    candidateCount,
+                    0L,
+                    0L
+                );
             } else {
-                perf.noiseCaveChunks.increment();
-                perf.noiseCaveNanos.add(caveNanos);
+                perf.recordNoiseCaveSample(caveNanos);
             }
             logTiming("applyNoiseCaves", chunkPos, startNanos);
         } finally {

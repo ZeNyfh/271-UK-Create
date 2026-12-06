@@ -311,10 +311,45 @@ class PerfInstrumentationTest {
         }
         assertTrue(detail.contains("tileCaches={height={sz="), detail);
 
+        assertTrue(compact.contains("p50NoiseCave="), compact);
+        assertTrue(compact.contains("p95NoiseCave="), compact);
+        if (TileIoMetrics.ENABLED) {
+            assertTrue(detail.contains("carvedAir="), detail);
+            assertTrue(detail.contains("aquiferDec="), detail);
+        }
+
         generator.resetPerfMetrics();
         assertEquals(0L, generator.perf.chunksFilled.sum());
         assertEquals(0L, biomeSource.perfSnapshot().calls());
         assertEquals(0L, TileIoMetrics.snapshot().looseReads());
+
+        // Verify NoiseCaveMode parsing & per-instance override
+        assertEquals(UkGeoChunkGenerator.NoiseCaveMode.VANILLA,
+            UkGeoChunkGenerator.NoiseCaveMode.resolve("vanilla", false, UkGeoChunkGenerator.NoiseCaveMode.LEGACY));
+        assertEquals(UkGeoChunkGenerator.NoiseCaveMode.LEGACY,
+            UkGeoChunkGenerator.NoiseCaveMode.resolve("LEGACY", true, UkGeoChunkGenerator.NoiseCaveMode.VANILLA));
+        assertEquals(UkGeoChunkGenerator.NoiseCaveMode.BOTH,
+            UkGeoChunkGenerator.NoiseCaveMode.resolve("both", false, UkGeoChunkGenerator.NoiseCaveMode.VANILLA));
+        assertEquals(UkGeoChunkGenerator.NoiseCaveMode.OFF,
+            UkGeoChunkGenerator.NoiseCaveMode.resolve("off", false, UkGeoChunkGenerator.NoiseCaveMode.VANILLA));
+        assertEquals(UkGeoChunkGenerator.NoiseCaveMode.OFF,
+            UkGeoChunkGenerator.NoiseCaveMode.resolve(null, true, UkGeoChunkGenerator.NoiseCaveMode.VANILLA));
+        assertEquals(UkGeoChunkGenerator.NoiseCaveMode.VANILLA,
+            UkGeoChunkGenerator.NoiseCaveMode.resolve("", false, UkGeoChunkGenerator.NoiseCaveMode.VANILLA));
+        assertThrows(IllegalArgumentException.class, () ->
+            UkGeoChunkGenerator.NoiseCaveMode.resolve("bogus_mode", false, UkGeoChunkGenerator.NoiseCaveMode.VANILLA));
+
+        generator.setNoiseCaveModeForTest(UkGeoChunkGenerator.NoiseCaveMode.OFF);
+        ProtoChunk offChunk = new ProtoChunk(
+            new ChunkPos(0, 0),
+            UpgradeData.EMPTY,
+            LevelHeightAccessor.create(-64, 384),
+            biomeRegistry,
+            (BlendingData) null
+        );
+        ChunkTerrainPlanner.apply(plan, offChunk, ChunkTerrainPlanner.CaveMask.none());
+        generator.applyCarvers(null, 12345L, null, null, null, offChunk, net.minecraft.world.level.levelgen.GenerationStep.Carving.AIR);
+        assertEquals(0L, generator.perf.noiseCaveChunks.sum(), "NoiseCaveMode.OFF must skip UKGeo noise caves");
     }
 
     private static UkGeoChunkGenerator.RuntimeData invokeRuntimeData(UkGeoChunkGenerator generator) throws Exception {

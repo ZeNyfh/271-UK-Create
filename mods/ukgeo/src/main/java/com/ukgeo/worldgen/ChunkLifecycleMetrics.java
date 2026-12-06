@@ -111,6 +111,7 @@ final class ChunkLifecycleMetrics {
     final SampleRing applySamples = new SampleRing(LATENCY_RING_CAPACITY);
     final SampleRing fillSamples = new SampleRing(LATENCY_RING_CAPACITY);
     final SampleRing oreSamples = new SampleRing(LATENCY_RING_CAPACITY);
+    final SampleRing noiseCaveSamples = new SampleRing(LATENCY_RING_CAPACITY);
     final SampleRing queueDepthAtSubmitSamples = new SampleRing(LATENCY_RING_CAPACITY);
 
     // --- Interval rate tracking ---
@@ -191,6 +192,17 @@ final class ChunkLifecycleMetrics {
     final LongAdder caveAquiferDemoteEdits = new LongAdder();
     final LongAdder caveWriteNanos = new LongAdder();
     final LongAdder caveBlocksWritten = new LongAdder();
+    final LongAdder caveCellsTotal = new LongAdder();
+    final LongAdder caveCellsSkippedSolid = new LongAdder();
+    final LongAdder caveCarvedAir = new LongAdder();
+    final LongAdder caveCarvedWater = new LongAdder();
+    final LongAdder caveCarvedLava = new LongAdder();
+    final LongAdder caveAquiferDecisions = new LongAdder();
+    final LongAdder caveAquiferBarrierSeals = new LongAdder();
+    final LongAdder caveAquiferFluidTicks = new LongAdder();
+    final LongAdder caveBothLegacyCarved = new LongAdder();
+    final LongAdder caveBothVanillaCarved = new LongAdder();
+    final LongAdder caveBothOverlap = new LongAdder();
 
     final LongAdder veinScan1Nanos = new LongAdder();
     final LongAdder veinScan1SectionsExamined = new LongAdder();
@@ -458,6 +470,7 @@ final class ChunkLifecycleMetrics {
     ) {
         noiseCaveChunks.increment();
         noiseCaveNanos.add(totalNanos);
+        noiseCaveSamples.add(totalNanos);
         if (solidTopsNanos > 0) caveSolidTopsNanos.add(solidTopsNanos);
         if (densityGridNanos > 0) caveDensityGridNanos.add(densityGridNanos);
         if (gridNodes > 0) caveGridNodes.add(gridNodes);
@@ -487,6 +500,32 @@ final class ChunkLifecycleMetrics {
             veinScan1PredicateMatches.add(vein1.predicateMatches);
             veinScan1Removed.add(vein1.removed);
         }
+    }
+
+    void recordNoiseCaveSample(long totalNanos) {
+        noiseCaveChunks.increment();
+        noiseCaveNanos.add(totalNanos);
+        noiseCaveSamples.add(totalNanos);
+    }
+
+    void recordCaveFluidAndCellStats(
+        long cellsTotal,
+        long cellsSkippedSolid,
+        long carvedAir,
+        long carvedWater,
+        long carvedLava,
+        long aquiferDecisions,
+        long aquiferBarrierSeals,
+        long aquiferFluidTicks
+    ) {
+        if (cellsTotal > 0) caveCellsTotal.add(cellsTotal);
+        if (cellsSkippedSolid > 0) caveCellsSkippedSolid.add(cellsSkippedSolid);
+        if (carvedAir > 0) caveCarvedAir.add(carvedAir);
+        if (carvedWater > 0) caveCarvedWater.add(carvedWater);
+        if (carvedLava > 0) caveCarvedLava.add(carvedLava);
+        if (aquiferDecisions > 0) caveAquiferDecisions.add(aquiferDecisions);
+        if (aquiferBarrierSeals > 0) caveAquiferBarrierSeals.add(aquiferBarrierSeals);
+        if (aquiferFluidTicks > 0) caveAquiferFluidTicks.add(aquiferFluidTicks);
     }
 
     void recordVeinScan2(VeinScanStats vein2) {
@@ -750,7 +789,7 @@ final class ChunkLifecycleMetrics {
             + "veinPlanHitRate=%.1f%% sliceBagHitRate=%.1f%% oreIndexHitRate=%.1f%% emptyOriginsCached=%d nearFieldFills=%d farFieldFills=%d "
             + "estFillHz=%.1f intervalFillRate=%.1fc/s fullPromoted=%d intervalFullRate=%.1fc/s "
             + "decorated=%d avgDecor=%.3fms maxDecor=%.3fms fullDecorCalls=%d avgFullDecor=%.3fms maxFullDecor=%.3fms "
-            + "noiseCaveChunks=%d avgNoiseCave=%.3fms ancientCleanupCalls=%d ancientCleanupMs=%.3f riceCleanupCalls=%d riceCleanupMs=%.3f "
+            + "noiseCaveChunks=%d avgNoiseCave=%.3fms p50NoiseCave=%.3fms p95NoiseCave=%.3fms ancientCleanupCalls=%d ancientCleanupMs=%.3f riceCleanupCalls=%d riceCleanupMs=%.3f "
             + "fullDecorAutoDisabled=%s"
             ).formatted(
                 detailedEnabled,
@@ -812,6 +851,8 @@ final class ChunkLifecycleMetrics {
                 millis(maxFullDecorationNanos.sum()),
                 caves,
                 avgMillis(noiseCaveNanos.sum(), caves),
+                noiseCaveSamples.p50Millis(),
+                noiseCaveSamples.p95Millis(),
                 ancientCleanupCalls.sum(),
                 millis(ancientCleanupNanos.sum()),
                 riceCleanupCalls.sum(),
@@ -926,6 +967,17 @@ final class ChunkLifecycleMetrics {
           .append(",aquiferDemoteEdits=").append(caveAquiferDemoteEdits.sum())
           .append(",writeMs=").append(String.format("%.3f", millis(caveWriteNanos.sum())))
           .append(",blocksWritten=").append(caveBlocksWritten.sum())
+          .append(",cellsTotal=").append(caveCellsTotal.sum())
+          .append(",cellsSkipSolid=").append(caveCellsSkippedSolid.sum())
+          .append(",carvedAir=").append(caveCarvedAir.sum())
+          .append(",carvedWater=").append(caveCarvedWater.sum())
+          .append(",carvedLava=").append(caveCarvedLava.sum())
+          .append(",aquiferDec=").append(caveAquiferDecisions.sum())
+          .append(",aquiferSeal=").append(caveAquiferBarrierSeals.sum())
+          .append(",aquiferTicks=").append(caveAquiferFluidTicks.sum())
+          .append(",bothLegacy=").append(caveBothLegacyCarved.sum())
+          .append(",bothVanilla=").append(caveBothVanillaCarved.sum())
+          .append(",bothOverlap=").append(caveBothOverlap.sum())
           .append("}");
         sb.append(" caveCleanup={vein1Ms=").append(String.format("%.3f", millis(veinScan1Nanos.sum())))
           .append(",vein1Sec=").append(veinScan1SectionsExamined.sum()).append("/airSkip=").append(veinScan1SectionsSkippedAir.sum()).append("/palSkip=").append(veinScan1SectionsSkippedPalette.sum())
@@ -1042,6 +1094,7 @@ final class ChunkLifecycleMetrics {
         applySamples.reset();
         fillSamples.reset();
         oreSamples.reset();
+        noiseCaveSamples.reset();
         queueDepthAtSubmitSamples.reset();
 
         lastLogNanos.set(0L);
@@ -1119,6 +1172,17 @@ final class ChunkLifecycleMetrics {
         caveAquiferDemoteEdits.reset();
         caveWriteNanos.reset();
         caveBlocksWritten.reset();
+        caveCellsTotal.reset();
+        caveCellsSkippedSolid.reset();
+        caveCarvedAir.reset();
+        caveCarvedWater.reset();
+        caveCarvedLava.reset();
+        caveAquiferDecisions.reset();
+        caveAquiferBarrierSeals.reset();
+        caveAquiferFluidTicks.reset();
+        caveBothLegacyCarved.reset();
+        caveBothVanillaCarved.reset();
+        caveBothOverlap.reset();
 
         veinScan1Nanos.reset();
         veinScan1SectionsExamined.reset();
