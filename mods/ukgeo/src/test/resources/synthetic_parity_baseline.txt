@@ -1,11 +1,11 @@
-river_core|[0, 2] full=df680f893f3e plan=bc1fee61c040 biome=645c2dc271e3 block=921d2d3e771c air=151448 water=944 lava=0 fluidBound=244
-river_radius_edge|[2, 2] full=32764f6cbcd7 plan=9dd68719ec18 biome=e890447e6e97 block=a10209db8e9c air=150555 water=0 lava=0 fluidBound=0
-river_sentinel_255|[0, -6] full=8e90e493f744 plan=a649760e8cb7 biome=4d637a2b1811 block=2f2ad6925d56 air=147853 water=2239 lava=0 fluidBound=831
+river_core|[0, 2] full=1abcd7d5314a plan=8c3d46a29d34 biome=645c2dc271e3 block=089684199782 air=148573 water=3464 lava=0 fluidBound=1148
+river_radius_edge|[2, 2] full=77e48f226309 plan=48224fba0538 biome=e890447e6e97 block=a10209db8e9c air=150555 water=0 lava=0 fluidBound=0
+river_sentinel_255|[0, -6] full=b3a439c25f63 plan=8b9ca1224eb8 biome=4d637a2b1811 block=ab2988bc5b08 air=148750 water=1167 lava=0 fluidBound=592
 river_missing_width|[1, -6] full=a82ddaaa0891 plan=5960cbae73e1 biome=e890447e6e97 block=9de51cae406e air=151019 water=0 lava=0 fluidBound=0
-river_missing_tile_fallback|[-2, -9] full=68ce8e753da4 plan=43a30f69626a biome=0acfea5e0415 block=8e7ff8d34fa5 air=150686 water=267 lava=0 fluidBound=243
+river_missing_tile_fallback|[-2, -9] full=d713aa085736 plan=560c7f09e997 biome=0acfea5e0415 block=2ed5dfff8d1f air=150686 water=240 lava=0 fluidBound=240
 lake_core|[-8, 2] full=9284bd929fb6 plan=ef117d67f32d biome=4eafafc2318a block=9f954d71e534 air=145408 water=3072 lava=0 fluidBound=916
-lake_edge|[-6, 2] full=16ce74dae40c plan=522f027e8afd biome=4eafafc2318a block=f6f851f081df air=149646 water=812 lava=0 fluidBound=467
-lake_artifact_corridor|[0, 7] full=99bfbf5b7eeb plan=f2221bb8f892 biome=645c2dc271e3 block=e0ed46e183bc air=145924 water=944 lava=0 fluidBound=244
+lake_edge|[-6, 2] full=c4ab893310b9 plan=9efc94240802 biome=4eafafc2318a block=573caf163422 air=149690 water=835 lava=0 fluidBound=442
+lake_artifact_corridor|[0, 7] full=ce948e21f30d plan=50e0a6fa9f7b biome=645c2dc271e3 block=cf49dd8015e5 air=146084 water=400 lava=0 fluidBound=178
 coast_transition|[10, -4] full=58f4706d0e37 plan=970617e4ffa5 biome=984f4b8b782a block=b09014a9e05d air=146554 water=0 lava=0 fluidBound=0
 offshore_ocean|[12, -4] full=e1fc4a613341 plan=f67c1eb4a0aa biome=b8c41ad4d54b block=b239cbbbb97c air=147200 water=4640 lava=0 fluidBound=1294
 mountain_peak|[-12, -12] full=56278f780909 plan=c0dcb024e652 biome=320dc155fe0d block=a2703fd70c63 air=108375 water=0 lava=0 fluidBound=0
