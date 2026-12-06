@@ -355,6 +355,50 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         ARTIFACT,
         DEBUG_OR_SAMPLE
     }
+
+    private enum LakeLookupCaller {
+        RIVER_MOUTH,
+        LAKE_BANK,
+        OTHER
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, int[]> ASCENDING_DISK_OFFSETS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, int[]> ASCENDING_NONZERO_DISK_OFFSETS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static int[] ascendingDiskOffsets(int radius, boolean includeCenter) {
+        var map = includeCenter ? ASCENDING_DISK_OFFSETS : ASCENDING_NONZERO_DISK_OFFSETS;
+        return map.computeIfAbsent(radius, r -> {
+            if (r < 0) {
+                return new int[0];
+            }
+            int r2 = r * r;
+            java.util.ArrayList<int[]> list = new java.util.ArrayList<>();
+            for (int dz = -r; dz <= r; dz++) {
+                for (int dx = -r; dx <= r; dx++) {
+                    int d2 = dx * dx + dz * dz;
+                    if (d2 > r2 || (!includeCenter && d2 == 0)) {
+                        continue;
+                    }
+                    list.add(new int[] {dx, dz, d2});
+                }
+            }
+            list.sort((a, b) -> {
+                int c = Integer.compare(a[2], b[2]);
+                if (c != 0) return c;
+                c = Integer.compare(a[1], b[1]);
+                if (c != 0) return c;
+                return Integer.compare(a[0], b[0]);
+            });
+            int[] flat = new int[list.size() * 3];
+            for (int i = 0; i < list.size(); i++) {
+                int[] e = list.get(i);
+                flat[i * 3] = e[0];
+                flat[i * 3 + 1] = e[1];
+                flat[i * 3 + 2] = e[2];
+            }
+            return flat;
+        });
+    }
     private static final String[] MODDED_ARABLE_PLANTS = {
         "farmersdelight:wild_cabbages",
         "farmersdelight:wild_onions",
@@ -450,7 +494,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     private final Optional<Holder<NoiseGeneratorSettings>> caveSettings;
     private final Optional<NoiseBasedChunkGenerator> caveDelegate;
     private volatile RuntimeData runtimeData;
-    private LakeSurface lakeSurface;
+    LakeSurface lakeSurface;
     private volatile boolean attemptedDataLoad;
     private final Map<String, Optional<BlockStatePair>> blockStateCache = new ConcurrentHashMap<>();
     private final Map<Integer, BlockState> surfaceBlockCache = new ConcurrentHashMap<>();
@@ -926,7 +970,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         int waterForResolve = rawWater;
         int depthForResolve = depth;
         // Mouth blend only on the approach; on-lake columns use the lake path in computeSurfaceWaterShape.
-        LakeDistance lake = nearestEffectiveLake(data, heightWindow, x, z, RIVER_LAKE_BLEND_RADIUS, cache);
+        LakeDistance lake = nearestEffectiveLake(data, heightWindow, x, z, RIVER_LAKE_BLEND_RADIUS, cache, LakeLookupCaller.RIVER_MOUTH);
         boolean blendMouth = lake.found() && lake.blocks() <= RIVER_LAKE_BLEND_RADIUS;
         if (blendMouth) {
             double t = RiverLakeTransition.mouthWeight(lake.blocks(), RIVER_LAKE_BLEND_RADIUS);
@@ -1086,7 +1130,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         int vegetationClass,
         WaterShapeCache cache
     ) {
-        LakeDistance lake = nearestEffectiveLake(data, heightWindow, x, z, LAKE_BANK_BLEND_RADIUS, cache);
+        LakeDistance lake = nearestEffectiveLake(data, heightWindow, x, z, LAKE_BANK_BLEND_RADIUS, cache, LakeLookupCaller.LAKE_BANK);
         if (!lake.found() || lake.blocks() <= 0.0 || lake.blocks() > LAKE_BANK_BLEND_RADIUS + 0.35) {
             return RiverShape.none(originalSurfaceY);
         }
@@ -1388,11 +1432,11 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         return 14;
     }
 
-    private double nearestLakeEdge(RuntimeData data, int x, int z, int radius) {
+    double nearestLakeEdge(RuntimeData data, int x, int z, int radius) {
         return nearestLakeEdge(data, x, z, radius, null);
     }
 
-    private double nearestLakeEdge(RuntimeData data, int x, int z, int radius, WaterShapeCache cache) {
+    double nearestLakeEdge(RuntimeData data, int x, int z, int radius, WaterShapeCache cache) {
         long key = cacheKey(x, z);
         if (cache != null) {
             Double cached = cache.lakeEdgeDistances.get(key);
@@ -1403,36 +1447,45 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         ChunkLifecycleMetrics.WaterPlanStats stats = activeWaterStats(cache);
         if (stats != null) {
             stats.lakeEdgeSearches++;
-            if (!isEffectiveLakeCell(data, x, z, cache)) {
+        }
+        if (!isEffectiveLakeCell(data, x, z, cache)) {
+            if (stats != null) {
                 stats.lakeEdgeDryCenterExits++;
             }
+            if (cache != null) {
+                cache.lakeEdgeDistances.put(key, 0.0);
+            }
+            return 0.0;
         }
-        double bestDistanceSquared = Double.POSITIVE_INFINITY;
-        int radiusSquared = radius * radius;
-        for (int dz = -radius; dz <= radius; dz++) {
-            for (int dx = -radius; dx <= radius; dx++) {
-                int distanceSquared = dx * dx + dz * dz;
-                if (distanceSquared > radiusSquared) {
-                    continue;
-                }
+        double distance = radius;
+        if (radius > 0) {
+            int[] offsets = ascendingDiskOffsets(radius, false);
+            for (int i = 0; i < offsets.length; i += 3) {
                 if (stats != null) {
                     stats.lakeEdgeContainsCalls++;
                 }
-                if (isEffectiveLakeCell(data, x + dx, z + dz, cache)) {
-                    continue;
+                if (!isEffectiveLakeCell(data, x + offsets[i], z + offsets[i + 1], cache)) {
+                    distance = Math.sqrt(offsets[i + 2]);
+                    break;
                 }
-                bestDistanceSquared = Math.min(bestDistanceSquared, distanceSquared);
             }
+        } else {
+            distance = 0.0;
         }
-        double distance = Double.isInfinite(bestDistanceSquared) ? radius : Math.sqrt(bestDistanceSquared);
         if (cache != null) {
             cache.lakeEdgeDistances.put(key, distance);
         }
         return distance;
     }
 
-    private boolean isEffectiveLakeCell(RuntimeData data, int x, int z, WaterShapeCache cache) {
-        return lakeSurface != null && lakeSurface.contains(x, z);
+    boolean isEffectiveLakeCell(RuntimeData data, int x, int z, WaterShapeCache cache) {
+        if (lakeSurface == null) {
+            return false;
+        }
+        if (cache != null && cache.chunkLakeWindow != null && cache.chunkLakeWindow.covers(x, z, 0)) {
+            return cache.chunkLakeWindow.contains(x, z);
+        }
+        return lakeSurface.contains(x, z);
     }
 
     private boolean isLakeSourceCell(RuntimeData data, int x, int z, WaterShapeCache cache) {
@@ -1449,44 +1502,52 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         return vegetationClassAt(data, x, z, cache) == VEGETATION_FRESHWATER;
     }
 
-    private LakeDistance nearestEffectiveLake(RuntimeData data, HeightTileWindow heightWindow, int x, int z, int radius, WaterShapeCache cache) {
+    LakeDistance nearestEffectiveLake(RuntimeData data, HeightTileWindow heightWindow, int x, int z, int radius, WaterShapeCache cache) {
+        return nearestEffectiveLake(data, heightWindow, x, z, radius, cache, LakeLookupCaller.OTHER);
+    }
+
+    private LakeDistance nearestEffectiveLake(RuntimeData data, HeightTileWindow heightWindow, int x, int z, int radius, WaterShapeCache cache, LakeLookupCaller caller) {
         ChunkLifecycleMetrics.WaterPlanStats stats = activeWaterStats(cache);
         if (stats != null) {
             stats.lakeNearestSearches++;
-        }
-        double bestDistanceSquared = Double.POSITIVE_INFINITY;
-        int bestWaterSurfaceY = Integer.MIN_VALUE;
-        int radiusSquared = radius * radius;
-        for (int dz = -radius; dz <= radius; dz++) {
-            for (int dx = -radius; dx <= radius; dx++) {
-                int distanceSquared = dx * dx + dz * dz;
-                if (distanceSquared == 0 || distanceSquared > radiusSquared) {
-                    continue;
-                }
-                if (stats != null) {
-                    stats.lakeNearestCandidates++;
-                    if (distanceSquared >= bestDistanceSquared) {
-                        stats.lakeNearestPrunedBeforeContains++;
-                    }
-                    stats.lakeNearestContainsCalls++;
-                }
-                int sampleX = x + dx;
-                int sampleZ = z + dz;
-                if (!isEffectiveLakeCell(data, sampleX, sampleZ, cache) || distanceSquared >= bestDistanceSquared) {
-                    continue;
-                }
-                int sample = sampleDecimetresOrNodata(heightWindow, sampleX, sampleZ);
-                if (sample == R16HeightTileLayer.NODATA) {
-                    continue;
-                }
-                bestDistanceSquared = distanceSquared;
-                bestWaterSurfaceY = lakeWaterSurfaceY(data, heightWindow, sampleX, sampleZ, rawSurfaceY(heightWindow, sampleX, sampleZ, sample), cache);
+            if (caller == LakeLookupCaller.RIVER_MOUTH) {
+                stats.lakeNearestRiverMouthCalls++;
+            } else if (caller == LakeLookupCaller.LAKE_BANK) {
+                stats.lakeNearestBankCalls++;
             }
         }
-        if (Double.isInfinite(bestDistanceSquared)) {
+        if (lakeSurface == null || radius <= 0) {
             return LakeDistance.none();
         }
-        return new LakeDistance(Math.sqrt(bestDistanceSquared), bestWaterSurfaceY);
+
+        if (cache != null && cache.chunkLakeWindow != null && cache.chunkLakeWindow.covers(x, z, radius)) {
+            return cache.chunkLakeWindow.nearestEffectiveLake(this, heightWindow, x, z, radius, stats);
+        }
+
+        int[] offsets = ascendingDiskOffsets(radius, false);
+        for (int i = 0; i < offsets.length; i += 3) {
+            int dx = offsets[i];
+            int dz = offsets[i + 1];
+            if (stats != null) {
+                stats.lakeNearestCandidates++;
+                stats.lakeNearestContainsCalls++;
+            }
+            int sampleX = x + dx;
+            int sampleZ = z + dz;
+            if (!isEffectiveLakeCell(data, sampleX, sampleZ, cache)) {
+                continue;
+            }
+            int sample = sampleDecimetresOrNodata(heightWindow, sampleX, sampleZ);
+            if (sample == R16HeightTileLayer.NODATA) {
+                continue;
+            }
+            int water = lakeSurface.waterY(sampleX, sampleZ);
+            int waterSurfaceY = water == LakeSurface.NODATA
+                ? rawSurfaceY(heightWindow, sampleX, sampleZ, sample)
+                : water;
+            return new LakeDistance(Math.sqrt(offsets[i + 2]), waterSurfaceY);
+        }
+        return LakeDistance.none();
     }
 
     private double localSurfaceSlope(HeightTileWindow heightWindow, int x, int z, int centerSurfaceY) {
@@ -1818,9 +1879,18 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         return key;
     }
 
+    ChunkLakeWindow chunkLakeWindow(int chunkMinX, int chunkMinZ) {
+        if (lakeSurface == null) {
+            return null;
+        }
+        int halo = Math.max(RIVER_LAKE_BLEND_RADIUS, Math.max(LAKE_BANK_BLEND_RADIUS, LAKE_EDGE_SEARCH_RADIUS));
+        return new ChunkLakeWindow(lakeSurface, chunkMinX, chunkMinZ, halo);
+    }
+
     static final class WaterShapeCache {
         private final RiverSearchIndex riverSearchIndex;
         private final LazyRiverSearchIndex lazyRiverSearchIndex;
+        private final ChunkLakeWindow chunkLakeWindow;
         private final ChunkLifecycleMetrics.WaterPlanStats stats;
         private final Map<Long, RiverShape> shapes = new HashMap<>();
         private final Map<Long, Integer> lakeDepths = new HashMap<>();
@@ -1849,13 +1919,241 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         WaterShapeCache(RiverSearchIndex riverSearchIndex, ChunkLifecycleMetrics.WaterPlanStats stats) {
             this.riverSearchIndex = riverSearchIndex == null ? RiverSearchIndex.empty() : riverSearchIndex;
             this.lazyRiverSearchIndex = null;
+            this.chunkLakeWindow = null;
             this.stats = stats;
         }
 
         WaterShapeCache(LazyRiverSearchIndex lazyRiverSearchIndex, ChunkLifecycleMetrics.WaterPlanStats stats) {
+            this(lazyRiverSearchIndex, null, stats);
+        }
+
+        WaterShapeCache(LazyRiverSearchIndex lazyRiverSearchIndex, ChunkLakeWindow chunkLakeWindow, ChunkLifecycleMetrics.WaterPlanStats stats) {
             this.riverSearchIndex = RiverSearchIndex.empty();
             this.lazyRiverSearchIndex = lazyRiverSearchIndex;
+            this.chunkLakeWindow = chunkLakeWindow;
             this.stats = stats;
+        }
+    }
+
+    static final class ChunkLakeWindow {
+        private static final java.util.concurrent.ConcurrentHashMap<Long, int[]> COARSE_OFFSETS = new java.util.concurrent.ConcurrentHashMap<>();
+
+        private final LakeSurface lakeSurface;
+        private final int minBlockX;
+        private final int maxBlockX;
+        private final int minBlockZ;
+        private final int maxBlockZ;
+        private final int originX;
+        private final int originZ;
+        private final int cellBlocks;
+        private final int cxMin;
+        private final int czMin;
+        private final int coarseW;
+        private final int coarseH;
+        private final java.util.concurrent.atomic.AtomicReferenceArray<LakeSurface.ShoreCell> cells;
+
+        ChunkLakeWindow(LakeSurface lakeSurface, int chunkMinX, int chunkMinZ, int halo) {
+            this.lakeSurface = lakeSurface;
+            this.minBlockX = chunkMinX - halo;
+            this.maxBlockX = chunkMinX + 15 + halo;
+            this.minBlockZ = chunkMinZ - halo;
+            this.maxBlockZ = chunkMinZ + 15 + halo;
+            this.originX = lakeSurface.originX();
+            this.originZ = lakeSurface.originZ();
+            this.cellBlocks = lakeSurface.cellBlocks();
+            this.cxMin = Math.floorDiv(this.minBlockX - this.originX, this.cellBlocks);
+            int cxMax = Math.floorDiv(this.maxBlockX - this.originX, this.cellBlocks);
+            this.czMin = Math.floorDiv(this.minBlockZ - this.originZ, this.cellBlocks);
+            int czMax = Math.floorDiv(this.maxBlockZ - this.originZ, this.cellBlocks);
+            this.coarseW = cxMax - this.cxMin + 1;
+            this.coarseH = czMax - this.czMin + 1;
+            this.cells = new java.util.concurrent.atomic.AtomicReferenceArray<>(this.coarseW * this.coarseH);
+        }
+
+        boolean covers(int x, int z, int radius) {
+            return x - radius >= minBlockX && x + radius <= maxBlockX
+                && z - radius >= minBlockZ && z + radius <= maxBlockZ;
+        }
+
+        LakeSurface.ShoreCell cell(int cx, int cz) {
+            int lx = cx - cxMin;
+            int lz = cz - czMin;
+            if (lx < 0 || lz < 0 || lx >= coarseW || lz >= coarseH) {
+                return lakeSurface.blockCell(cx, cz);
+            }
+            int idx = lz * coarseW + lx;
+            LakeSurface.ShoreCell cached = cells.get(idx);
+            if (cached != null) {
+                return cached;
+            }
+            LakeSurface.ShoreCell loaded = lakeSurface.blockCell(cx, cz);
+            cells.compareAndSet(idx, null, loaded);
+            return loaded;
+        }
+
+        boolean contains(int x, int z) {
+            int cx = Math.floorDiv(x - originX, cellBlocks);
+            int cz = Math.floorDiv(z - originZ, cellBlocks);
+            LakeSurface.ShoreCell cell = cell(cx, cz);
+            if (cell.isDry()) {
+                return false;
+            }
+            if (cell.isUniformWet()) {
+                return true;
+            }
+            int localIdx = Math.floorMod(z - originZ, cellBlocks) * cellBlocks + Math.floorMod(x - originX, cellBlocks);
+            return cell.isWet(localIdx);
+        }
+
+        LakeDistance nearestEffectiveLake(
+            UkGeoChunkGenerator generator,
+            HeightTileWindow heightWindow,
+            int x,
+            int z,
+            int radius,
+            ChunkLifecycleMetrics.WaterPlanStats stats
+        ) {
+            int radiusSquared = radius * radius;
+            int bx0 = x - radius;
+            int bx1 = x + radius;
+            int bz0 = z - radius;
+            int bz1 = z + radius;
+            int centerCx = Math.floorDiv(x - originX, cellBlocks);
+            int centerCz = Math.floorDiv(z - originZ, cellBlocks);
+            int[] coarseOffsets = coarseCellOffsets(radius, cellBlocks);
+
+            int bestDistanceSquared = Integer.MAX_VALUE;
+            int bestDx = Integer.MAX_VALUE;
+            int bestDz = Integer.MAX_VALUE;
+            int bestX = Integer.MIN_VALUE;
+            int bestZ = Integer.MIN_VALUE;
+            int bestSample = 0;
+
+            for (int i = 0; i < coarseOffsets.length; i += 3) {
+                int minBoundSq = coarseOffsets[i + 2];
+                if (minBoundSq > radiusSquared || minBoundSq > bestDistanceSquared) {
+                    break;
+                }
+                int cx = centerCx + coarseOffsets[i];
+                int cz = centerCz + coarseOffsets[i + 1];
+                int cellMinX = originX + cx * cellBlocks;
+                int cellMaxX = cellMinX + cellBlocks - 1;
+                int cellMinZ = originZ + cz * cellBlocks;
+                int cellMaxZ = cellMinZ + cellBlocks - 1;
+
+                int xLo = Math.max(cellMinX, bx0);
+                int xHi = Math.min(cellMaxX, bx1);
+                int zLo = Math.max(cellMinZ, bz0);
+                int zHi = Math.min(cellMaxZ, bz1);
+                if (xLo > xHi || zLo > zHi) {
+                    continue;
+                }
+
+                int nearDx = (x < xLo ? xLo : (x > xHi ? xHi : x)) - x;
+                int nearDz = (z < zLo ? zLo : (z > zHi ? zHi : z)) - z;
+                int cellMinDistSq = nearDx * nearDx + nearDz * nearDz;
+                if (cellMinDistSq > radiusSquared || cellMinDistSq > bestDistanceSquared) {
+                    continue;
+                }
+                if (cellMinDistSq == bestDistanceSquared && (zLo - z) > bestDz) {
+                    continue;
+                }
+
+                LakeSurface.ShoreCell cell = cell(cx, cz);
+                if (cell.isDry()) {
+                    if (stats != null) {
+                        stats.lakeNearestCoarseCellsSkipped++;
+                    }
+                    continue;
+                }
+
+                boolean uniformWet = cell.isUniformWet();
+                for (int bz = zLo; bz <= zHi; bz++) {
+                    int dz = bz - z;
+                    int dzSq = dz * dz;
+                    if (dzSq > radiusSquared || dzSq > bestDistanceSquared) {
+                        continue;
+                    }
+                    int rowOffset = (bz - cellMinZ) * cellBlocks - cellMinX;
+                    for (int bx = xLo; bx <= xHi; bx++) {
+                        int dx = bx - x;
+                        int distanceSquared = dx * dx + dzSq;
+                        if (distanceSquared == 0 || distanceSquared > radiusSquared) {
+                            continue;
+                        }
+                        if (stats != null) {
+                            stats.lakeNearestCandidates++;
+                        }
+                        if (distanceSquared > bestDistanceSquared
+                            || (distanceSquared == bestDistanceSquared && (dz > bestDz || (dz == bestDz && dx >= bestDx)))) {
+                            if (stats != null) {
+                                stats.lakeNearestPrunedBeforeContains++;
+                            }
+                            continue;
+                        }
+                        if (stats != null) {
+                            stats.lakeNearestContainsCalls++;
+                        }
+                        if (!uniformWet && !cell.isWet(rowOffset + bx)) {
+                            continue;
+                        }
+                        int sample = generator.sampleDecimetresOrNodata(heightWindow, bx, bz);
+                        if (sample == R16HeightTileLayer.NODATA) {
+                            continue;
+                        }
+                        bestDistanceSquared = distanceSquared;
+                        bestDx = dx;
+                        bestDz = dz;
+                        bestX = bx;
+                        bestZ = bz;
+                        bestSample = sample;
+                    }
+                }
+            }
+
+            if (bestX == Integer.MIN_VALUE) {
+                return LakeDistance.none();
+            }
+            int water = lakeSurface.waterY(bestX, bestZ);
+            int waterSurfaceY = water == LakeSurface.NODATA
+                ? generator.rawSurfaceY(heightWindow, bestX, bestZ, bestSample)
+                : water;
+            return new LakeDistance(Math.sqrt(bestDistanceSquared), waterSurfaceY);
+        }
+
+        private static int[] coarseCellOffsets(int radius, int cellBlocks) {
+            long key = ((long) radius << 32) | (cellBlocks & 0xFFFFFFFFL);
+            return COARSE_OFFSETS.computeIfAbsent(key, ignored -> {
+                int cellSpan = (radius + cellBlocks - 1) / cellBlocks + 1;
+                java.util.ArrayList<int[]> list = new java.util.ArrayList<>();
+                int r2 = radius * radius;
+                for (int dcz = -cellSpan; dcz <= cellSpan; dcz++) {
+                    int minDz = minAxisDist(dcz, cellBlocks);
+                    for (int dcx = -cellSpan; dcx <= cellSpan; dcx++) {
+                        int minDx = minAxisDist(dcx, cellBlocks);
+                        int boundSq = minDx * minDx + minDz * minDz;
+                        if (boundSq <= r2) {
+                            list.add(new int[] {dcx, dcz, boundSq});
+                        }
+                    }
+                }
+                list.sort((a, b) -> Integer.compare(a[2], b[2]));
+                int[] flat = new int[list.size() * 3];
+                for (int i = 0; i < list.size(); i++) {
+                    int[] e = list.get(i);
+                    flat[i * 3] = e[0];
+                    flat[i * 3 + 1] = e[1];
+                    flat[i * 3 + 2] = e[2];
+                }
+                return flat;
+            });
+        }
+
+        private static int minAxisDist(int dc, int cellBlocks) {
+            if (dc == 0) {
+                return 0;
+            }
+            return (Math.abs(dc) - 1) * cellBlocks + 1;
         }
     }
 
@@ -7600,7 +7898,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         }
     }
 
-    private record LakeDistance(double blocks, int waterSurfaceY) {
+    record LakeDistance(double blocks, int waterSurfaceY) {
         static LakeDistance none() {
             return new LakeDistance(Double.POSITIVE_INFINITY, Integer.MIN_VALUE);
         }

@@ -14,6 +14,7 @@ final class LakeSurface {
     static final int MAX_NEGATIVE_SAMPLES = 65_536;
     private static final long NO_OWNER = Long.MIN_VALUE;
     private static final ShoreCell DRY_CELL = new ShoreCell(NO_OWNER, null);
+    private static final ShoreCell WET_SINGLE_CELL = new ShoreCell(0L, null);
     private static final int[][] NEIGHBOURS = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
 
     @FunctionalInterface
@@ -86,6 +87,28 @@ final class LakeSurface {
         return Math.floorMod(z - originZ, cellBlocks) * cellBlocks + Math.floorMod(x - originX, cellBlocks);
     }
 
+    int originX() {
+        return originX;
+    }
+
+    int originZ() {
+        return originZ;
+    }
+
+    int cellBlocks() {
+        return cellBlocks;
+    }
+
+    ShoreCell blockCell(int cx, int cz) {
+        if (cx < 0 || cz < 0 || cx >= width || cz >= depth) {
+            return DRY_CELL;
+        }
+        if (cellBlocks == 1) {
+            return sample(cx, cz) != NODATA ? WET_SINGLE_CELL : DRY_CELL;
+        }
+        return shoreCell(cx, cz);
+    }
+
     private ShoreCell shoreCell(int cx, int cz) {
         long cell = key(cx, cz);
         ShoreCell cached = shores.get(cell);
@@ -143,7 +166,27 @@ final class LakeSurface {
         return new ShoreCell(NO_OWNER, owners);
     }
 
-    private record ShoreCell(long uniformOwner, long[] owners) {
+    static final class ShoreCell {
+        private final long uniformOwner;
+        private final long[] owners;
+
+        ShoreCell(long uniformOwner, long[] owners) {
+            this.uniformOwner = uniformOwner;
+            this.owners = owners;
+        }
+
+        boolean isDry() {
+            return this == DRY_CELL;
+        }
+
+        boolean isUniformWet() {
+            return owners == null && uniformOwner != NO_OWNER;
+        }
+
+        boolean isWet(int index) {
+            return owners == null ? uniformOwner != NO_OWNER : owners[index] != NO_OWNER;
+        }
+
         long ownerAt(int index) {
             return owners == null ? uniformOwner : owners[index];
         }

@@ -161,9 +161,12 @@ final class ChunkLifecycleMetrics {
     final LongAdder waterBranchOtherCount = new LongAdder();
     final LongAdder finishWaterPlanningNanos = new LongAdder();
     final LongAdder lakeNearestSearches = new LongAdder();
+    final LongAdder lakeNearestRiverMouthCalls = new LongAdder();
+    final LongAdder lakeNearestBankCalls = new LongAdder();
     final LongAdder lakeNearestCandidates = new LongAdder();
     final LongAdder lakeNearestContainsCalls = new LongAdder();
     final LongAdder lakeNearestPrunedBeforeContains = new LongAdder();
+    final LongAdder lakeNearestCoarseCellsSkipped = new LongAdder();
     final LongAdder lakeEdgeSearches = new LongAdder();
     final LongAdder lakeEdgeDryCenterExits = new LongAdder();
     final LongAdder lakeEdgeContainsCalls = new LongAdder();
@@ -413,9 +416,12 @@ final class ChunkLifecycleMetrics {
         if (stats.finishWaterPlanningNanos > 0) finishWaterPlanningNanos.add(stats.finishWaterPlanningNanos);
 
         if (stats.lakeNearestSearches > 0) lakeNearestSearches.add(stats.lakeNearestSearches);
+        if (stats.lakeNearestRiverMouthCalls > 0) lakeNearestRiverMouthCalls.add(stats.lakeNearestRiverMouthCalls);
+        if (stats.lakeNearestBankCalls > 0) lakeNearestBankCalls.add(stats.lakeNearestBankCalls);
         if (stats.lakeNearestCandidates > 0) lakeNearestCandidates.add(stats.lakeNearestCandidates);
         if (stats.lakeNearestContainsCalls > 0) lakeNearestContainsCalls.add(stats.lakeNearestContainsCalls);
         if (stats.lakeNearestPrunedBeforeContains > 0) lakeNearestPrunedBeforeContains.add(stats.lakeNearestPrunedBeforeContains);
+        if (stats.lakeNearestCoarseCellsSkipped > 0) lakeNearestCoarseCellsSkipped.add(stats.lakeNearestCoarseCellsSkipped);
         if (stats.lakeEdgeSearches > 0) lakeEdgeSearches.add(stats.lakeEdgeSearches);
         if (stats.lakeEdgeDryCenterExits > 0) lakeEdgeDryCenterExits.add(stats.lakeEdgeDryCenterExits);
         if (stats.lakeEdgeContainsCalls > 0) lakeEdgeContainsCalls.add(stats.lakeEdgeContainsCalls);
@@ -864,9 +870,12 @@ final class ChunkLifecycleMetrics {
           .append(",finishMs=").append(String.format("%.3f", millis(finishWaterPlanningNanos.sum())))
           .append("}");
         sb.append(" lakeSearch={nearest=").append(lakeNearestSearches.sum())
+          .append(",mouthCalls=").append(lakeNearestRiverMouthCalls.sum())
+          .append(",bankCalls=").append(lakeNearestBankCalls.sum())
           .append(",candidates=").append(lakeNearestCandidates.sum())
           .append(",nearestContains=").append(lakeNearestContainsCalls.sum())
           .append(",prunedBeforeContains=").append(lakeNearestPrunedBeforeContains.sum())
+          .append(",coarseSkipped=").append(lakeNearestCoarseCellsSkipped.sum())
           .append(",edgeSearches=").append(lakeEdgeSearches.sum())
           .append(",edgeDryExits=").append(lakeEdgeDryCenterExits.sum())
           .append(",edgeContains=").append(lakeEdgeContainsCalls.sum());
@@ -1059,9 +1068,12 @@ final class ChunkLifecycleMetrics {
         waterBranchOtherCount.reset();
         finishWaterPlanningNanos.reset();
         lakeNearestSearches.reset();
+        lakeNearestRiverMouthCalls.reset();
+        lakeNearestBankCalls.reset();
         lakeNearestCandidates.reset();
         lakeNearestContainsCalls.reset();
         lakeNearestPrunedBeforeContains.reset();
+        lakeNearestCoarseCellsSkipped.reset();
         lakeEdgeSearches.reset();
         lakeEdgeDryCenterExits.reset();
         lakeEdgeContainsCalls.reset();
@@ -1278,9 +1290,12 @@ final class ChunkLifecycleMetrics {
         long finishWaterPlanningNanos;
 
         long lakeNearestSearches;
+        long lakeNearestRiverMouthCalls;
+        long lakeNearestBankCalls;
         long lakeNearestCandidates;
         long lakeNearestContainsCalls;
         long lakeNearestPrunedBeforeContains;
+        long lakeNearestCoarseCellsSkipped;
         long lakeEdgeSearches;
         long lakeEdgeDryCenterExits;
         long lakeEdgeContainsCalls;

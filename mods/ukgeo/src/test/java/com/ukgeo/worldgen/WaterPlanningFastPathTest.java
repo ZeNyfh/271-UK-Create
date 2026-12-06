@@ -699,6 +699,159 @@ class WaterPlanningFastPathTest {
         assertEquals(4, d.halfWidth());
     }
 
+
+    @Test
+    void p13LakeSearchPruningAndDryCenterExitMatchBruteForceExactly() throws Exception {
+        // 80x80 world with vegetation cell_blocks=4, two lakes at distinct elevations, river artifact, and NODATA hole
+        Path root = temp.resolve("p13_lake_dataset");
+        Files.createDirectories(root);
+        String manifest = """
+            {
+              "format": "uk-raster-tiles-v1",
+              "tile_size": 80,
+              "world": {
+                "width": 80,
+                "depth": 80,
+                "padded_width": 80,
+                "padded_depth": 80,
+                "minecraft_min_x": 0,
+                "minecraft_min_z": 0,
+                "minecraft_max_x": 79,
+                "minecraft_max_z": 79
+              },
+              "height": {
+                "path": "height",
+                "extension": ".r16",
+                "sea_level_y": 64
+              },
+              "vegetation": {
+                "path": "vegetation",
+                "extension": ".u8",
+                "cell_blocks": 4
+              }
+            }
+            """;
+        Files.writeString(root.resolve("manifest.json"), manifest, StandardCharsets.UTF_8);
+
+        int size = 80;
+        short[] h = new short[size * size];
+        java.util.Arrays.fill(h, (short) 200);
+        // Lake 1 around (16..27, 16..27) lower terrain (70 -> ~66), Lake 2 around (36..43, 16..27) higher terrain (250 -> ~72)
+        for (int z = 16; z < 28; z++) {
+            for (int x = 16; x < 28; x++) h[z * size + x] = 70;
+            for (int x = 36; x < 44; x++) h[z * size + x] = 250;
+        }
+        // NODATA hole inside edge of Lake 1 at (27, 20)
+        h[20 * size + 27] = R16HeightTileLayer.NODATA;
+
+        int vegW = 80;
+        byte[] veg = new byte[vegW * vegW];
+        for (int vz = 4; vz <= 6; vz++) {
+            for (int vx = 4; vx <= 6; vx++) veg[vz * vegW + vx] = (byte) UkGeoChunkGenerator.VEGETATION_FRESHWATER;
+            for (int vx = 9; vx <= 10; vx++) veg[vz * vegW + vx] = (byte) UkGeoChunkGenerator.VEGETATION_FRESHWATER;
+        }
+        writeR16Tile(root.resolve("height/000_000.r16"), h, size, 0, 0, size);
+        writeU8Tile(root.resolve("vegetation/000_000.u8"), veg, vegW, 0, 0, vegW);
+
+        BenchmarkWorkloads.GeneratorRig rig = BenchmarkWorkloads.createRig(root);
+        UkGeoChunkGenerator gen = rig.generator();
+        UkGeoChunkGenerator.RuntimeData data = gen.data();
+        HeightTileWindow hw = HeightTileWindow.forChunk(data.height(), data.manifest(), 16, 16, 40);
+
+        // Dry center nearestLakeEdge exits immediately with 0.0 and zero contains calls
+        ChunkLifecycleMetrics.WaterPlanStats dryStats = new ChunkLifecycleMetrics.WaterPlanStats();
+        UkGeoChunkGenerator.ChunkLakeWindow window = gen.chunkLakeWindow(16, 16);
+        UkGeoChunkGenerator.WaterShapeCache cache = new UkGeoChunkGenerator.WaterShapeCache(
+            gen.lazyRiverSearchIndex(data, 16, 16, false), window, dryStats);
+        double dryEdge = gen.nearestLakeEdge(data, 32, 20, 24, cache);
+        assertEquals(0.0, dryEdge, 1e-9);
+        if (TileIoMetrics.ENABLED) {
+            assertEquals(1L, dryStats.lakeEdgeDryCenterExits);
+            assertEquals(0L, dryStats.lakeEdgeContainsCalls);
+        }
+
+        // Compare nearestEffectiveLake & nearestLakeEdge across 16x16 chunk (both window and direct) against brute-force reference
+        UkGeoChunkGenerator.WaterShapeCache directCache = new UkGeoChunkGenerator.WaterShapeCache(
+            UkGeoChunkGenerator.RiverSearchIndex.empty(), null);
+        int nearestHits = 0;
+        int interiorEdgeHits = 0;
+        for (int z = 16; z < 32; z++) {
+            for (int x = 16; x < 32; x++) {
+                UkGeoChunkGenerator.LakeDistance expectedNearest = bruteForceNearestLake(gen, data, hw, x, z, 20);
+                UkGeoChunkGenerator.LakeDistance winNearest = gen.nearestEffectiveLake(data, hw, x, z, 20, cache);
+                UkGeoChunkGenerator.LakeDistance dirNearest = gen.nearestEffectiveLake(data, hw, x, z, 20, directCache);
+                assertEquals(expectedNearest, winNearest, "Window mismatch at (" + x + "," + z + ")");
+                assertEquals(expectedNearest, dirNearest, "Direct mismatch at (" + x + "," + z + ")");
+                if (expectedNearest.found()) nearestHits++;
+
+                double expectedEdge = bruteForceLakeEdge(gen, data, x, z, 24);
+                double winEdge = gen.nearestLakeEdge(data, x, z, 24, cache);
+                assertEquals(expectedEdge, winEdge, 1e-9, "Edge distance mismatch at (" + x + "," + z + ")");
+                if (winEdge > 0.0) interiorEdgeHits++;
+            }
+        }
+        assertTrue(nearestHits > 50, "Test must hit multi-lake cells: nearestHits=" + nearestHits);
+        assertTrue(interiorEdgeHits > 50, "Test must cover interior lake cells: interiorEdgeHits=" + interiorEdgeHits);
+        // Verify far dry chunk produces 0 contains calls via coarse cell skip when tested cleanly
+        Path dryRoot = temp.resolve("p13_all_dry");
+        Files.createDirectories(dryRoot);
+        Files.writeString(dryRoot.resolve("manifest.json"), manifest, StandardCharsets.UTF_8);
+        writeR16Tile(dryRoot.resolve("height/000_000.r16"), h, size, 0, 0, size);
+        writeU8Tile(dryRoot.resolve("vegetation/000_000.u8"), new byte[vegW * vegW], vegW, 0, 0, vegW);
+        BenchmarkWorkloads.GeneratorRig dryRig = BenchmarkWorkloads.createRig(dryRoot);
+        UkGeoChunkGenerator.ChunkLakeWindow allDryWin = dryRig.generator().chunkLakeWindow(16, 16);
+        ChunkLifecycleMetrics.WaterPlanStats allDryStats = new ChunkLifecycleMetrics.WaterPlanStats();
+        UkGeoChunkGenerator.WaterShapeCache allDryCache = new UkGeoChunkGenerator.WaterShapeCache(
+            dryRig.generator().lazyRiverSearchIndex(dryRig.generator().data(), 16, 16, false), allDryWin, allDryStats);
+        HeightTileWindow dryHw = HeightTileWindow.forChunk(dryRig.generator().data().height(), dryRig.generator().data().manifest(), 16, 16, 40);
+        for (int z = 16; z < 32; z++) {
+            for (int x = 16; x < 32; x++) {
+                assertFalse(dryRig.generator().nearestEffectiveLake(dryRig.generator().data(), dryHw, x, z, 32, allDryCache).found());
+            }
+        }
+        if (TileIoMetrics.ENABLED) {
+            assertEquals(0L, allDryStats.lakeNearestContainsCalls, "Dry coarse cells must avoid block contains calls");
+            assertTrue(allDryStats.lakeNearestCoarseCellsSkipped > 0L);
+        }
+    }
+
+    private static UkGeoChunkGenerator.LakeDistance bruteForceNearestLake(
+        UkGeoChunkGenerator gen, UkGeoChunkGenerator.RuntimeData data, HeightTileWindow hw, int x, int z, int radius
+    ) {
+        double bestDistSq = Double.POSITIVE_INFINITY;
+        int bestY = Integer.MIN_VALUE;
+        int r2 = radius * radius;
+        for (int dz = -radius; dz <= radius; dz++) {
+            for (int dx = -radius; dx <= radius; dx++) {
+                int d2 = dx * dx + dz * dz;
+                if (d2 == 0 || d2 > r2) continue;
+                if (!gen.isEffectiveLakeCell(data, x + dx, z + dz, null) || d2 >= bestDistSq) continue;
+                int dm = HeightTileWindow.sampleDecimetresOrNodata(hw, data.height(), x + dx, z + dz);
+                if (dm == R16HeightTileLayer.NODATA) continue;
+                bestDistSq = d2;
+                int wy = gen.lakeSurface.waterY(x + dx, z + dz);
+                bestY = wy != LakeSurface.NODATA ? wy : 64 + (int) Math.round(dm / 10.0 * 0.315);
+            }
+        }
+        return Double.isInfinite(bestDistSq) ? UkGeoChunkGenerator.LakeDistance.none()
+            : new UkGeoChunkGenerator.LakeDistance(Math.sqrt(bestDistSq), bestY);
+    }
+
+    private static double bruteForceLakeEdge(UkGeoChunkGenerator gen, UkGeoChunkGenerator.RuntimeData data, int x, int z, int radius) {
+        double best = Double.POSITIVE_INFINITY;
+        int r2 = radius * radius;
+        for (int dz = -radius; dz <= radius; dz++) {
+            for (int dx = -radius; dx <= radius; dx++) {
+                int d2 = dx * dx + dz * dz;
+                if (d2 > r2) continue;
+                if (!gen.isEffectiveLakeCell(data, x + dx, z + dz, null)) {
+                    best = Math.min(best, d2);
+                }
+            }
+        }
+        return Double.isInfinite(best) ? radius : Math.sqrt(best);
+    }
+
     private static void set(byte[] arr, int stride, int x, int z, int value) {
         arr[z * stride + x] = (byte) value;
     }

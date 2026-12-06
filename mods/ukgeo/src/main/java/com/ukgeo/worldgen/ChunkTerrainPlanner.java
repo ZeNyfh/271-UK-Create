@@ -62,6 +62,7 @@ final class ChunkTerrainPlanner {
 
         logParallelModeOnce();
         UkGeoChunkGenerator.LazyRiverSearchIndex lazyRiverSearchIndex = generator.lazyRiverSearchIndex(data, chunkMinX, chunkMinZ);
+        UkGeoChunkGenerator.ChunkLakeWindow chunkLakeWindow = generator.chunkLakeWindow(chunkMinX, chunkMinZ);
 
         long surfaceStartNanos = System.nanoTime();
         int gridSize = CHUNK_SIZE + BORDER * 2;
@@ -113,13 +114,13 @@ final class ChunkTerrainPlanner {
         if (shouldParallelize(CHUNK_SIZE * CHUNK_SIZE, PARALLEL_COLUMN_THRESHOLD)) {
             forEachPlanningCell(CHUNK_SIZE * CHUNK_SIZE, PARALLEL_COLUMN_THRESHOLD, index -> {
                 ChunkLifecycleMetrics.WaterPlanStats localStats = detailed ? new ChunkLifecycleMetrics.WaterPlanStats() : null;
-                planColumn(generator, data, heightWindow, columns, surfaceGrid, gridSize, chunkMinX, chunkMinZ, minBuildY, maxBuildY, index, new UkGeoChunkGenerator.WaterShapeCache(lazyRiverSearchIndex, localStats));
+                planColumn(generator, data, heightWindow, columns, surfaceGrid, gridSize, chunkMinX, chunkMinZ, minBuildY, maxBuildY, index, new UkGeoChunkGenerator.WaterShapeCache(lazyRiverSearchIndex, chunkLakeWindow, localStats));
                 if (localStats != null) {
                     generator.perf.recordWaterPlanStats(localStats);
                 }
             });
         } else {
-            UkGeoChunkGenerator.WaterShapeCache waterShapeCache = new UkGeoChunkGenerator.WaterShapeCache(lazyRiverSearchIndex, waterStats);
+            UkGeoChunkGenerator.WaterShapeCache waterShapeCache = new UkGeoChunkGenerator.WaterShapeCache(lazyRiverSearchIndex, chunkLakeWindow, waterStats);
             for (int index = 0; index < CHUNK_SIZE * CHUNK_SIZE; index++) {
                 planColumn(generator, data, heightWindow, columns, surfaceGrid, gridSize, chunkMinX, chunkMinZ, minBuildY, maxBuildY, index, waterShapeCache);
             }
