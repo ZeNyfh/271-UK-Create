@@ -1,0 +1,295 @@
+package com.ukgeo.worldgen;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.mojang.serialization.Lifecycle;
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.SharedConstants;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.MappedRegistry;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.LevelHeightAccessor;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.BiomeGenerationSettings;
+import net.minecraft.world.level.biome.BiomeSpecialEffects;
+import net.minecraft.world.level.biome.MobSpawnSettings;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.ProtoChunk;
+import net.minecraft.world.level.chunk.UpgradeData;
+import net.minecraft.world.level.levelgen.blending.BlendingData;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+class CaveCleanupPaletteTest {
+    private static MappedRegistry<Biome> biomeRegistry;
+
+    @BeforeAll
+    static void bootstrap() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        biomeRegistry = new MappedRegistry<>(Registries.BIOME, Lifecycle.stable());
+        Biome dummy = new Biome.BiomeBuilder()
+            .hasPrecipitation(true)
+            .temperature(0.5f)
+            .downfall(0.5f)
+            .specialEffects(new BiomeSpecialEffects.Builder()
+                .waterColor(0x3F76E4)
+                .waterFogColor(0x050533)
+                .fogColor(0xC0D8FF)
+                .skyColor(0x78A7FF)
+                .build())
+            .mobSpawnSettings(MobSpawnSettings.EMPTY)
+            .generationSettings(BiomeGenerationSettings.EMPTY)
+            .build();
+        Registry.register(biomeRegistry, ResourceKey.create(Registries.BIOME, ResourceLocation.withDefaultNamespace("plains")), dummy);
+        biomeRegistry.freeze();
+    }
+
+    @Test
+    void p34VeinCleanupSkipsAirSolidStoneAndBuriedOreSectionsWhileMatchingUnprunedOracleIncludingMultiSectionCascades() {
+        ProtoChunk fastChunk = new ProtoChunk(
+            new ChunkPos(0, 0),
+            UpgradeData.EMPTY,
+            LevelHeightAccessor.create(-128, 768),
+            biomeRegistry,
+            (BlendingData) null
+        );
+        ProtoChunk oracleChunk = new ProtoChunk(
+            new ChunkPos(0, 0),
+            UpgradeData.EMPTY,
+            LevelHeightAccessor.create(-128, 768),
+            biomeRegistry,
+            (BlendingData) null
+        );
+        populateVeinTestTerrain(fastChunk);
+        populateVeinTestTerrain(oracleChunk);
+
+        ChunkLifecycleMetrics.VeinScanStats stats =
+            UkGeoChunkGenerator.stripFloatingCaveVeins(fastChunk, -128, 639, true);
+        UkGeoChunkGenerator.stripFloatingCaveVeinsUnprunedForTest(oracleChunk, -128, 639);
+
+        assertChunkBlocksEqual(oracleChunk, fastChunk);
+        // Verify single-boundary cascade (y=-1 -> y=0 -> y=1)
+        assertEquals(Blocks.AIR.defaultBlockState(), fastChunk.getBlockState(new BlockPos(5, -1, 5)));
+        assertEquals(Blocks.AIR.defaultBlockState(), fastChunk.getBlockState(new BlockPos(5, 0, 5)));
+        assertEquals(Blocks.AIR.defaultBlockState(), fastChunk.getBlockState(new BlockPos(5, 1, 5)));
+        // Verify full 16-block pillar cascade through an initially airless section (-48..-33) into -32
+        assertEquals(Blocks.AIR.defaultBlockState(), fastChunk.getBlockState(new BlockPos(11, -33, 11)));
+        assertEquals(Blocks.AIR.defaultBlockState(), fastChunk.getBlockState(new BlockPos(11, -32, 11)));
+        // Buried granite/ore inside solid stone/deepslate sections must stay intact
+        assertEquals(Blocks.GRANITE.defaultBlockState(), fastChunk.getBlockState(new BlockPos(8, -104, 8)));
+        assertEquals(Blocks.DEEPSLATE_IRON_ORE.defaultBlockState(), fastChunk.getBlockState(new BlockPos(9, -104, 9)));
+        // Water-adjacent smooth basalt on chunk boundary must strip
+        assertEquals(Blocks.AIR.defaultBlockState(), fastChunk.getBlockState(new BlockPos(0, 32, 0)));
+
+        if (TileIoMetrics.ENABLED) {
+            assertEquals(48L, stats.sectionsExamined);
+            assertTrue(stats.sectionsSkippedAir > 30L, "Expected all-air sections skipped: " + stats.sectionsSkippedAir);
+            assertTrue(stats.sectionsSkippedPalette >= 2L,
+                "Expected pure-stone & buried-ore sections skipped via palette: " + stats.sectionsSkippedPalette);
+        }
+    }
+
+    @Test
+    void p34StrayWaterCleanupSkipsWaterFreeSectionsAndMatchesUnprunedOracleBitForBit() {
+        ProtoChunk fastChunk = new ProtoChunk(
+            new ChunkPos(1, 1),
+            UpgradeData.EMPTY,
+            LevelHeightAccessor.create(-128, 768),
+            biomeRegistry,
+            (BlendingData) null
+        );
+        ProtoChunk oracleChunk = new ProtoChunk(
+            new ChunkPos(1, 1),
+            UpgradeData.EMPTY,
+            LevelHeightAccessor.create(-128, 768),
+            biomeRegistry,
+            (BlendingData) null
+        );
+
+        ChunkTerrainPlanner.ColumnPlan[] cols = new ChunkTerrainPlanner.ColumnPlan[256];
+        for (int z = 0; z < 16; z++) {
+            for (int x = 0; x < 16; x++) {
+                int idx = z * 16 + x;
+                if (x < 6) {
+                    cols[idx] = column(80, false, Integer.MIN_VALUE);
+                } else if (x < 12) {
+                    cols[idx] = column(68, true, 66);
+                } else {
+                    cols[idx] = column(50, false, Integer.MIN_VALUE);
+                }
+            }
+        }
+        ChunkTerrainPlanner.Plan plan = new ChunkTerrainPlanner.Plan(cols, new ChunkTerrainPlanner.OrePlacement[0], 64);
+
+        populateStrayWaterTestTerrain(fastChunk);
+        populateStrayWaterTestTerrain(oracleChunk);
+
+        ChunkLifecycleMetrics metrics = new ChunkLifecycleMetrics();
+        ChunkTerrainPlanner.stripStrayCaveWaterAfterCarving(plan, fastChunk, metrics);
+        ChunkTerrainPlanner.stripStrayCaveWaterUnprunedForTest(plan, oracleChunk);
+
+        assertChunkBlocksEqual(oracleChunk, fastChunk);
+        assertEquals(Blocks.AIR.defaultBlockState(), fastChunk.getBlockState(new BlockPos(2, -100, 2)));
+        assertEquals(Blocks.AIR.defaultBlockState(), fastChunk.getBlockState(new BlockPos(2, 70, 2)));
+        assertEquals(Blocks.WATER.defaultBlockState(), fastChunk.getBlockState(new BlockPos(8, 66, 4)));
+        assertEquals(Blocks.AIR.defaultBlockState(), fastChunk.getBlockState(new BlockPos(8, 67, 4)));
+        assertEquals(Blocks.WATER.defaultBlockState(), fastChunk.getBlockState(new BlockPos(14, 64, 4)));
+        assertEquals(Blocks.AIR.defaultBlockState(), fastChunk.getBlockState(new BlockPos(14, 65, 4)));
+
+        if (TileIoMetrics.ENABLED) {
+            assertEquals(48L, metrics.strayWaterSectionsExamined.sum());
+            assertTrue(metrics.strayWaterSectionsSkipped.sum() >= 40L,
+                "Expected >40 water-free sections skipped: " + metrics.strayWaterSectionsSkipped.sum());
+        }
+    }
+
+    @Test
+    void p34FluidBoundaryTicksSkipDrySectionsAndPreserveExactOrderingAndCap() {
+        ProtoChunk chunk = new ProtoChunk(
+            new ChunkPos(2, -1),
+            UpgradeData.EMPTY,
+            LevelHeightAccessor.create(-128, 768),
+            biomeRegistry,
+            (BlendingData) null
+        );
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        fillBox(chunk, pos, -128, 63, Blocks.STONE.defaultBlockState());
+        // Wet spots in multiple sections: deep lava (-100), mid water/lava boundary (-20..-18), surface water (64..66)
+        chunk.setBlockState(pos.set(1, -100, 1), Blocks.LAVA.defaultBlockState(), false);
+        chunk.setBlockState(pos.set(1, -99, 1), Blocks.AIR.defaultBlockState(), false);
+        chunk.setBlockState(pos.set(3, -20, 2), Blocks.WATER.defaultBlockState(), false);
+        chunk.setBlockState(pos.set(3, -19, 2), Blocks.LAVA.defaultBlockState(), false);
+        chunk.setBlockState(pos.set(0, 64, 0), Blocks.WATER.defaultBlockState(), false);
+        chunk.setBlockState(pos.set(8, 65, 8), Blocks.WATER.defaultBlockState(), false);
+        chunk.setBlockState(pos.set(8, 66, 8), Blocks.AIR.defaultBlockState(), false);
+
+        List<String> fast = new ArrayList<>();
+        List<String> oracle = new ArrayList<>();
+        ChunkLifecycleMetrics metrics = new ChunkLifecycleMetrics();
+        int fastCount = UkGeoChunkGenerator.collectFluidBoundaryTicks(
+            chunk, -128, 96, 8192, metrics,
+            (wx, y, wz, water) -> fast.add(wx + "," + y + "," + wz + ":" + water)
+        );
+        int oracleCount = UkGeoChunkGenerator.collectFluidBoundaryTicksUnprunedForTest(
+            chunk, -128, 96, 8192,
+            (wx, y, wz, water) -> oracle.add(wx + "," + y + "," + wz + ":" + water)
+        );
+        assertEquals(oracleCount, fastCount);
+        assertEquals(oracle, fast);
+
+        // Also check strict cap truncation order matches unpruned scan
+        List<String> fastCapped = new ArrayList<>();
+        List<String> oracleCapped = new ArrayList<>();
+        assertEquals(2, UkGeoChunkGenerator.collectFluidBoundaryTicks(
+            chunk, -128, 96, 2, null,
+            (wx, y, wz, water) -> fastCapped.add(wx + "," + y + "," + wz + ":" + water)
+        ));
+        assertEquals(2, UkGeoChunkGenerator.collectFluidBoundaryTicksUnprunedForTest(
+            chunk, -128, 96, 2,
+            (wx, y, wz, water) -> oracleCapped.add(wx + "," + y + "," + wz + ":" + water)
+        ));
+        assertEquals(oracleCapped, fastCapped);
+
+        if (TileIoMetrics.ENABLED) {
+            assertEquals(15L, metrics.surfaceFluidBoundarySectionsExamined.sum());
+            assertTrue(metrics.surfaceFluidBoundarySectionsSkipped.sum() >= 10L,
+                "Expected dry sections skipped: " + metrics.surfaceFluidBoundarySectionsSkipped.sum());
+        }
+    }
+
+    private static void populateVeinTestTerrain(ProtoChunk chunk) {
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        fillBox(chunk, pos, -128, 63, Blocks.STONE.defaultBlockState());
+        fillBox(chunk, pos, -96, -81, Blocks.DEEPSLATE.defaultBlockState());
+        // Sec 1 buried fillers (surrounded by solid stone in sec 0, 1, 2)
+        chunk.setBlockState(pos.set(8, -104, 8), Blocks.GRANITE.defaultBlockState(), false);
+        chunk.setBlockState(pos.set(9, -104, 9), Blocks.DEEPSLATE_IRON_ORE.defaultBlockState(), false);
+        chunk.setBlockState(pos.set(10, -104, 10), Blocks.ANDESITE.defaultBlockState(), false);
+        // Sec 4 exposed veins + bottom of a multi-section upward cascade at (11, y, 11):
+        //   y=-49 has air? Wait: -49 is top of sec 4 (-64..-49); let's put air at -50 and calcite at -49..
+        //   -48..-33 (sec 5) has ZERO air initially, all calcite at (11, -48..-33, 11)!
+        //   -32..-17 (sec 6) has granite at (11, -32, 11)!
+        chunk.setBlockState(pos.set(4, -56, 4), Blocks.AIR.defaultBlockState(), false);
+        chunk.setBlockState(pos.set(4, -55, 4), Blocks.CALCITE.defaultBlockState(), false);
+        chunk.setBlockState(pos.set(5, -56, 4), Blocks.COAL_ORE.defaultBlockState(), false);
+        chunk.setBlockState(pos.set(3, -56, 4), Blocks.LAPIS_ORE.defaultBlockState(), false);
+        chunk.setBlockState(pos.set(11, -50, 11), Blocks.AIR.defaultBlockState(), false);
+        chunk.setBlockState(pos.set(11, -49, 11), Blocks.CALCITE.defaultBlockState(), false);
+        for (int y = -48; y <= -33; y++) {
+            chunk.setBlockState(pos.set(11, y, 11), Blocks.CALCITE.defaultBlockState(), false);
+        }
+        chunk.setBlockState(pos.set(11, -32, 11), Blocks.GRANITE.defaultBlockState(), false);
+        // Section boundary cascade sec 7 -> sec 8 at (5, -2..1, 5)
+        chunk.setBlockState(pos.set(5, -2, 5), Blocks.AIR.defaultBlockState(), false);
+        chunk.setBlockState(pos.set(5, -1, 5), Blocks.CALCITE.defaultBlockState(), false);
+        chunk.setBlockState(pos.set(5, 0, 5), Blocks.GRANITE.defaultBlockState(), false);
+        chunk.setBlockState(pos.set(5, 1, 5), Blocks.IRON_ORE.defaultBlockState(), false);
+        // Water-adjacent chunk edge in sec 10
+        chunk.setBlockState(pos.set(1, 32, 0), Blocks.WATER.defaultBlockState(), false);
+        chunk.setBlockState(pos.set(0, 32, 0), Blocks.SMOOTH_BASALT.defaultBlockState(), false);
+        chunk.setBlockState(pos.set(1, 33, 0), Blocks.DIORITE.defaultBlockState(), false);
+    }
+
+    private static void populateStrayWaterTestTerrain(ProtoChunk chunk) {
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        fillBox(chunk, pos, -128, 63, Blocks.STONE.defaultBlockState());
+        chunk.setBlockState(pos.set(2, -100, 2), Blocks.WATER.defaultBlockState(), false);
+        chunk.setBlockState(pos.set(8, -100, 2), Blocks.WATER.defaultBlockState(), false);
+        for (int y = 64; y <= 67; y++) {
+            chunk.setBlockState(pos.set(8, y, 4), Blocks.WATER.defaultBlockState(), false);
+        }
+        chunk.setBlockState(pos.set(14, 64, 4), Blocks.WATER.defaultBlockState(), false);
+        chunk.setBlockState(pos.set(14, 65, 4), Blocks.WATER.defaultBlockState(), false);
+        chunk.setBlockState(pos.set(2, 70, 2), Blocks.WATER.defaultBlockState(), false);
+    }
+
+    private static void fillBox(ProtoChunk chunk, BlockPos.MutableBlockPos pos, int minY, int maxY, BlockState state) {
+        for (int y = minY; y <= maxY; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    chunk.setBlockState(pos.set(x, y, z), state, false);
+                }
+            }
+        }
+    }
+
+    private static ChunkTerrainPlanner.ColumnPlan column(int origSurfaceY, boolean hasRiver, int riverWaterY) {
+        UkGeoChunkGenerator.RiverShape river = hasRiver
+            ? new UkGeoChunkGenerator.RiverShape(true, true, origSurfaceY - 3, riverWaterY, Blocks.GRAVEL.defaultBlockState())
+            : UkGeoChunkGenerator.RiverShape.none(origSurfaceY);
+        return new ChunkTerrainPlanner.ColumnPlan(
+            origSurfaceY,
+            origSurfaceY,
+            Math.max(origSurfaceY, hasRiver ? riverWaterY : origSurfaceY),
+            false,
+            false,
+            river,
+            0,
+            Blocks.STONE.defaultBlockState(),
+            Blocks.GRASS_BLOCK.defaultBlockState(),
+            true
+        );
+    }
+
+    private static void assertChunkBlocksEqual(ProtoChunk expected, ProtoChunk actual) {
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        for (int y = expected.getMinBuildHeight(); y < expected.getMaxBuildHeight(); y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    pos.set(x, y, z);
+                    assertEquals(expected.getBlockState(pos), actual.getBlockState(pos),
+                        "Block mismatch at (" + x + "," + y + "," + z + ")");
+                }
+            }
+        }
+    }
+}

@@ -195,6 +195,7 @@ final class ChunkLifecycleMetrics {
     final LongAdder veinScan1Nanos = new LongAdder();
     final LongAdder veinScan1SectionsExamined = new LongAdder();
     final LongAdder veinScan1SectionsSkippedAir = new LongAdder();
+    final LongAdder veinScan1SectionsSkippedPalette = new LongAdder();
     final LongAdder veinScan1Positions = new LongAdder();
     final LongAdder veinScan1Reads = new LongAdder();
     final LongAdder veinScan1PredicateMatches = new LongAdder();
@@ -205,6 +206,7 @@ final class ChunkLifecycleMetrics {
     final LongAdder veinScan2Nanos = new LongAdder();
     final LongAdder veinScan2SectionsExamined = new LongAdder();
     final LongAdder veinScan2SectionsSkippedAir = new LongAdder();
+    final LongAdder veinScan2SectionsSkippedPalette = new LongAdder();
     final LongAdder veinScan2Positions = new LongAdder();
     final LongAdder veinScan2Reads = new LongAdder();
     final LongAdder veinScan2PredicateMatches = new LongAdder();
@@ -212,11 +214,15 @@ final class ChunkLifecycleMetrics {
 
     final LongAdder carverEnforceWaterNanos = new LongAdder();
     final LongAdder strayWaterCleanupNanos = new LongAdder();
+    final LongAdder strayWaterSectionsExamined = new LongAdder();
+    final LongAdder strayWaterSectionsSkipped = new LongAdder();
     final LongAdder strayWaterPositions = new LongAdder();
     final LongAdder strayWaterReads = new LongAdder();
     final LongAdder strayWaterRemoved = new LongAdder();
 
     final LongAdder surfaceFluidBoundaryNanos = new LongAdder();
+    final LongAdder surfaceFluidBoundarySectionsExamined = new LongAdder();
+    final LongAdder surfaceFluidBoundarySectionsSkipped = new LongAdder();
     final LongAdder surfaceFluidBoundaryPositions = new LongAdder();
     final LongAdder surfaceFluidBoundaryReads = new LongAdder();
     final LongAdder surfaceFluidBoundaryScheduled = new LongAdder();
@@ -475,6 +481,7 @@ final class ChunkLifecycleMetrics {
             veinScan1Nanos.add(vein1.nanos);
             veinScan1SectionsExamined.add(vein1.sectionsExamined);
             veinScan1SectionsSkippedAir.add(vein1.sectionsSkippedAir);
+            veinScan1SectionsSkippedPalette.add(vein1.sectionsSkippedPalette);
             veinScan1Positions.add(vein1.positions);
             veinScan1Reads.add(vein1.reads);
             veinScan1PredicateMatches.add(vein1.predicateMatches);
@@ -489,6 +496,7 @@ final class ChunkLifecycleMetrics {
         veinScan2Nanos.add(vein2.nanos);
         veinScan2SectionsExamined.add(vein2.sectionsExamined);
         veinScan2SectionsSkippedAir.add(vein2.sectionsSkippedAir);
+        veinScan2SectionsSkippedPalette.add(vein2.sectionsSkippedPalette);
         veinScan2Positions.add(vein2.positions);
         veinScan2Reads.add(vein2.reads);
         veinScan2PredicateMatches.add(vein2.predicateMatches);
@@ -496,14 +504,26 @@ final class ChunkLifecycleMetrics {
     }
 
     void recordStrayWaterCleanup(long nanos, long positions, long reads, long removed) {
+        recordStrayWaterCleanup(nanos, 0L, 0L, positions, reads, removed);
+    }
+
+    void recordStrayWaterCleanup(long nanos, long sectionsExamined, long sectionsSkipped, long positions, long reads, long removed) {
         strayWaterCleanupNanos.add(nanos);
+        strayWaterSectionsExamined.add(sectionsExamined);
+        strayWaterSectionsSkipped.add(sectionsSkipped);
         strayWaterPositions.add(positions);
         strayWaterReads.add(reads);
         strayWaterRemoved.add(removed);
     }
 
     void recordSurfaceFluidBoundary(long nanos, long positions, long reads, long scheduled) {
+        recordSurfaceFluidBoundary(nanos, 0L, 0L, positions, reads, scheduled);
+    }
+
+    void recordSurfaceFluidBoundary(long nanos, long sectionsExamined, long sectionsSkipped, long positions, long reads, long scheduled) {
         surfaceFluidBoundaryNanos.add(nanos);
+        surfaceFluidBoundarySectionsExamined.add(sectionsExamined);
+        surfaceFluidBoundarySectionsSkipped.add(sectionsSkipped);
         surfaceFluidBoundaryPositions.add(positions);
         surfaceFluidBoundaryReads.add(reads);
         surfaceFluidBoundaryScheduled.add(scheduled);
@@ -908,19 +928,21 @@ final class ChunkLifecycleMetrics {
           .append(",blocksWritten=").append(caveBlocksWritten.sum())
           .append("}");
         sb.append(" caveCleanup={vein1Ms=").append(String.format("%.3f", millis(veinScan1Nanos.sum())))
-          .append(",vein1Sec=").append(veinScan1SectionsExamined.sum()).append("/airSkip=").append(veinScan1SectionsSkippedAir.sum())
+          .append(",vein1Sec=").append(veinScan1SectionsExamined.sum()).append("/airSkip=").append(veinScan1SectionsSkippedAir.sum()).append("/palSkip=").append(veinScan1SectionsSkippedPalette.sum())
           .append(",vein1Pos=").append(veinScan1Positions.sum()).append(",vein1Reads=").append(veinScan1Reads.sum())
           .append(",vein1Match=").append(veinScan1PredicateMatches.sum()).append(",vein1Rm=").append(veinScan1Removed.sum())
           .append(",vanillaCarverMs=").append(String.format("%.3f", millis(vanillaCarverNanos.sum())))
           .append(",deepCaveMs=").append(String.format("%.3f", millis(deepCaveNanos.sum())))
           .append(",vein2Ms=").append(String.format("%.3f", millis(veinScan2Nanos.sum())))
-          .append(",vein2Sec=").append(veinScan2SectionsExamined.sum()).append("/airSkip=").append(veinScan2SectionsSkippedAir.sum())
+          .append(",vein2Sec=").append(veinScan2SectionsExamined.sum()).append("/airSkip=").append(veinScan2SectionsSkippedAir.sum()).append("/palSkip=").append(veinScan2SectionsSkippedPalette.sum())
           .append(",vein2Pos=").append(veinScan2Positions.sum()).append(",vein2Reads=").append(veinScan2Reads.sum())
           .append(",vein2Match=").append(veinScan2PredicateMatches.sum()).append(",vein2Rm=").append(veinScan2Removed.sum())
           .append(",carverEnforceMs=").append(String.format("%.3f", millis(carverEnforceWaterNanos.sum())))
           .append(",strayWaterMs=").append(String.format("%.3f", millis(strayWaterCleanupNanos.sum())))
+          .append(",straySec=").append(strayWaterSectionsExamined.sum()).append("/skip=").append(strayWaterSectionsSkipped.sum())
           .append(",strayPos=").append(strayWaterPositions.sum()).append(",strayReads=").append(strayWaterReads.sum()).append(",strayRm=").append(strayWaterRemoved.sum())
           .append(",fluidBoundaryMs=").append(String.format("%.3f", millis(surfaceFluidBoundaryNanos.sum())))
+          .append(",fbSec=").append(surfaceFluidBoundarySectionsExamined.sum()).append("/skip=").append(surfaceFluidBoundarySectionsSkipped.sum())
           .append(",fbPos=").append(surfaceFluidBoundaryPositions.sum()).append(",fbReads=").append(surfaceFluidBoundaryReads.sum()).append(",fbSched=").append(surfaceFluidBoundaryScheduled.sum())
           .append(",surfEnforceMs=").append(String.format("%.3f", millis(surfaceEnforceWaterNanos.sum())))
           .append(",surfSnowMs=").append(String.format("%.3f", millis(surfaceSnowIceNanos.sum())))
@@ -1101,6 +1123,7 @@ final class ChunkLifecycleMetrics {
         veinScan1Nanos.reset();
         veinScan1SectionsExamined.reset();
         veinScan1SectionsSkippedAir.reset();
+        veinScan1SectionsSkippedPalette.reset();
         veinScan1Positions.reset();
         veinScan1Reads.reset();
         veinScan1PredicateMatches.reset();
@@ -1110,16 +1133,21 @@ final class ChunkLifecycleMetrics {
         veinScan2Nanos.reset();
         veinScan2SectionsExamined.reset();
         veinScan2SectionsSkippedAir.reset();
+        veinScan2SectionsSkippedPalette.reset();
         veinScan2Positions.reset();
         veinScan2Reads.reset();
         veinScan2PredicateMatches.reset();
         veinScan2Removed.reset();
         carverEnforceWaterNanos.reset();
         strayWaterCleanupNanos.reset();
+        strayWaterSectionsExamined.reset();
+        strayWaterSectionsSkipped.reset();
         strayWaterPositions.reset();
         strayWaterReads.reset();
         strayWaterRemoved.reset();
         surfaceFluidBoundaryNanos.reset();
+        surfaceFluidBoundarySectionsExamined.reset();
+        surfaceFluidBoundarySectionsSkipped.reset();
         surfaceFluidBoundaryPositions.reset();
         surfaceFluidBoundaryReads.reset();
         surfaceFluidBoundaryScheduled.reset();
@@ -1305,6 +1333,7 @@ final class ChunkLifecycleMetrics {
         long nanos;
         long sectionsExamined;
         long sectionsSkippedAir;
+        long sectionsSkippedPalette;
         long positions;
         long reads;
         long predicateMatches;

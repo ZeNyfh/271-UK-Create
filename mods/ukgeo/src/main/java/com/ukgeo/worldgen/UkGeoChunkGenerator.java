@@ -19,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.IdentityHashMap;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
@@ -6171,55 +6172,168 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         return false;
     }
 
+    private static final int[][] CAVE_CARDINAL_OFFSETS = {
+        {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}
+    };
+
+    private static boolean isAirOrFluidState(BlockState state) {
+        return state.isAir() || !state.getFluidState().isEmpty();
+    }
+
+    private static boolean isWaterOrLavaFluidState(BlockState state) {
+        var fluid = state.getFluidState();
+        return fluid.is(Fluids.WATER) || fluid.is(Fluids.LAVA);
+    }
+
+    @FunctionalInterface
+    interface FluidBoundaryTickSink {
+        void accept(int worldX, int y, int worldZ, boolean water);
+    }
+
     private void scheduleChunkFluidBoundaryTicks(WorldGenRegion level, ChunkAccess chunk) {
         if (!ENABLE_CAVE_FLUID_TICKS || MAX_CAVE_FLUID_TICKS_PER_CHUNK <= 0) {
             return;
         }
-        boolean detailed = TileIoMetrics.ENABLED;
+        int minY = chunk.getMinBuildHeight();
+        int maxY = Math.min(chunk.getMaxBuildHeight() - 1, Math.max(seaLevelY + 4, NOISE_CAVE_MAX_Y));
+        if (minY > maxY) {
+            return;
+        }
+        int waterDelay = Fluids.WATER.getTickDelay(level);
+        int lavaDelay = Fluids.LAVA.getTickDelay(level);
+        int scheduled = collectFluidBoundaryTicks(
+            chunk,
+            minY,
+            maxY,
+            MAX_CAVE_FLUID_TICKS_PER_CHUNK,
+            TileIoMetrics.ENABLED ? perf : null,
+            (worldX, y, worldZ, water) -> level.scheduleTick(
+                new BlockPos(worldX, y, worldZ),
+                water ? Fluids.WATER : Fluids.LAVA,
+                water ? waterDelay : lavaDelay
+            )
+        );
+        if (DEBUG_CAVES && scheduled > 0) {
+            UkGeoMod.LOGGER.info("UKGeo cave fluid ticks chunk={} scheduled={} limit={}", chunk.getPos(), scheduled, MAX_CAVE_FLUID_TICKS_PER_CHUNK);
+        }
+    }
+
+    static int collectFluidBoundaryTicks(
+        ChunkAccess chunk,
+        int minY,
+        int maxY,
+        int maxTicks,
+        ChunkLifecycleMetrics perf,
+        FluidBoundaryTickSink sink
+    ) {
+        if (minY > maxY || maxTicks <= 0) {
+            return 0;
+        }
+        boolean detailed = TileIoMetrics.ENABLED && perf != null;
         long startNanos = detailed ? System.nanoTime() : 0L;
+        int minSec = chunk.getSectionIndex(minY);
+        int maxSec = chunk.getSectionIndex(maxY);
+        int secCount = maxSec - minSec + 1;
+        boolean[] sectionHasFluid = new boolean[secCount];
+        LevelChunkSection[] sections = new LevelChunkSection[secCount];
+        long sectionsSkipped = 0L;
+        boolean anyFluidSection = false;
+        for (int i = 0; i < secCount; i++) {
+            LevelChunkSection sec = chunk.getSection(minSec + i);
+            sections[i] = sec;
+            if (!sec.hasOnlyAir() && sec.maybeHas(UkGeoChunkGenerator::isWaterOrLavaFluidState)) {
+                sectionHasFluid[i] = true;
+                anyFluidSection = true;
+            } else {
+                sectionsSkipped++;
+            }
+        }
+        if (!anyFluidSection) {
+            if (detailed) {
+                perf.recordSurfaceFluidBoundary(Math.max(0L, System.nanoTime() - startNanos), secCount, sectionsSkipped, 0L, 0L, 0L);
+            }
+            return 0;
+        }
         long positions = 0L;
         long reads = 0L;
         ChunkPos chunkPos = chunk.getPos();
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
-        int minY = chunk.getMinBuildHeight();
-        int maxY = Math.min(chunk.getMaxBuildHeight() - 1, Math.max(seaLevelY + 4, NOISE_CAVE_MAX_Y));
-        int waterDelay = Fluids.WATER.getTickDelay(level);
-        int lavaDelay = Fluids.LAVA.getTickDelay(level);
         int scheduled = 0;
-        for (int localZ = 0; localZ < 16 && scheduled < MAX_CAVE_FLUID_TICKS_PER_CHUNK; localZ++) {
+        for (int localZ = 0; localZ < 16 && scheduled < maxTicks; localZ++) {
             int worldZ = chunkPos.getMinBlockZ() + localZ;
-            for (int localX = 0; localX < 16 && scheduled < MAX_CAVE_FLUID_TICKS_PER_CHUNK; localX++) {
+            for (int localX = 0; localX < 16 && scheduled < maxTicks; localX++) {
                 int worldX = chunkPos.getMinBlockX() + localX;
-                for (int y = minY; y <= maxY && scheduled < MAX_CAVE_FLUID_TICKS_PER_CHUNK; y++) {
-                    positions++;
-                    reads++;
-                    cursor.set(localX, y, localZ);
-                    BlockState state = chunk.getBlockState(cursor);
-                    boolean water = state.getFluidState().is(Fluids.WATER);
-                    boolean lava = state.getFluidState().is(Fluids.LAVA);
-                    if (!water && !lava) {
+                for (int i = 0; i < secCount && scheduled < maxTicks; i++) {
+                    if (!sectionHasFluid[i]) {
                         continue;
                     }
-                    reads += 6L;
-                    if (!isFluidBoundary(chunk, cursor, localX, y, localZ, water)) {
-                        continue;
+                    int secBottom = chunk.getSectionYFromSectionIndex(minSec + i) << 4;
+                    int yStart = Math.max(minY, secBottom);
+                    int yEnd = Math.min(maxY, secBottom + 15);
+                    LevelChunkSection sec = sections[i];
+                    for (int y = yStart; y <= yEnd && scheduled < maxTicks; y++) {
+                        positions++;
+                        reads++;
+                        BlockState state = sec.getBlockState(localX, y & 15, localZ);
+                        boolean water = state.getFluidState().is(Fluids.WATER);
+                        boolean lava = !water && state.getFluidState().is(Fluids.LAVA);
+                        if (!water && !lava) {
+                            continue;
+                        }
+                        reads += 6L;
+                        if (!isFluidBoundary(chunk, cursor, localX, y, localZ, water)) {
+                            continue;
+                        }
+                        sink.accept(worldX, y, worldZ, water);
+                        scheduled++;
                     }
-                    level.scheduleTick(new BlockPos(worldX, y, worldZ), water ? Fluids.WATER : Fluids.LAVA, water ? waterDelay : lavaDelay);
-                    scheduled++;
                 }
             }
         }
         if (detailed) {
-            perf.recordSurfaceFluidBoundary(Math.max(0L, System.nanoTime() - startNanos), positions, reads, scheduled);
+            perf.recordSurfaceFluidBoundary(Math.max(0L, System.nanoTime() - startNanos), secCount, sectionsSkipped, positions, reads, scheduled);
         }
-        if (DEBUG_CAVES && scheduled > 0) {
-            UkGeoMod.LOGGER.info("UKGeo cave fluid ticks chunk={} scheduled={} limit={}", chunkPos, scheduled, MAX_CAVE_FLUID_TICKS_PER_CHUNK);
+        return scheduled;
+    }
+
+    /** Exact unpruned fluid-boundary scan oracle for P3.4 parity tests. */
+    static int collectFluidBoundaryTicksUnprunedForTest(
+        ChunkAccess chunk,
+        int minY,
+        int maxY,
+        int maxTicks,
+        FluidBoundaryTickSink sink
+    ) {
+        if (minY > maxY || maxTicks <= 0) {
+            return 0;
         }
+        ChunkPos chunkPos = chunk.getPos();
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        int scheduled = 0;
+        for (int localZ = 0; localZ < 16 && scheduled < maxTicks; localZ++) {
+            int worldZ = chunkPos.getMinBlockZ() + localZ;
+            for (int localX = 0; localX < 16 && scheduled < maxTicks; localX++) {
+                int worldX = chunkPos.getMinBlockX() + localX;
+                for (int y = minY; y <= maxY && scheduled < maxTicks; y++) {
+                    BlockState state = chunk.getBlockState(cursor.set(localX, y, localZ));
+                    boolean water = state.getFluidState().is(Fluids.WATER);
+                    boolean lava = !water && state.getFluidState().is(Fluids.LAVA);
+                    if (!water && !lava) {
+                        continue;
+                    }
+                    if (!isFluidBoundary(chunk, cursor, localX, y, localZ, water)) {
+                        continue;
+                    }
+                    sink.accept(worldX, y, worldZ, water);
+                    scheduled++;
+                }
+            }
+        }
+        return scheduled;
     }
 
     private static boolean isFluidBoundary(ChunkAccess chunk, BlockPos.MutableBlockPos cursor, int localX, int y, int localZ, boolean sourceIsWater) {
-        int[][] offsets = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
-        for (int[] offset : offsets) {
+        for (int[] offset : CAVE_CARDINAL_OFFSETS) {
             int nx = localX + offset[0];
             int ny = y + offset[1];
             int nz = localZ + offset[2];
@@ -6863,54 +6977,142 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         return demotedTotal;
     }
 
-    private static ChunkLifecycleMetrics.VeinScanStats stripFloatingCaveVeins(ChunkAccess chunk, int minY, int maxY, boolean detailed) {
+    static ChunkLifecycleMetrics.VeinScanStats stripFloatingCaveVeins(ChunkAccess chunk, int minY, int maxY, boolean detailed) {
         if (minY > maxY) {
             return detailed ? new ChunkLifecycleMetrics.VeinScanStats() : null;
         }
         long startNanos = detailed ? System.nanoTime() : 0L;
         ChunkLifecycleMetrics.VeinScanStats stats = detailed ? new ChunkLifecycleMetrics.VeinScanStats() : null;
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
-        int[][] offsets = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
         int buildMin = chunk.getMinBuildHeight();
         int buildMax = chunk.getMaxBuildHeight();
-        int lastSectionIndex = Integer.MIN_VALUE;
+        int sectionsCount = chunk.getSectionsCount();
+        Block lastFalseBlock = null;
+        IdentityHashMap<Block, Boolean> stripableCache = null;
+
         for (int y = minY; y <= maxY; ) {
             int sectionIndex = chunk.getSectionIndex(y);
             LevelChunkSection section = chunk.getSection(sectionIndex);
-            if (stats != null && sectionIndex != lastSectionIndex) {
+            int sectionBottom = y & ~15;
+            int sectionTop = sectionBottom + 15;
+            int sectionEndY = Math.min(maxY, sectionTop);
+            if (stats != null) {
                 stats.sectionsExamined++;
-                lastSectionIndex = sectionIndex;
             }
             if (section.hasOnlyAir()) {
                 if (stats != null) {
                     stats.sectionsSkippedAir++;
                 }
-                y = (y & ~15) + 16;
+                y = sectionEndY + 1;
                 continue;
             }
+            if (!section.maybeHas(UkGeoChunkGenerator::isStripableCaveVeinBlock)) {
+                if (stats != null) {
+                    stats.sectionsSkippedPalette++;
+                }
+                y = sectionEndY + 1;
+                continue;
+            }
+            if (!section.maybeHas(UkGeoChunkGenerator::isAirOrFluidState)) {
+                boolean belowHas = sectionIndex > 0 && chunk.getSection(sectionIndex - 1).maybeHas(UkGeoChunkGenerator::isAirOrFluidState);
+                boolean aboveHas = (sectionIndex + 1) < sectionsCount && chunk.getSection(sectionIndex + 1).maybeHas(UkGeoChunkGenerator::isAirOrFluidState);
+                if (!belowHas && !aboveHas) {
+                    if (stats != null) {
+                        stats.sectionsSkippedPalette++;
+                    }
+                    y = sectionEndY + 1;
+                    continue;
+                }
+            }
+            if (stripableCache == null) {
+                stripableCache = new IdentityHashMap<>(16);
+            }
+            for (int sy = y; sy <= sectionEndY; sy++) {
+                int localY = sy & 15;
+                for (int localZ = 0; localZ < 16; localZ++) {
+                    for (int localX = 0; localX < 16; localX++) {
+                        if (stats != null) {
+                            stats.positions++;
+                            stats.reads++;
+                        }
+                        BlockState state = section.getBlockState(localX, localY, localZ);
+                        Block block = state.getBlock();
+                        if (block == lastFalseBlock) {
+                            continue;
+                        }
+                        Boolean cached = stripableCache.get(block);
+                        boolean stripable;
+                        if (cached != null) {
+                            stripable = cached;
+                        } else {
+                            stripable = isStripableCaveVeinBlock(state);
+                            stripableCache.put(block, stripable);
+                        }
+                        if (!stripable) {
+                            lastFalseBlock = block;
+                            continue;
+                        }
+                        if (stats != null) {
+                            stats.predicateMatches++;
+                        }
+                        boolean touchesAirOrFluid = false;
+                        for (int[] offset : CAVE_CARDINAL_OFFSETS) {
+                            int nx = localX + offset[0];
+                            int ny = sy + offset[1];
+                            int nz = localZ + offset[2];
+                            if (nx < 0 || nx >= 16 || nz < 0 || nz >= 16 || ny < buildMin || ny >= buildMax) {
+                                continue;
+                            }
+                            if (stats != null) {
+                                stats.reads++;
+                            }
+                            BlockState neighbor = (ny >= sectionBottom && ny <= sectionTop)
+                                ? section.getBlockState(nx, ny & 15, nz)
+                                : chunk.getBlockState(cursor.set(nx, ny, nz));
+                            if (neighbor.isAir() || !neighbor.getFluidState().isEmpty()) {
+                                touchesAirOrFluid = true;
+                                break;
+                            }
+                        }
+                        if (touchesAirOrFluid) {
+                            chunk.setBlockState(cursor.set(localX, sy, localZ), Blocks.AIR.defaultBlockState(), false);
+                            if (stats != null) {
+                                stats.removed++;
+                            }
+                        }
+                    }
+                }
+            }
+            y = sectionEndY + 1;
+        }
+        if (stats != null) {
+            stats.nanos = Math.max(0L, System.nanoTime() - startNanos);
+        }
+        return stats;
+    }
+
+    /** Exact unpruned oracle for P3.4 parity tests. */
+    static void stripFloatingCaveVeinsUnprunedForTest(ChunkAccess chunk, int minY, int maxY) {
+        if (minY > maxY) {
+            return;
+        }
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        int buildMin = chunk.getMinBuildHeight();
+        int buildMax = chunk.getMaxBuildHeight();
+        for (int y = minY; y <= maxY; y++) {
             for (int localZ = 0; localZ < 16; localZ++) {
                 for (int localX = 0; localX < 16; localX++) {
-                    if (stats != null) {
-                        stats.positions++;
-                        stats.reads++;
-                    }
                     BlockState state = chunk.getBlockState(cursor.set(localX, y, localZ));
                     if (!isStripableCaveVeinBlock(state)) {
                         continue;
                     }
-                    if (stats != null) {
-                        stats.predicateMatches++;
-                    }
                     boolean touchesAirOrFluid = false;
-                    for (int[] offset : offsets) {
+                    for (int[] offset : CAVE_CARDINAL_OFFSETS) {
                         int nx = localX + offset[0];
                         int ny = y + offset[1];
                         int nz = localZ + offset[2];
                         if (nx < 0 || nx >= 16 || nz < 0 || nz >= 16 || ny < buildMin || ny >= buildMax) {
                             continue;
-                        }
-                        if (stats != null) {
-                            stats.reads++;
                         }
                         BlockState neighbor = chunk.getBlockState(cursor.set(nx, ny, nz));
                         if (neighbor.isAir() || !neighbor.getFluidState().isEmpty()) {
@@ -6920,18 +7122,10 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                     }
                     if (touchesAirOrFluid) {
                         chunk.setBlockState(cursor.set(localX, y, localZ), Blocks.AIR.defaultBlockState(), false);
-                        if (stats != null) {
-                            stats.removed++;
-                        }
                     }
                 }
             }
-            y++;
         }
-        if (stats != null) {
-            stats.nanos = Math.max(0L, System.nanoTime() - startNanos);
-        }
-        return stats;
     }
 
     private static boolean isStripableCaveVeinBlock(BlockState state) {

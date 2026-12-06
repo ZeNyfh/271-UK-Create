@@ -411,12 +411,38 @@ final class ChunkTerrainPlanner {
         stripStrayCaveWaterAfterCarving(plan, chunk, null);
     }
 
+    private static boolean isWaterBlockState(BlockState state) {
+        return state.is(Blocks.WATER);
+    }
+
     static void stripStrayCaveWaterAfterCarving(Plan plan, ChunkAccess chunk, ChunkLifecycleMetrics perf) {
         boolean detailed = TileIoMetrics.ENABLED && perf != null;
         long startNanos = (detailed || DEBUG_GEN_TIMINGS) ? System.nanoTime() : 0L;
         int minBuildY = chunk.getMinBuildHeight();
         int maxBuildY = chunk.getMaxBuildHeight() - 1;
         int seaLevelY = plan.seaLevelY();
+        int sectionsCount = chunk.getSectionsCount();
+        LevelChunkSection[] sections = new LevelChunkSection[sectionsCount];
+        boolean[] sectionHasWater = new boolean[sectionsCount];
+        long sectionsSkipped = 0L;
+        boolean anyWaterSection = false;
+        for (int s = 0; s < sectionsCount; s++) {
+            LevelChunkSection sec = chunk.getSection(s);
+            sections[s] = sec;
+            if (!sec.hasOnlyAir() && sec.maybeHas(ChunkTerrainPlanner::isWaterBlockState)) {
+                sectionHasWater[s] = true;
+                anyWaterSection = true;
+            } else {
+                sectionsSkipped++;
+            }
+        }
+        if (!anyWaterSection) {
+            if (detailed) {
+                perf.recordStrayWaterCleanup(Math.max(0L, System.nanoTime() - startNanos), sectionsCount, sectionsSkipped, 0L, 0L, 0L);
+            }
+            logTiming("ChunkTerrainPlanner.stripStrayCaveWater", chunk, startNanos);
+            return;
+        }
         long positions = 0L;
         long reads = 0L;
         long removed = 0L;
@@ -426,12 +452,29 @@ final class ChunkTerrainPlanner {
                 ColumnPlan column = plan.columns[localZ * CHUNK_SIZE + localX];
                 int plannedSurface = plannedWaterSurfaceY(column, seaLevelY);
                 boolean dryLand = plannedSurface == Integer.MIN_VALUE && column.originalSurfaceY() >= seaLevelY;
-                for (int y = minBuildY; y <= maxBuildY; y++) {
-                    positions++;
-                    if (isStrayCaveWater(y, plannedSurface, dryLand)) {
+                if (!dryLand && plannedSurface == Integer.MIN_VALUE) {
+                    continue;
+                }
+                int minStrayY = dryLand ? minBuildY : Math.max(minBuildY, plannedSurface + 1);
+                if (minStrayY > maxBuildY) {
+                    continue;
+                }
+                for (int s = 0; s < sectionsCount; s++) {
+                    if (!sectionHasWater[s]) {
+                        continue;
+                    }
+                    int secBottom = chunk.getSectionYFromSectionIndex(s) << 4;
+                    int yEnd = Math.min(maxBuildY, secBottom + 15);
+                    if (yEnd < minStrayY) {
+                        continue;
+                    }
+                    int yStart = Math.max(secBottom, minStrayY);
+                    LevelChunkSection sec = sections[s];
+                    for (int y = yStart; y <= yEnd; y++) {
+                        positions++;
                         reads++;
-                        if (chunk.getBlockState(cursor.set(localX, y, localZ)).is(Blocks.WATER)) {
-                            setBlock(chunk, cursor, localX, y, localZ, Blocks.AIR.defaultBlockState());
+                        if (sec.getBlockState(localX, y & 15, localZ).is(Blocks.WATER)) {
+                            setBlock(chunk, cursor, sections, null, localX, y, localZ, Blocks.AIR.defaultBlockState());
                             removed++;
                         }
                     }
@@ -439,9 +482,31 @@ final class ChunkTerrainPlanner {
             }
         }
         if (detailed) {
-            perf.recordStrayWaterCleanup(Math.max(0L, System.nanoTime() - startNanos), positions, reads, removed);
+            perf.recordStrayWaterCleanup(Math.max(0L, System.nanoTime() - startNanos), sectionsCount, sectionsSkipped, positions, reads, removed);
         }
         logTiming("ChunkTerrainPlanner.stripStrayCaveWater", chunk, startNanos);
+    }
+
+    /** Exact unpruned stray-water oracle for P3.4 parity tests. */
+    static void stripStrayCaveWaterUnprunedForTest(Plan plan, ChunkAccess chunk) {
+        int minBuildY = chunk.getMinBuildHeight();
+        int maxBuildY = chunk.getMaxBuildHeight() - 1;
+        int seaLevelY = plan.seaLevelY();
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        for (int localZ = 0; localZ < CHUNK_SIZE; localZ++) {
+            for (int localX = 0; localX < CHUNK_SIZE; localX++) {
+                ColumnPlan column = plan.columns[localZ * CHUNK_SIZE + localX];
+                int plannedSurface = plannedWaterSurfaceY(column, seaLevelY);
+                boolean dryLand = plannedSurface == Integer.MIN_VALUE && column.originalSurfaceY() >= seaLevelY;
+                for (int y = minBuildY; y <= maxBuildY; y++) {
+                    if (isStrayCaveWater(y, plannedSurface, dryLand)) {
+                        if (chunk.getBlockState(cursor.set(localX, y, localZ)).is(Blocks.WATER)) {
+                            setBlock(chunk, cursor, localX, y, localZ, Blocks.AIR.defaultBlockState());
+                        }
+                    }
+                }
+            }
+        }
     }
 
 

@@ -11,7 +11,7 @@
 **Last audit basis:** UKGeo performance audit supplied on 2026-12-06.  
 **Audit source revision:** `6623d9191996bee7b89d8d4f28798d90fb731d4f` (`main` at the time of the audit).  
 **Runtime examined by audit:** dedicated server, Minecraft 1.21.1, NeoForge 21.1.234, UKGeo 2.11.4.  
-**Current programme state:** P0 (`d9cd855d64`, `c3327ca137`), P1 (`20a8976de9`, `5f62c39416`, `26ea417e0d`, `270b85062e`; P1.5 deferred at `avgWater=0.68ms`), and P2 (`perf(ukgeo): reuse biome surface classification by column`) implemented and passing AI synthetic parity/unit/benchmark checks; proceeding to P3 (cave and cleanup passes).
+**Current programme state:** P0 (`d9cd855d64`, `c3327ca137`), P1 (`20a8976de9`, `5f62c39416`, `26ea417e0d`, `270b85062e`; P1.5 deferred at `avgWater=0.68ms`), and P2 (`ac91a0f187`) and P3.3–P3.4 implemented and passing AI synthetic parity/unit/benchmark checks; proceeding to P3 (cave and cleanup passes).
 
 ### 0.1 Overall progress
 
@@ -19,8 +19,8 @@
 |---|---|---|---|---|
 | P0 — Baseline instrumentation and reproducible benchmark | Implemented | Passing | Not tested | `d9cd855d64` (`perf(ukgeo): add generation queue and stage metrics`) + `c3327ca137` (`test(ukgeo): add reproducible chunk benchmark fixtures`); live-server GB loose-river run `Blocked` (SSH offline) |
 | P1 — Exact water-planning fast paths | Implemented | Passing | Not tested | `20a8976de9` (P1.1), `5f62c39416` (P1.2), `26ea417e0d` (P1.3), `270b85062e` (P1.4), P1.5 deferred (`avgWater=0.68ms`); live GB loose-river parity `Blocked` offline |
-| P2 — Biome X/Z reuse | Implemented | Passing | Not tested | Commit 7 (`perf(ukgeo): reuse biome surface classification by column`); `biomes.totalMs` `-94.7%`, warm serial `90.21 -> 104.43 c/s` (`detailed=false`) |
-| P3 — Cave and cleanup passes | Not started | Not run | Not tested | — |
+| P2 — Biome X/Z reuse | Implemented | Passing | Not tested | `ac91a0f187` (`perf(ukgeo): reuse biome surface classification by column`); `biomes.totalMs` `-94.7%`, warm serial `90.21 -> 104.43 c/s` (`detailed=false`) |
+| P3 — Cave and cleanup passes | In progress | Passing (P3.3–P3.4) | Not tested | P3.3 (`d9cd855d64`) + P3.4 (`perf(ukgeo): skip irrelevant cave cleanup sections`): `vein2` `-90.7%` reads, `stray` `-95.0%` reads, 6w concurrent `138 -> 286 c/s` (`detailed=false`); P3.5–P3.7 next |
 | P4 — Lossless data packaging and reader improvements | Not started | Not run | Not tested | — |
 | P5 — Queue, concurrency and travel-prefetch policy | Not started | Not run | Not tested | — |
 | P6 — Conditional derived GIS fields | Deferred | Not run | Not tested | Only proceed when profiling justifies a specific field |
@@ -686,7 +686,7 @@ Also test:
 - AI verification: `Passing` (all unit, parity, exhaustive vote-tie, random-order/eviction, 8-thread concurrent, cross-instance isolation, `./gradlew check`, `-Dukgeo.detailedPerfMetrics=false`, and 3-repeat synthetic benchmarks pass; active-server GB biome run `Blocked` offline)
 - Human verification: `Not tested`
 - Commit(s):
-  - Commit 7 (`perf(ukgeo): reuse biome surface classification by column`)
+  - `ac91a0f187` (`perf(ukgeo): reuse biome surface classification by column`)
 - Files changed:
   - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/UkGeoVegetationBiomeSource.java` (per-instance bounded 4,096-slot `64×64` quart `AtomicReferenceArray<ColumnXzCacheEntry>`, lazy `surfaceBiome` resolve on first non-underground hit, X/Z-cached `caveNoise` eligibility flags, zero-alloc exact `voteSmoothedClass`, `xzHit`/`xzMiss` telemetry, package-private `getNoiseBiomeUncached` parity oracle)
   - `mods/ukgeo/src/test/java/com/ukgeo/worldgen/VegetationBiomeCacheTest.java` (exhaustive 5-sample vote tie parity, 49,152-quart oracle parity across 16 synthetic chunks, shuffled Y/X/Z + modulo-64 slot eviction + 8-thread concurrency + isolated multi-instance dataset test)
@@ -851,25 +851,39 @@ Such changes require a separate proposal, regenerated fixtures, visual review an
 
 ### P3 acceptance criteria
 
-- [ ] Cave subphase metrics expose work currently outside the old cave timer.
-- [ ] Section palette checks are conservative and cannot skip a potentially matching section.
-- [ ] Both vein-cleanup pass order and neighbour order are preserved.
-- [ ] Candidate selection and recorded-edit semantics are unchanged.
-- [ ] Aquifer and cave-fluid results match for all active and tested alternate configuration boundaries.
-- [ ] Cave mask, final block states, fluids, ticks and heightmaps match pinned output.
-- [ ] No cave thresholds, precision, cell size or lattice alignment changed.
-- [ ] Allocation/GC and pass-specific timings are measured before/after.
+- [x] Cave subphase metrics expose work currently outside the old cave timer (`vein1`, `vein2`, `vanillaCarver`, `carverEnforce`, `strayWater`, `fluidBoundary` + section skip counters).
+- [x] Section palette checks are conservative and cannot skip a potentially matching section (verified NeoForge `LevelChunkSection.maybeHas(Predicate<BlockState>)` across `SingleValuePalette`, `LinearPalette`, `HashMapPalette`, `GlobalPalette`).
+- [x] Both vein-cleanup pass order and neighbour order are preserved (including multi-section upward cascades across section boundaries).
+- [ ] Candidate selection and recorded-edit semantics are unchanged (verified for P3.4 cleanup; P3.5–P3.6 pending).
+- [ ] Aquifer and cave-fluid results match for all active and tested alternate configuration boundaries (fluid boundary & stray water verified in P3.4; P3.6 aquifer pending).
+- [x] Cave mask, final block states, fluids, ticks and heightmaps match pinned output (verified for P3.4 across `SYNTHETIC_WORKLOAD` and `CaveCleanupPaletteTest`).
+- [x] No cave thresholds, precision, cell size or lattice alignment changed.
+- [x] Allocation/GC and pass-specific timings are measured before/after (3-repeat synthetic runs for P3.4 with `-Dukgeo.detailedPerfMetrics=true` & `false`).
 
 **P3 status record**
 
-- Implementation: `Not started`
-- AI verification: `Not run`
+- Implementation: `In progress` (P3.3 instrumentation + P3.4 conservative section-palette rejection & block-identity cache implemented; P3.5–P3.7 pending)
+- AI verification: `Passing` (for P3.3–P3.4: `CaveCleanupPaletteTest`, `PerfInstrumentationTest`, `BenchmarkFixtureTest` parity & 3-repeat benchmarks with `-Dukgeo.detailedPerfMetrics=true` & `false`, `./gradlew check --no-daemon`)
 - Human verification: `Not tested`
-- Commit(s): —
-- Files changed: —
-- Commands/tests/results: —
-- Cave parity report: —
-- Before/after results: —
+- Commit(s):
+  - `d9cd855d64` (P3.3 cave/cleanup stage & subphase metrics)
+  - Commit 8 (`perf(ukgeo): skip irrelevant cave cleanup sections`) — P3.4
+- Files changed (P3.4):
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/UkGeoChunkGenerator.java` (conservative `maybeHas` section skipping for `stripFloatingCaveVeins` and `collectFluidBoundaryTicks`, 1-slot `lastFalseBlock` + `IdentityHashMap<Block, Boolean>` strip cache, shared `CAVE_CARDINAL_OFFSETS`, section-direct `getBlockState` reads, package-private unpruned test oracles)
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/ChunkTerrainPlanner.java` (conservative `maybeHas(Blocks.WATER)` section skipping + section-direct reads in `stripStrayCaveWaterAfterCarving`, `stripStrayCaveWaterUnprunedForTest` oracle)
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/ChunkLifecycleMetrics.java` (`palSkip`, `straySec/skip`, `fbSec/skip` telemetry counters)
+  - `mods/ukgeo/src/test/java/com/ukgeo/worldgen/CaveCleanupPaletteTest.java` (ordinary stone, all-air, buried ores/fillers, exposed chunk/section border veins, multi-section 16-block vertical cascades, dry/river/ocean stray water, fluid boundary ordering & tick-cap parity tests)
+- Commands/tests/results (P3.4):
+  - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew test --no-daemon --tests com.ukgeo.worldgen.CaveCleanupPaletteTest --tests com.ukgeo.worldgen.PerfInstrumentationTest --tests com.ukgeo.worldgen.BenchmarkFixtureTest -Dukgeo.asyncChunkPlanning=true -Dukgeo.useDedicatedPlanPool=true -Dukgeo.planThreads=6 -Dukgeo.enableRiverSearchIndex=true -Dukgeo.runBenchmark=true -Dukgeo.testShowStdout=true -Dukgeo.detailedPerfMetrics=<true|false> --rerun-tasks` -> `BUILD SUCCESSFUL`
+  - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew check --no-daemon --rerun-tasks` -> `BUILD SUCCESSFUL`
+  - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew test --no-daemon -Dukgeo.detailedPerfMetrics=false --rerun-tasks` -> `BUILD SUCCESSFUL`
+- Cave parity report (P3.4):
+  - Full-stack SHA-256 digests across all 16 `SYNTHETIC_WORKLOAD` chunks (blocks, heightmaps, fluids, ores, biomes) remain 100% identical to `mods/ukgeo/src/test/resources/synthetic_parity_baseline.txt`.
+  - `CaveCleanupPaletteTest` asserts bit-for-bit chunk equality against `stripFloatingCaveVeinsUnprunedForTest` and `stripStrayCaveWaterUnprunedForTest` and exact `(localZ, localX, y)` ordering & cap truncation equality against `collectFluidBoundaryTicksUnprunedForTest`.
+- Before/after results (P3.4 synthetic 16-chunk suite vs P2 `ac91a0f187`, Ryzen 7 3700X, Temurin 21.0.11, async 6w):
+  - Cave cleanup counters (`detailedPerf=true`, warm serial repeat 2 vs P2): `vein1Sec=240/airSkip=28/palSkip=152` (75.0% skipped), `vein1Reads` `917,504 -> 257,193` (-72.0%), `vein1Ms` `~12 -> 2.33 ms`; `vein2Sec=768/airSkip=548/palSkip=158` (91.9% skipped), `vein2Reads` `3,145,728 -> 292,843` (-90.7%), `vein2Ms` `~30+ -> 2.53 ms`; `straySec=768/skip=721` (93.9% skipped), `strayReads` `3,145,728 -> 157,929` (-95.0%), `strayWaterMs` `~10 -> 1.51 ms`.
+  - `detailedPerf=true`: Cold median `88.73 -> 91.26` c/s (best `94.66`), Warm serial median `102.64 -> 115.46` c/s (+12.5%, best `120.67`), Concurrent 6w median `135.90 -> 240.42` c/s (+76.9%, best `241.90`).
+  - `detailedPerf=false`: Cold median `92.11 -> 91.14` c/s (best `110.74`), Warm serial median `104.43 -> 160.16` c/s (+53.4%, best `164.10`), Concurrent 6w median `138.03 -> 286.24` c/s (+107.4%, best `288.48`, alloc `3,162 KB/chunk`, 0–1 GC).
 - Human test: Inspect fixed cave-heavy, mountain, wet and ore-rich chunks in a disposable world; compare cave openings, aquifers, exposed ores and chunk seams.
 
 ---
@@ -1429,7 +1443,8 @@ Append newest entries at the top. Every code commit for this programme should ha
 
 | Date | Commit | Work item | Summary | AI verification | Human verification |
 |---|---|---|---|---|---|
-| 2026-12-06 | Pending (`perf(ukgeo): reuse biome surface classification by column`) | P2 | Added per-instance bounded 4,096-slot (`64×64` quart) `AtomicReferenceArray` X/Z cache with lazy surface biome resolve, X/Z-hoisted `caveNoise` cave-eligibility flags, and zero-alloc exact `voteSmoothedClass`; cut `biomes.totalMs` by 94.7% (`44.05 -> 2.35 ms`), `softenProbes` by 99.47% (`342,640 -> 1,824`), warm alloc by 55.7%, and lifted warm serial throughput to `104.43 c/s` (`detailedPerf=false`) with 100% parity. | Passing (`VegetationBiomeCacheTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
+| 2026-12-06 | Pending (`perf(ukgeo): skip irrelevant cave cleanup sections`) | P3.4 | Added conservative `LevelChunkSection.maybeHas(...)` section pruning and block-identity vein strip caching for `stripFloatingCaveVeins` (`vein1`/`vein2`), `stripStrayCaveWaterAfterCarving`, and `collectFluidBoundaryTicks`; cut `vein2` reads by 90.7% and `stray` reads by 95.0%, lifting warm serial throughput to `160.16 c/s` (+53.4%) and 6w concurrent to `286.24 c/s` (+107.4%) (`detailedPerf=false`) with 100% parity. | Passing (`CaveCleanupPaletteTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
+| 2026-12-06 | `ac91a0f187` | P2 | Added per-instance bounded 4,096-slot (`64×64` quart) `AtomicReferenceArray` X/Z cache with lazy surface biome resolve, X/Z-hoisted `caveNoise` cave-eligibility flags, and zero-alloc exact `voteSmoothedClass`; cut `biomes.totalMs` by 94.7% (`44.05 -> 2.35 ms`), `softenProbes` by 99.47% (`342,640 -> 1,824`), warm alloc by 55.7%, and lifted warm serial throughput to `104.43 c/s` (`detailedPerf=false`) with 100% parity. | Passing (`VegetationBiomeCacheTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
 | 2026-12-06 | `270b85062e` | P1.4 | Short-circuited `waterSmoothedSurfaceY` when `rawSurfaceY - seaLevelY >= SHORE_TALUS_MAX_HEIGHT` (exact identity) and skipped `nearestHeightSample` probes via lazy `HeightTileWindow.containsAnyLand()` and `mayHaveWaterInDisk(...)` with `coversBox` safety; cut `shore.landProbes` by 89.5% (`441,648 -> 46,512`), raised `detailedPerf=false` warm median to `90.21 c/s` (`avgWater=0.682 ms`), and evaluated/deferred P1.5 (`WaterShapeCache`). | Passing (`WaterPlanningFastPathTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
 | 2026-12-06 | `26ea417e0d` | P1.3 | Added distance-pruned `nearestEffectiveLake` (both direct ascending disk and chunk-scoped 80×80 coarse-cell `ChunkLakeWindow`), dry-center immediate `0.0` + first-dry-exit `nearestLakeEdge`, lazy `rawSurfaceY` fallback on `waterY`, and per-caller metrics; cut `nearestContains` by 99.90% (`3,220,464 -> 3,339`), warm alloc by 69.8%, and lifted 6w concurrent throughput to `140 c/s` with identical SHA-256 outputs. | Passing (`WaterPlanningFastPathTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
 | 2026-12-06 | `5f62c39416` | P1.2 | Deferred `RiverSearchIndex` construction into per-chunk thread-safe `LazyRiverSearchIndex` built at most once on covered fallback; reduced synthetic index builds & mask probes by 87.5% (`16 -> 2` chunks, `200,704 -> 25,088` probes) and -442 KB/chunk warm alloc with identical SHA-256 outputs. | Passing (`WaterPlanningFastPathTest`, `PerfInstrumentationTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
