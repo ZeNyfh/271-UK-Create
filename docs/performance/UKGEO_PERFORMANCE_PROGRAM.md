@@ -11,14 +11,14 @@
 **Last audit basis:** UKGeo performance audit supplied on 2026-12-06.  
 **Audit source revision:** `6623d9191996bee7b89d8d4f28798d90fb731d4f` (`main` at the time of the audit).  
 **Runtime examined by audit:** dedicated server, Minecraft 1.21.1, NeoForge 21.1.234, UKGeo 2.11.4.  
-**Current programme state:** P0 complete; P1 in progress — P1.1 (skip unused finite nearest-mask scan) implemented and passing AI parity/unit/benchmark checks; proceeding to P1.2 (lazy `RiverSearchIndex`).
+**Current programme state:** P0 complete; P1 in progress — P1.1 (`20a8976de9`) & P1.2 (lazy `RiverSearchIndex`) implemented and passing AI parity/unit/benchmark checks; proceeding to P1.3–P1.4 (exact lake & shore pruning).
 
 ### 0.1 Overall progress
 
 | Workstream | Implementation | AI verification | Human verification | Commit / notes |
 |---|---|---|---|---|
 | P0 — Baseline instrumentation and reproducible benchmark | Implemented | Passing | Not tested | `d9cd855d64` (`perf(ukgeo): add generation queue and stage metrics`) + `c3327ca137` (`test(ukgeo): add reproducible chunk benchmark fixtures`); live-server GB loose-river run `Blocked` (SSH offline) |
-| P1 — Exact water-planning fast paths | In progress | Passing | Not tested | P1.1 (`perf(ukgeo): skip unused nearest river coordinate scan`) complete; P1.2–P1.4 next |
+| P1 — Exact water-planning fast paths | In progress | Passing | Not tested | P1.1 (`20a8976de9`) + P1.2 (`perf(ukgeo): build river fallback index lazily`) complete; P1.3–P1.4 next |
 | P2 — Biome X/Z reuse | Not started | Not run | Not tested | — |
 | P3 — Cave and cleanup passes | Not started | Not run | Not tested | — |
 | P4 — Lossless data packaging and reader improvements | Not started | Not run | Not tested | — |
@@ -533,7 +533,7 @@ Do not build a large cache by default. After P1.1–P1.4, use P0 counters and JF
 ### P1 acceptance criteria
 
 - [x] The finite river-distance fast path no longer does an unused nearest-mask coordinate scan.
-- [ ] The river index is not constructed for chunks that never enter a fallback that requires it.
+- [x] The river index is not constructed for chunks that never enter a fallback that requires it.
 - [x] Fallback still works for sentinel, missing and out-of-range data.
 - [ ] Lake and shore early-outs are proven exact and preserve tie/order behaviour.
 - [x] Existing river/lake regression tests pass.
@@ -544,14 +544,17 @@ Do not build a large cache by default. After P1.1–P1.4, use P0 counters and JF
 
 **P1 status record**
 
-- Implementation: `In progress` (P1.1 complete; P1.2–P1.4 remaining)
-- AI verification: `Passing` for P1.1 synthetic/unit/boundary/parity suites and 3-repeat synthetic benchmarks (`-Dukgeo.detailedPerfMetrics=true` & `false`); live-server GB river benchmark `Blocked` offline
+- Implementation: `In progress` (P1.1–P1.2 complete; P1.3–P1.4 remaining)
+- AI verification: `Passing` for P1.1–P1.2 synthetic/unit/concurrency/boundary/parity suites and 3-repeat synthetic benchmarks (`-Dukgeo.detailedPerfMetrics=true` & `false`); live-server GB river benchmark `Blocked` offline
 - Human verification: `Not tested`
 - Commit(s):
-  - Commit 3 (`perf(ukgeo): skip unused nearest river coordinate scan`) — P1.1
-- Files changed (P1.1):
-  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/UkGeoChunkGenerator.java`
-  - `mods/ukgeo/src/test/java/com/ukgeo/worldgen/WaterPlanningFastPathTest.java`
+  - `20a8976de9` (`perf(ukgeo): skip unused nearest river coordinate scan`) — P1.1
+  - Commit 4 (`perf(ukgeo): build river fallback index lazily`) — P1.2
+- Files changed (P1.1–P1.2):
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/UkGeoChunkGenerator.java` (P1.1, P1.2 `LazyRiverSearchIndex`)
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/ChunkTerrainPlanner.java` (P1.2)
+  - `mods/ukgeo/src/test/java/com/ukgeo/worldgen/WaterPlanningFastPathTest.java` (P1.1, P1.2)
+  - `mods/ukgeo/src/test/java/com/ukgeo/worldgen/PerfInstrumentationTest.java` (P1.2 updated lazy `riverIndex={req=0,built=0,nonEmpty=0,skipped=1}` assertion)
 - Commands/tests/results (P1.1):
   - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew test --no-daemon --tests com.ukgeo.worldgen.WaterPlanningFastPathTest --tests com.ukgeo.worldgen.BenchmarkFixtureTest --tests com.ukgeo.worldgen.RiverPlanningTest --tests com.ukgeo.worldgen.RiverStationTileTest --rerun-tasks` -> `BUILD SUCCESSFUL`
   - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew test --no-daemon --tests com.ukgeo.worldgen.BenchmarkFixtureTest -Dukgeo.asyncChunkPlanning=true -Dukgeo.useDedicatedPlanPool=true -Dukgeo.planThreads=6 -Dukgeo.enableRiverSearchIndex=true -Dukgeo.runBenchmark=true -Dukgeo.detailedPerfMetrics=<true|false> --rerun-tasks` -> `BUILD SUCCESSFUL`
@@ -570,6 +573,11 @@ Do not build a large cache by default. After P1.1–P1.4, use P0 counters and JF
     - Cold throughput: `35.35, 36.68, 37.75` (median `36.68` c/s) -> `42.78, 41.86, 42.83` (median `42.78` c/s, +16.6%)
     - Warm throughput: `40.76, 39.67, 40.47` (median `40.47` c/s) -> `44.10, 44.04, 44.20` (median `44.10` c/s, +9.0%)
     - Concurrent 6w batch: `80.77, 91.74, 95.47` (median `91.74` c/s) -> `79.99, 96.33, 100.49` (median `96.33` c/s, +5.0%)
+- P1.2 synthetic 3-repeat results (Ryzen 7 3700X, Temurin 21.0.11, async 6w + `enableRiverSearchIndex=true`):
+  - Counters removed (`detailedPerf=true`): `riverIndex` `req 16 -> 2`, `built 16 -> 2`, `skipped 0 -> 14` (-87.5%), `maskProbes` `200,704 -> 25,088` (-87.5%), `samples` `4,805 -> 673`, warm alloc/chunk `25,223 -> 24,781 KB` (-442 KB/chunk).
+  - `detailedPerf=true`: Cold median `41.75 -> 42.55` c/s (best `42.99`), Warm median `42.35 -> 43.81` c/s (best `44.44`), Concurrent 6w median `95.87 -> 97.39` c/s (best `102.82`).
+  - `detailedPerf=false`: Cold median `42.78 -> 43.58` c/s (best `43.86`), Warm median `44.10 -> 45.01` c/s (best `45.61`), Concurrent 6w median `96.33 -> 98.26` c/s (best `99.48`).
+  - Parity: 100% identical to `synthetic_parity_baseline.txt`; P1.2 lazy non-fallback skip, eager vs lazy equivalence, 8-thread concurrency single-build (`assertSame`), and missing-layer / out-of-coverage tests pass.
 - Human test: Regenerate the pinned river, lake and coastal fixtures in a disposable world; inspect water surfaces, bank transitions and chunk/tile seams.
 
 ---
@@ -1393,7 +1401,8 @@ Append newest entries at the top. Every code commit for this programme should ha
 
 | Date | Commit | Work item | Summary | AI verification | Human verification |
 |---|---|---|---|---|---|
-| 2026-12-06 | Pending (`perf(ukgeo): skip unused nearest river coordinate scan`) | P1.1 | Removed dead `nearestRiverMaskCell()` scan on finite `riverDistanceLayer` hits (verified zero reads of `nearestX`/`nearestZ` repo-wide); added `WaterPlanningFastPathTest`; eliminated `624` scans / `238,880` probes in synthetic suite with identical SHA-256 outputs. | Passing (`WaterPlanningFastPathTest`, `BenchmarkFixtureTest`, `River*Test`, `check`) | Not tested |
+| 2026-12-06 | Pending (`perf(ukgeo): build river fallback index lazily`) | P1.2 | Deferred `RiverSearchIndex` construction into per-chunk thread-safe `LazyRiverSearchIndex` built at most once on covered fallback; reduced synthetic index builds & mask probes by 87.5% (`16 -> 2` chunks, `200,704 -> 25,088` probes) and -442 KB/chunk warm alloc with identical SHA-256 outputs. | Passing (`WaterPlanningFastPathTest`, `PerfInstrumentationTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
+| 2026-12-06 | `20a8976de9` | P1.1 | Removed dead `nearestRiverMaskCell()` scan on finite `riverDistanceLayer` hits (verified zero reads of `nearestX`/`nearestZ` repo-wide); added `WaterPlanningFastPathTest`; eliminated `624` scans / `238,880` probes in synthetic suite with identical SHA-256 outputs. | Passing (`WaterPlanningFastPathTest`, `BenchmarkFixtureTest`, `River*Test`, `check`) | Not tested |
 | 2026-12-06 | `c3327ca137` | P0.4–P0.5 | Added `BenchmarkWorkloads`, `ChunkParitySnapshot`, `BenchmarkFixtureTest`, frozen synthetic/GB workload coordinates, `synthetic_parity_baseline.txt`, `-Dukgeo.*` test property forwarding in `build.gradle`, and `docs/performance/P0_BASELINE_REPORT.md`. | Passing (116 tests `detailedPerfMetrics=true/false`, 3-repeat synthetic benchmarks, GB non-river cave pilot; active-server GB river run `Blocked` offline) | Not tested |
 | 2026-12-06 | `d9cd855d64` | P0.1–P0.3 | Added planner queue/executor saturation metrics, full lifecycle stage transitions (`STRUCTURE_STARTS`..`FULL`..`PACKET_SENT`), detailed subphase/tile-I/O/biome/cache counters gated by `-Dukgeo.detailedPerfMetrics`, `/ukgeo perf {lifecycle,detail,reset}`, and `PerfInstrumentationTest`. | Passing (`./gradlew test`, `test -Dukgeo.detailedPerfMetrics=false`, `check`) | Not tested |
 | 2026-12-06 | — | Programme created | Initial plan derived from the supplied UKGeo performance audit. No repository code or runtime data changed by creating this document. | Not run | Not tested |

@@ -1656,15 +1656,27 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         return Math.max(riverWidenRadius, data.manifest.maxRiverHalfWidth) + 2;
     }
 
+    LazyRiverSearchIndex lazyRiverSearchIndex(RuntimeData data, int chunkMinX, int chunkMinZ) {
+        return new LazyRiverSearchIndex(data, chunkMinX, chunkMinZ, ENABLE_RIVER_SEARCH_INDEX);
+    }
+
+    LazyRiverSearchIndex lazyRiverSearchIndex(RuntimeData data, int chunkMinX, int chunkMinZ, boolean enabled) {
+        return new LazyRiverSearchIndex(data, chunkMinX, chunkMinZ, enabled);
+    }
+
     RiverSearchIndex buildRiverSearchIndex(RuntimeData data, int chunkMinX, int chunkMinZ) {
-        return buildRiverSearchIndex(data, chunkMinX, chunkMinZ, null);
+        return buildRiverSearchIndex(data, chunkMinX, chunkMinZ, null, ENABLE_RIVER_SEARCH_INDEX);
     }
 
     RiverSearchIndex buildRiverSearchIndex(RuntimeData data, int chunkMinX, int chunkMinZ, ChunkLifecycleMetrics.WaterPlanStats stats) {
+        return buildRiverSearchIndex(data, chunkMinX, chunkMinZ, stats, ENABLE_RIVER_SEARCH_INDEX);
+    }
+
+    RiverSearchIndex buildRiverSearchIndex(RuntimeData data, int chunkMinX, int chunkMinZ, ChunkLifecycleMetrics.WaterPlanStats stats, boolean enabled) {
         if (stats != null) {
             stats.riverIndexRequests++;
         }
-        if (!ENABLE_RIVER_SEARCH_INDEX || data.riverLayer == null) {
+        if (!enabled || data == null || data.riverLayer == null) {
             if (stats != null) {
                 stats.riverIndexSkipped++;
             }
@@ -1808,6 +1820,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
 
     static final class WaterShapeCache {
         private final RiverSearchIndex riverSearchIndex;
+        private final LazyRiverSearchIndex lazyRiverSearchIndex;
         private final ChunkLifecycleMetrics.WaterPlanStats stats;
         private final Map<Long, RiverShape> shapes = new HashMap<>();
         private final Map<Long, Integer> lakeDepths = new HashMap<>();
@@ -1835,7 +1848,83 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
 
         WaterShapeCache(RiverSearchIndex riverSearchIndex, ChunkLifecycleMetrics.WaterPlanStats stats) {
             this.riverSearchIndex = riverSearchIndex == null ? RiverSearchIndex.empty() : riverSearchIndex;
+            this.lazyRiverSearchIndex = null;
             this.stats = stats;
+        }
+
+        WaterShapeCache(LazyRiverSearchIndex lazyRiverSearchIndex, ChunkLifecycleMetrics.WaterPlanStats stats) {
+            this.riverSearchIndex = RiverSearchIndex.empty();
+            this.lazyRiverSearchIndex = lazyRiverSearchIndex;
+            this.stats = stats;
+        }
+    }
+
+    final class LazyRiverSearchIndex {
+        private final RuntimeData data;
+        private final int chunkMinX;
+        private final int chunkMinZ;
+        private final boolean enabled;
+        private final int minX;
+        private final int maxX;
+        private final int minZ;
+        private final int maxZ;
+        private volatile RiverSearchIndex built;
+        private boolean skipRecorded;
+
+        LazyRiverSearchIndex(RuntimeData data, int chunkMinX, int chunkMinZ, boolean enabled) {
+            this.data = data;
+            this.chunkMinX = chunkMinX;
+            this.chunkMinZ = chunkMinZ;
+            this.enabled = enabled && data != null && data.riverLayer != null;
+            if (this.enabled) {
+                int radius = LAKE_ARTIFACT_SCAN_RADIUS + riverSearchRadius(data) + 2;
+                this.minX = chunkMinX - radius;
+                this.maxX = chunkMinX + 15 + radius;
+                this.minZ = chunkMinZ - radius;
+                this.maxZ = chunkMinZ + 15 + radius;
+            } else {
+                this.minX = 1;
+                this.maxX = 0;
+                this.minZ = 1;
+                this.maxZ = 0;
+            }
+        }
+
+        boolean isEnabled() {
+            return enabled;
+        }
+
+        boolean covers(int x, int z, int radius) {
+            return enabled && x - radius >= minX && x + radius <= maxX && z - radius >= minZ && z + radius <= maxZ;
+        }
+
+        boolean wasBuilt() {
+            return built != null;
+        }
+
+        RiverSearchIndex getOrBuild(ChunkLifecycleMetrics.WaterPlanStats stats) {
+            RiverSearchIndex current = built;
+            if (current != null) {
+                return current;
+            }
+            if (!enabled) {
+                return RiverSearchIndex.empty();
+            }
+            synchronized (this) {
+                current = built;
+                if (current == null) {
+                    current = buildRiverSearchIndex(data, chunkMinX, chunkMinZ, stats, true);
+                    built = current;
+                }
+                return current;
+            }
+        }
+
+        void finishChunk(ChunkLifecycleMetrics.WaterPlanStats stats) {
+            if (stats != null && built == null && !skipRecorded) {
+                skipRecorded = true;
+                stats.riverIndexSkipped++;
+            }
         }
     }
 
@@ -2701,7 +2790,16 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         int bestHalfWidth = 0;
         int bestX = 0;
         int bestZ = 0;
-        RiverSearchIndex riverSearchIndex = cache == null ? RiverSearchIndex.empty() : cache.riverSearchIndex;
+        RiverSearchIndex riverSearchIndex = RiverSearchIndex.empty();
+        if (cache != null) {
+            if (cache.lazyRiverSearchIndex != null) {
+                if (cache.lazyRiverSearchIndex.covers(x, z, radius)) {
+                    riverSearchIndex = cache.lazyRiverSearchIndex.getOrBuild(stats);
+                }
+            } else {
+                riverSearchIndex = cache.riverSearchIndex;
+            }
+        }
         int radiusSquared = radius * radius;
         int directScanCost = Math.max(1, radius * radius * 3);
         if (!riverSearchIndex.isEmpty() && riverSearchIndex.covers(x, z, radius) && riverSearchIndex.sampleCount() <= directScanCost) {

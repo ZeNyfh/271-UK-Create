@@ -2,6 +2,7 @@ package com.ukgeo.worldgen;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.ByteBuffer;
@@ -474,6 +475,228 @@ class WaterPlanningFastPathTest {
         out.put(tile0);
         out.put(tile1);
         Files.write(file, out.array());
+    }
+
+
+    @Test
+    void p12LazyRiverIndexSkipsBuildOnNonFallbackChunkAndMatchesEagerOnFallback() throws Exception {
+        Path root = temp.resolve("p12_dataset");
+        Files.createDirectories(root);
+        String manifest = """
+            {
+              "format": "uk-raster-tiles-v1",
+              "tile_size": 16,
+              "world": {
+                "width": 64,
+                "depth": 32,
+                "padded_width": 64,
+                "padded_depth": 32,
+                "minecraft_min_x": 0,
+                "minecraft_min_z": 0,
+                "minecraft_max_x": 63,
+                "minecraft_max_z": 31
+              },
+              "height": {
+                "path": "height",
+                "extension": ".r16",
+                "sea_level_y": 64
+              },
+              "rivers": {
+                "path": "water/rivers",
+                "extension": ".u8",
+                "order_path": "water/river_order",
+                "half_width_path": "water/river_half_width",
+                "distance_path": "water/river_distance",
+                "nearest_half_width_path": "water/river_nearest_half_width",
+                "distance_search_radius": 32,
+                "max_half_width": 8
+              }
+            }
+            """;
+        Files.writeString(root.resolve("manifest.json"), manifest, StandardCharsets.UTF_8);
+
+        int width = 64, height = 32;
+        short[] h = new short[width * height];
+        byte[] rivers = new byte[width * height];
+        byte[] order = new byte[width * height];
+        byte[] hw = new byte[width * height];
+        byte[] dist = new byte[width * height];
+        byte[] nearHw = new byte[width * height];
+        java.util.Arrays.fill(h, (short) 200);
+        java.util.Arrays.fill(dist, (byte) 255);
+
+        // Chunk (0,0): purely finite river distances
+        set(rivers, width, 8, 8, 200);
+        set(hw, width, 8, 8, 5);
+        set(dist, width, 8, 8, 0);
+        set(nearHw, width, 8, 8, 5);
+        set(dist, width, 10, 8, 4);
+        set(nearHw, width, 10, 8, 5);
+
+        // Chunk (1,0): sentinel 255 requiring fallback to river mask at (22, 8) and tie around (24, 24)
+        set(rivers, width, 22, 8, 190);
+        set(hw, width, 22, 8, 6);
+        set(rivers, width, 24, 21, 150);
+        set(hw, width, 24, 21, 3);
+        set(rivers, width, 27, 24, 150);
+        set(hw, width, 27, 24, 7);
+
+        for (int tz = 0; tz < 2; tz++) {
+            for (int tx = 0; tx < 4; tx++) {
+                String stem = "%03d_%03d".formatted(tx, tz);
+                writeR16Tile(root.resolve("height").resolve(stem + ".r16"), h, width, tx * 16, tz * 16, 16);
+                writeU8Tile(root.resolve("water/rivers").resolve(stem + ".u8"), rivers, width, tx * 16, tz * 16, 16);
+                writeU8Tile(root.resolve("water/river_order").resolve(stem + ".u8"), order, width, tx * 16, tz * 16, 16);
+                writeU8Tile(root.resolve("water/river_half_width").resolve(stem + ".u8"), hw, width, tx * 16, tz * 16, 16);
+                writeU8Tile(root.resolve("water/river_distance").resolve(stem + ".u8"), dist, width, tx * 16, tz * 16, 16);
+                writeU8Tile(root.resolve("water/river_nearest_half_width").resolve(stem + ".u8"), nearHw, width, tx * 16, tz * 16, 16);
+            }
+        }
+
+        BenchmarkWorkloads.GeneratorRig rig = BenchmarkWorkloads.createRig(root);
+        UkGeoChunkGenerator gen = rig.generator();
+        UkGeoChunkGenerator.RuntimeData data = gen.data();
+
+        // Non-fallback chunk (0,0): lazy index must never build
+        ChunkLifecycleMetrics.WaterPlanStats noFallbackStats = new ChunkLifecycleMetrics.WaterPlanStats();
+        UkGeoChunkGenerator.LazyRiverSearchIndex lazyNoFallback = gen.lazyRiverSearchIndex(data, 0, 0, true);
+        UkGeoChunkGenerator.WaterShapeCache noFallbackCache = new UkGeoChunkGenerator.WaterShapeCache(lazyNoFallback, noFallbackStats);
+        assertEquals(0.0, gen.nearestRiver(data, 8, 8, 12, noFallbackCache).blocks(), 1e-9);
+        assertEquals(2.0, gen.nearestRiver(data, 10, 8, 12, noFallbackCache).blocks(), 1e-9);
+        assertFalse(lazyNoFallback.wasBuilt(), "Finite-only chunk must not build RiverSearchIndex");
+        lazyNoFallback.finishChunk(noFallbackStats);
+        assertEquals(0L, noFallbackStats.riverIndexRequests);
+        assertEquals(0L, noFallbackStats.riverIndexBuilt);
+        assertEquals(1L, noFallbackStats.riverIndexSkipped);
+        assertEquals(0L, noFallbackStats.riverIndexMaskProbes);
+
+        // Fallback chunk (1,0): lazy index builds on first fallback, builds only once, and matches eager output identically
+        ChunkLifecycleMetrics.WaterPlanStats lazyStats = new ChunkLifecycleMetrics.WaterPlanStats();
+        UkGeoChunkGenerator.LazyRiverSearchIndex lazyFallback = gen.lazyRiverSearchIndex(data, 16, 0, true);
+        UkGeoChunkGenerator.WaterShapeCache lazyCache = new UkGeoChunkGenerator.WaterShapeCache(lazyFallback, lazyStats);
+        assertFalse(lazyFallback.wasBuilt());
+
+        UkGeoChunkGenerator.RiverSearchIndex eagerIdx = gen.buildRiverSearchIndex(data, 16, 0, null, true);
+        UkGeoChunkGenerator.WaterShapeCache eagerCache = new UkGeoChunkGenerator.WaterShapeCache(eagerIdx, (ChunkLifecycleMetrics.WaterPlanStats) null);
+
+        UkGeoChunkGenerator.RiverDistance lazyA = gen.nearestRiver(data, 20, 8, 8, lazyCache);
+        UkGeoChunkGenerator.RiverDistance eagerA = gen.nearestRiver(data, 20, 8, 8, eagerCache);
+        assertTrue(lazyFallback.wasBuilt(), "Fallback must trigger lazy RiverSearchIndex build");
+        assertEquals(eagerA, lazyA);
+
+        UkGeoChunkGenerator.RiverDistance lazyTie = gen.nearestRiver(data, 24, 24, 6, lazyCache);
+        UkGeoChunkGenerator.RiverDistance eagerTie = gen.nearestRiver(data, 24, 24, 6, eagerCache);
+        assertEquals(eagerTie, lazyTie);
+        assertEquals(24, lazyTie.nearestX());
+        assertEquals(21, lazyTie.nearestZ());
+        lazyFallback.finishChunk(lazyStats);
+
+        if (TileIoMetrics.ENABLED) {
+            assertEquals(1L, lazyStats.riverIndexRequests);
+            assertEquals(1L, lazyStats.riverIndexBuilt);
+            assertEquals(0L, lazyStats.riverIndexSkipped);
+            assertTrue(lazyStats.riverIndexMaskProbes > 0L);
+            assertEquals(2L, lazyStats.riverFallbackIndexUsed);
+        }
+
+        // Out-of-coverage query must not trigger build when !covers
+        UkGeoChunkGenerator.LazyRiverSearchIndex lazyOutOfBounds = gen.lazyRiverSearchIndex(data, 0, 0, true);
+        UkGeoChunkGenerator.WaterShapeCache oobCache = new UkGeoChunkGenerator.WaterShapeCache(lazyOutOfBounds, null);
+        assertFalse(gen.nearestRiver(data, 500, 500, 10, oobCache).found());
+        assertFalse(lazyOutOfBounds.wasBuilt(), "Out-of-coverage fallback outside index bounds must not trigger index build");
+    }
+
+    @Test
+    void p12LazyRiverIndexConcurrentBuildRunsAtMostOnceAndMissingLayersWork() throws Exception {
+        Path root = temp.resolve("p12_concurrent");
+        Files.createDirectories(root);
+        String manifest = """
+            {
+              "format": "uk-raster-tiles-v1",
+              "tile_size": 16,
+              "world": {
+                "width": 16,
+                "depth": 16,
+                "padded_width": 16,
+                "padded_depth": 16,
+                "minecraft_min_x": 0,
+                "minecraft_min_z": 0,
+                "minecraft_max_x": 15,
+                "minecraft_max_z": 15
+              },
+              "height": {
+                "path": "height",
+                "extension": ".r16",
+                "sea_level_y": 64
+              },
+              "rivers": {
+                "path": "water/rivers",
+                "extension": ".u8",
+                "half_width_path": "water/river_half_width",
+                "distance_search_radius": 16,
+                "max_half_width": 8
+              }
+            }
+            """;
+        Files.writeString(root.resolve("manifest.json"), manifest, StandardCharsets.UTF_8);
+        short[] h = new short[256];
+        byte[] rivers = new byte[256];
+        byte[] hw = new byte[256];
+        java.util.Arrays.fill(h, (short) 120);
+        set(rivers, 16, 4, 4, 200);
+        set(hw, 16, 4, 4, 4);
+        writeR16Tile(root.resolve("height/000_000.r16"), h, 16, 0, 0, 16);
+        writeU8Tile(root.resolve("water/rivers/000_000.u8"), rivers, 16, 0, 0, 16);
+        writeU8Tile(root.resolve("water/river_half_width/000_000.u8"), hw, 16, 0, 0, 16);
+
+        BenchmarkWorkloads.GeneratorRig rig = BenchmarkWorkloads.createRig(root);
+        UkGeoChunkGenerator gen = rig.generator();
+        UkGeoChunkGenerator.RuntimeData data = gen.data();
+        UkGeoChunkGenerator.LazyRiverSearchIndex lazy = gen.lazyRiverSearchIndex(data, 0, 0, true);
+
+        int threads = 8;
+        var ready = new java.util.concurrent.CountDownLatch(threads);
+        var go = new java.util.concurrent.CountDownLatch(1);
+        var results = new UkGeoChunkGenerator.RiverSearchIndex[threads];
+        var statsList = new ChunkLifecycleMetrics.WaterPlanStats[threads];
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(threads);
+        try {
+            var futures = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+            for (int i = 0; i < threads; i++) {
+                final int slot = i;
+                statsList[slot] = new ChunkLifecycleMetrics.WaterPlanStats();
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    go.await();
+                    results[slot] = lazy.getOrBuild(statsList[slot]);
+                    return null;
+                }));
+            }
+            ready.await();
+            go.countDown();
+            for (var f : futures) {
+                f.get();
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        long totalReq = 0L, totalBuilt = 0L;
+        for (int i = 0; i < threads; i++) {
+            assertSame(results[0], results[i], "All threads must observe identical RiverSearchIndex instance");
+            totalReq += statsList[i].riverIndexRequests;
+            totalBuilt += statsList[i].riverIndexBuilt;
+        }
+        assertEquals(1L, totalReq);
+        assertEquals(1L, totalBuilt);
+        assertTrue(lazy.wasBuilt());
+
+        // Missing distance layer still resolves river via lazy index
+        UkGeoChunkGenerator.WaterShapeCache cache = new UkGeoChunkGenerator.WaterShapeCache(lazy, statsList[0]);
+        UkGeoChunkGenerator.RiverDistance d = gen.nearestRiver(data, 7, 4, 8, cache);
+        assertTrue(d.found());
+        assertEquals(3.0, d.blocks(), 1e-9);
+        assertEquals(4, d.halfWidth());
     }
 
     private static void set(byte[] arr, int stride, int x, int z, int value) {

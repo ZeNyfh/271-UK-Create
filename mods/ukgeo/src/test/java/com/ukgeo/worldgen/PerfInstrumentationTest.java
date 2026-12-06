@@ -299,7 +299,7 @@ class PerfInstrumentationTest {
         assertTrue(lifecycle.contains("NOISE={count=1"), lifecycle);
         assertTrue(lifecycle.contains("CARVERS={count=1"), lifecycle);
         if (TileIoMetrics.ENABLED) {
-            assertTrue(detail.contains("riverIndex={req=1"), detail);
+            assertTrue(detail.contains("riverIndex={req=0,built=0,nonEmpty=0,skipped=1"), detail);
             assertTrue(detail.contains("riverLookup={finiteHits="), detail);
             assertTrue(detail.contains("caves={chunks=1"), detail);
             assertTrue(detail.contains("biomes={calls=16"), detail);
