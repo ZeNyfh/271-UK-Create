@@ -15,6 +15,7 @@ public final class TileCache<K, V> {
     private final ConcurrentHashMap<K, V> cache;
     private final ConcurrentHashMap<K, CompletableFuture<V>> inFlightLoads = new ConcurrentHashMap<>();
     private final LongAdder hits = new LongAdder();
+    private final LongAdder doubleCheckHits = new LongAdder();
     private final LongAdder misses = new LongAdder();
     private final LongAdder loadsStarted = new LongAdder();
     private final LongAdder inFlightWaits = new LongAdder();
@@ -75,8 +76,14 @@ public final class TileCache<K, V> {
             return awaitLoad(key, existingFuture);
         }
 
-        loadsStarted.increment();
         try {
+            V alreadyCached = cache.get(key);
+            if (alreadyCached != null) {
+                doubleCheckHits.increment();
+                loadFuture.complete(alreadyCached);
+                return alreadyCached;
+            }
+            loadsStarted.increment();
             long startNanos = System.nanoTime();
             V loaded = loader.load(key);
             long elapsedNanos = Math.max(0L, System.nanoTime() - startNanos);
@@ -139,9 +146,10 @@ public final class TileCache<K, V> {
     }
 
     public String stats() {
-        return "entries=%d hits=%d misses=%d loads=%d waits=%d waitMs=%.3f loadMs=%.3f evictions=%d".formatted(
+        return "entries=%d hits=%d dblHits=%d misses=%d loads=%d waits=%d waitMs=%.3f loadMs=%.3f evictions=%d".formatted(
             cache.size(),
             hits.sum(),
+            doubleCheckHits.sum(),
             misses.sum(),
             loadsStarted.sum(),
             inFlightWaits.sum(),
@@ -158,6 +166,7 @@ public final class TileCache<K, V> {
             hits.sum(),
             misses.sum(),
             loadsStarted.sum(),
+            doubleCheckHits.sum(),
             inFlightWaits.sum(),
             inFlightWaitNanos.sum(),
             loadNanos.sum(),
@@ -167,6 +176,7 @@ public final class TileCache<K, V> {
 
     void resetStats() {
         hits.reset();
+        doubleCheckHits.reset();
         misses.reset();
         loadsStarted.reset();
         inFlightWaits.reset();
@@ -181,6 +191,7 @@ public final class TileCache<K, V> {
         long hits,
         long misses,
         long loadsStarted,
+        long doubleCheckHits,
         long inFlightWaits,
         long inFlightWaitNanos,
         long loadNanos,

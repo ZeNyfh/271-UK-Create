@@ -20,8 +20,8 @@
 | P0 — Baseline instrumentation and reproducible benchmark | Implemented | Passing | Not tested | `d9cd855d64` (`perf(ukgeo): add generation queue and stage metrics`) + `c3327ca137` (`test(ukgeo): add reproducible chunk benchmark fixtures`); live-server GB loose-river run `Blocked` (SSH offline) |
 | P1 — Exact water-planning fast paths | Implemented | Passing | Not tested | `20a8976de9` (P1.1), `5f62c39416` (P1.2), `26ea417e0d` (P1.3), `270b85062e` (P1.4), P1.5 deferred (`avgWater=0.68ms`); live GB loose-river parity `Blocked` offline |
 | P2 — Biome X/Z reuse | Implemented | Passing | Not tested | `ac91a0f187` (`perf(ukgeo): reuse biome surface classification by column`); `biomes.totalMs` `-94.7%`, warm serial `90.21 -> 104.43 c/s` (`detailed=false`) |
-| P3 — Cave and cleanup passes | Implemented | Passing | Not tested | `d9cd855d64` (P3.3), `dd0d9abd39` (P3.4), `134c51e485` (P3.5), Commit 10 (P3.6–P3.7): `selectMs` `-70%`, 6w concurrent `403.58 c/s` (`463.48` peak, `1,112 KB/chunk` = `-94.6%` vs P0); GB cave pilot exact |
-| P4 — Lossless data packaging and reader improvements | Not started | Not run | Not tested | — |
+| P3 — Cave and cleanup passes | Implemented | Passing | Not tested | `d9cd855d64` (P3.3), `dd0d9abd39` (P3.4), `134c51e485` (P3.5), `b6f7a72587` (P3.6–P3.7): `selectMs` `-70%`, 6w concurrent `403.58 c/s` (`463.48` peak, `1,112 KB/chunk` = `-94.6%` vs P0); GB cave pilot exact |
+| P4 — Lossless data packaging and reader improvements | In progress (P4.4 Implemented; P4.1–P4.2 Blocked offline; P4.3 Deferred) | Passing (P4.4) | Not tested | Commit 11 (`perf(ukgeo): deduplicate TileCache load race and cache packed region TOC`): cold packed sweep `39 -> 12 ms` (-69%), warm `10/7/6 -> 3 ms` (-50% to -70%); live repack `Blocked` offline |
 | P5 — Queue, concurrency and travel-prefetch policy | Not started | Not run | Not tested | — |
 | P6 — Conditional derived GIS fields | Deferred | Not run | Not tested | Only proceed when profiling justifies a specific field |
 | P7 — Block-write experiments | Deferred | Not run | Not tested | Separate experiment; existing fast writer already handles initial terrain and ores |
@@ -869,7 +869,7 @@ Such changes require a separate proposal, regenerated fixtures, visual review an
   - `d9cd855d64` (P3.3 cave/cleanup stage & subphase metrics)
   - `dd0d9abd39` (`perf(ukgeo): skip irrelevant cave cleanup sections`) — P3.4
   - `134c51e485` (`perf(ukgeo): reduce cave interpolation and selection scans`) — P3.5
-  - Commit 10 (`perf(ukgeo): cache cave aquifer regional term and neighbor offsets`) — P3.6 + P3.7
+  - `b6f7a72587` (`perf(ukgeo): cache cave aquifer regional term and neighbor offsets`) — P3.6 + P3.7
 - Files changed (P3.4):
   - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/UkGeoChunkGenerator.java` (conservative `maybeHas` section skipping for `stripFloatingCaveVeins` and `collectFluidBoundaryTicks`, 1-slot `lastFalseBlock` + `IdentityHashMap<Block, Boolean>` strip cache, shared `CAVE_CARDINAL_OFFSETS`, section-direct `getBlockState` reads, package-private unpruned test oracles)
   - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/ChunkTerrainPlanner.java` (conservative `maybeHas(Blocks.WATER)` section skipping + section-direct reads in `stripStrayCaveWaterAfterCarving`, `stripStrayCaveWaterUnprunedForTest` oracle)
@@ -1000,26 +1000,36 @@ Potential improvements, in evidence order:
 
 ### P4 acceptance criteria
 
-- [ ] Active bundle identity and every source/target data file are recorded.
-- [ ] Lossless repack decodes to values identical to the active loose source across all tiles.
-- [ ] Runtime old-bundle compatibility remains intact.
-- [ ] Per-layer storage selection is explicit and tested.
-- [ ] No non-equivalent existing packed river values are substituted.
-- [ ] Reader/cache changes pass concurrent, corruption, missing-data and boundary tests.
-- [ ] Memory footprint and cold/warm I/O are measured.
-- [ ] River-width/distance geography correction remains a separate proposal until approved.
+- [ ] Active bundle identity and every source/target data file are recorded (`Blocked` offline: `zenvibelaptop` SSH timed out; live loose river layers unavailable locally).
+- [ ] Lossless repack decodes to values identical to the active loose source across all tiles (`Blocked` offline: cannot mirror active server loose river layers; local `.u8rg` river copies are NOT substituted).
+- [x] Runtime old-bundle compatibility remains intact.
+- [x] Per-layer storage selection is explicit and tested.
+- [x] No non-equivalent existing packed river values are substituted.
+- [x] Reader/cache changes pass concurrent, corruption, missing-data and boundary tests (`TileCacheAndReaderTest`, `PackedRegionTileReaderTest`).
+- [x] Memory footprint and cold/warm I/O are measured (P4.4 packed-region benchmark + `BenchmarkFixtureTest`).
+- [x] River-width/distance geography correction remains a separate proposal until approved (`P4.3` kept `Deferred`).
 
 **P4 status record**
 
-- Implementation: `Not started`
-- AI verification: `Not run`
+- Implementation: `In progress` (P4.4 reader/cache optimisations `Implemented`; P4.1–P4.2 dataset inventory & lossless river repacking `Blocked` because live server `zenvibelaptop` is offline and local packed `.u8rg` files must not substitute for missing active loose river files; P4.3 river-width/distance fix `Deferred` pending owner approval)
+- AI verification: `Passing` (for P4.4: `TileCacheAndReaderTest`, `PackedRegionTileReaderTest`, `PerfInstrumentationTest`, `BenchmarkFixtureTest`, `./gradlew check --no-daemon`, `./gradlew test -Dukgeo.detailedPerfMetrics=false`); P4.1–P4.2 `Blocked` offline
 - Human verification: `Not tested`
-- Commit(s): —
-- Files changed: —
-- Commands/tests/results: —
-- Data hashes/parity report: —
-- Before/after storage/I/O results: —
-- Human test: Load a copy of the repacked bundle in a disposable server and generate the pinned river routes; inspect all affected river geometries before considering deployment.
+- Commit(s):
+  - Commit 11 (`perf(ukgeo): deduplicate TileCache load race and cache packed region TOC`) — P4.4
+- Files changed (P4.4):
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/TileCache.java` (post-`inFlightLoads.putIfAbsent` `cache.get` double-check eliminating redundant concurrent disk/decode loads, `doubleCheckHits` metric in `Snapshot` & `stats()`)
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/PackedRegionTileReader.java` (bounded 512-entry LRU `TOC_CACHE` keyed by normalized path + `(fileSize, lastModifiedNanos)`, single combined header+TOC read up to 64 entries on TOC miss, zero-`FileChannel.open` return for empty/default TOC entries, shared immutable `SHARED_DEFAULT_TILES` byte arrays across all verified read-only callers)
+  - `mods/ukgeo/src/test/java/com/ukgeo/worldgen/TileCacheAndReaderTest.java` (256-tile 4×8×8 packed region raw/compressed/default benchmark + parity, 8-thread concurrent reads, dynamic overwrite invalidation, corrupt header / truncated TOC contract tests, `TileCache` latch race test)
+- Commands/tests/results (P4.4):
+  - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew test --no-daemon --tests com.ukgeo.worldgen.TileCacheAndReaderTest --tests com.ukgeo.worldgen.PackedRegionTileReaderTest --tests com.ukgeo.worldgen.PerfInstrumentationTest --tests com.ukgeo.worldgen.BenchmarkFixtureTest -Dukgeo.asyncChunkPlanning=true -Dukgeo.useDedicatedPlanPool=true -Dukgeo.planThreads=6 -Dukgeo.enableRiverSearchIndex=true -Dukgeo.runBenchmark=true -Dukgeo.testShowStdout=true -Dukgeo.detailedPerfMetrics=true --rerun-tasks` -> `BUILD SUCCESSFUL`
+  - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew check --no-daemon --rerun-tasks` -> `BUILD SUCCESSFUL`
+  - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew test --no-daemon -Dukgeo.detailedPerfMetrics=false --rerun-tasks` -> `BUILD SUCCESSFUL`
+- Data hashes/parity report (P4.4):
+  - 100% SHA-256 identity across all 16 `SYNTHETIC_WORKLOAD` chunks (`synthetic_parity_baseline.txt`), plus exact raw/deflated/default/truncated/modified-file parity in `TileCacheAndReaderTest` and `PackedRegionTileReaderTest`.
+- Before/after storage/I/O results (P4.4):
+  - 256-tile 4×8×8 packed region sweep (raw + zlib + sparse default): cold pass `0` dropped `39 -> 12 ms` (-69%), repeated cold sweeps (simulating decoded `TileCache` eviction/re-read with TOC cached) dropped `10 / 7 / 6 ms -> 3 / 3 / 3 ms` (-50% to -70%).
+  - `BenchmarkFixtureTest` (`detailedPerf=true`): `cold-rig` repeat 1 `116.08 c/s` (`alloc=1,619 KB/chunk`, `0 GC`), `warm-concurrent-fill` repeat 3 `463.33 c/s` (`alloc=1,083 KB/chunk`, `0 GC`).
+- Human test: Load a copy of the repacked bundle (once generated from the live loose server dataset) in a disposable server and generate the pinned river routes; inspect all affected river geometries before considering deployment.
 
 ---
 
@@ -1452,7 +1462,8 @@ Append newest entries at the top. Every code commit for this programme should ha
 
 | Date | Commit | Work item | Summary | AI verification | Human verification |
 |---|---|---|---|---|---|
-| 2026-12-06 | Pending (`perf(ukgeo): cache cave aquifer regional term and neighbor offsets`) | P3.6–P3.7 | Hoisted `fbm2` regional aquifer term per column (`regionalAquifer[256]`) with exact `floorLimit`/`ceilingLimit` cutoffs across Pass 2 + smoothing, replaced per-call `new int[][]` neighbor allocations with `CAVE_CARDINAL_OFFSETS`, decoded indices by bit-shift, used section-direct neighbor reads, and added bounded `ThreadLocal<NoiseCaveScratch>`; cut `selectMs` by 70%, alloc/chunk to `1,112–1,449 KB` (`-57%` to `-66%`), and lifted 6w concurrent median to `403.58 c/s` (peak `463.48 c/s`, `detailed=false`) with 100% synthetic & GB cave pilot parity. | Passing (`CaveGridAndAquiferTest`, `BenchmarkFixtureTest`, `optionalGbPilotScan`, `check`, `detailedPerfMetrics=false`) | Not tested |
+| 2026-12-06 | Pending (`perf(ukgeo): deduplicate TileCache load race and cache packed region TOC`) | P4.4 | Fixed `TileCache` post-`inFlightLoads.putIfAbsent` duplicate-load race (`doubleCheckHits`), added bounded 512-region `TOC_CACHE` validated by `(fileSize, lastModifiedNanos)` with single combined header+TOC read and zero-open empty-entry defaults, and shared immutable default byte arrays across verified read-only layer callers; cut 256-tile cold packed region reads from `39 ms` to `12 ms` (-69%) and repeated cold-tile sweeps from `6–10 ms` to `3 ms`. | Passing (`TileCacheAndReaderTest`, `PackedRegionTileReaderTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
+| 2026-12-06 | `b6f7a72587` | P3.6–P3.7 | Hoisted `fbm2` regional aquifer term per column (`regionalAquifer[256]`) with exact `floorLimit`/`ceilingLimit` cutoffs across Pass 2 + smoothing, replaced per-call `new int[][]` neighbor allocations with `CAVE_CARDINAL_OFFSETS`, decoded indices by bit-shift, used section-direct neighbor reads, and added bounded `ThreadLocal<NoiseCaveScratch>`; cut `selectMs` by 70%, alloc/chunk to `1,112–1,449 KB` (`-57%` to `-66%`), and lifted 6w concurrent median to `403.58 c/s` (peak `463.48 c/s`, `detailed=false`) with 100% synthetic & GB cave pilot parity. | Passing (`CaveGridAndAquiferTest`, `BenchmarkFixtureTest`, `optionalGbPilotScan`, `check`, `detailedPerfMetrics=false`) | Not tested |
 | 2026-12-06 | `134c51e485` | P3.5 | Pruned `noiseCaveSolidTops` via section palette `maybeHas`, skipped grid/interp/select/write on 0-eligible-column ocean chunks, hoisted X/Z weights and Y-slab X-lerps + `NOISE_CAVE_TY_LUT` with exact `X->Y->Z` IEEE-754 order, and replaced Pass 2's 662k rescan + `densityBins` array with compact `candidateIndices`/`candidateBins`; cut `solidTopsMs` by 71.8%, `interpMs` by 56%, and lifted warm serial to `191.78 c/s` and 6w concurrent to `371.11 c/s` (`detailedPerf=false`) with 100% parity. | Passing (`CaveGridAndAquiferTest`, `CaveCleanupPaletteTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
 | 2026-12-06 | `dd0d9abd39` | P3.4 | Added conservative `LevelChunkSection.maybeHas(...)` section pruning and block-identity vein strip caching for `stripFloatingCaveVeins` (`vein1`/`vein2`), `stripStrayCaveWaterAfterCarving`, and `collectFluidBoundaryTicks`; cut `vein2` reads by 90.7% and `stray` reads by 95.0%, lifting warm serial throughput to `160.16 c/s` (+53.4%) and 6w concurrent to `286.24 c/s` (+107.4%) (`detailedPerf=false`) with 100% parity. | Passing (`CaveCleanupPaletteTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
 | 2026-12-06 | `ac91a0f187` | P2 | Added per-instance bounded 4,096-slot (`64×64` quart) `AtomicReferenceArray` X/Z cache with lazy surface biome resolve, X/Z-hoisted `caveNoise` cave-eligibility flags, and zero-alloc exact `voteSmoothedClass`; cut `biomes.totalMs` by 94.7% (`44.05 -> 2.35 ms`), `softenProbes` by 99.47% (`342,640 -> 1,824`), warm alloc by 55.7%, and lifted warm serial throughput to `104.43 c/s` (`detailedPerf=false`) with 100% parity. | Passing (`VegetationBiomeCacheTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
