@@ -11,15 +11,15 @@
 **Last audit basis:** UKGeo performance audit supplied on 2026-12-06.  
 **Audit source revision:** `6623d9191996bee7b89d8d4f28798d90fb731d4f` (`main` at the time of the audit).  
 **Runtime examined by audit:** dedicated server, Minecraft 1.21.1, NeoForge 21.1.234, UKGeo 2.11.4.  
-**Current programme state:** P0 (`d9cd855d64`, `c3327ca137`) and P1 (`20a8976de9`, `5f62c39416`, `26ea417e0d`, P1.4 `perf(ukgeo): short-circuit no-op shore and ocean slope searches`; P1.5 evaluated/deferred at `avgWater=0.68ms`) implemented and passing AI synthetic parity/unit/benchmark checks; proceeding to P2 (biome X/Z reuse).
+**Current programme state:** P0 (`d9cd855d64`, `c3327ca137`), P1 (`20a8976de9`, `5f62c39416`, `26ea417e0d`, `270b85062e`; P1.5 deferred at `avgWater=0.68ms`), and P2 (`perf(ukgeo): reuse biome surface classification by column`) implemented and passing AI synthetic parity/unit/benchmark checks; proceeding to P3 (cave and cleanup passes).
 
 ### 0.1 Overall progress
 
 | Workstream | Implementation | AI verification | Human verification | Commit / notes |
 |---|---|---|---|---|
 | P0 — Baseline instrumentation and reproducible benchmark | Implemented | Passing | Not tested | `d9cd855d64` (`perf(ukgeo): add generation queue and stage metrics`) + `c3327ca137` (`test(ukgeo): add reproducible chunk benchmark fixtures`); live-server GB loose-river run `Blocked` (SSH offline) |
-| P1 — Exact water-planning fast paths | Implemented | Passing | Not tested | `20a8976de9` (P1.1), `5f62c39416` (P1.2), `26ea417e0d` (P1.3), P1.4 (`perf(ukgeo): short-circuit no-op shore and ocean slope searches`), P1.5 deferred (`avgWater=0.68ms`); live GB loose-river parity `Blocked` offline |
-| P2 — Biome X/Z reuse | Not started | Not run | Not tested | — |
+| P1 — Exact water-planning fast paths | Implemented | Passing | Not tested | `20a8976de9` (P1.1), `5f62c39416` (P1.2), `26ea417e0d` (P1.3), `270b85062e` (P1.4), P1.5 deferred (`avgWater=0.68ms`); live GB loose-river parity `Blocked` offline |
+| P2 — Biome X/Z reuse | Implemented | Passing | Not tested | Commit 7 (`perf(ukgeo): reuse biome surface classification by column`); `biomes.totalMs` `-94.7%`, warm serial `90.21 -> 104.43 c/s` (`detailed=false`) |
 | P3 — Cave and cleanup passes | Not started | Not run | Not tested | — |
 | P4 — Lossless data packaging and reader improvements | Not started | Not run | Not tested | — |
 | P5 — Queue, concurrency and travel-prefetch policy | Not started | Not run | Not tested | — |
@@ -551,7 +551,7 @@ Do not build a large cache by default. After P1.1–P1.4, use P0 counters and JF
   - `20a8976de9` (`perf(ukgeo): skip unused nearest river coordinate scan`) — P1.1
   - `5f62c39416` (`perf(ukgeo): build river fallback index lazily`) — P1.2
   - `26ea417e0d` (`perf(ukgeo): prune exact lake searches`) — P1.3
-  - Commit 6 (`perf(ukgeo): short-circuit no-op shore and ocean slope searches`) — P1.4
+  - `270b85062e` (`perf(ukgeo): short-circuit no-op shore and ocean slope searches`) — P1.4
 - Files changed (P1.1–P1.4):
   - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/UkGeoChunkGenerator.java` (P1.1, P1.2 `LazyRiverSearchIndex`, P1.3 `ChunkLakeWindow`, ascending disk offsets, dry-center `nearestLakeEdge`, lazy `rawSurfaceY`, per-caller stats, P1.4 `SHORE_TALUS_MAX_HEIGHT` early identity & `HeightTileWindow` ocean/land short-circuits)
   - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/HeightTileWindow.java` (P1.4 lazy `containsAnyLand()`, `mayHaveWaterInDisk(x, z, radius, border)` box scan, `coversBox(...)`)
@@ -672,24 +672,36 @@ Also test:
 
 ### P2 acceptance criteria
 
-- [ ] Surface X/Z classification is calculated no more than once per cache key/scope.
-- [ ] Underground precedence and all Y-dependent checks remain unchanged.
-- [ ] No `createBiomes()` lifecycle override is introduced in the first patch.
-- [ ] Every pinned quart-Y biome value is identical to the prior implementation.
-- [ ] Random-order and concurrent tests pass.
-- [ ] Allocation and biome-stage timing are measured before/after.
-- [ ] The cache remains bounded and isolated across worlds/data sources.
+- [x] Surface X/Z classification is calculated no more than once per cache key/scope (`xzMiss=256`, `xzHit=48,896` across 16×3,072 calls; verified in `VegetationBiomeCacheTest`).
+- [x] Underground precedence and all Y-dependent checks remain unchanged (`deepDark` -> `sulfurCaves` -> `lushCaves` -> `dripstoneCaves` evaluated per Y with exact boundaries; `NODATA` ocean short-circuits all Y).
+- [x] No `createBiomes()` lifecycle override is introduced in the first patch.
+- [x] Every pinned quart-Y biome value is identical to the prior implementation (all 49,152 synthetic quart-Y positions + `synthetic_parity_baseline.txt` + all 59,049 class-vote combinations match 100%).
+- [x] Random-order and concurrent tests pass (`p24RandomOrderRepeatedEvictionAndConcurrentQueriesMatchUncachedAndIsolateInstances`).
+- [x] Allocation and biome-stage timing are measured before/after (3-repeat synthetic runs with `-Dukgeo.detailedPerfMetrics=true` & `false`).
+- [x] The cache remains bounded and isolated across worlds/data sources (fixed 4,096-slot `64×64` quart `AtomicReferenceArray` per `UkGeoVegetationBiomeSource` instance; cross-instance & slot-eviction tests pass).
 
 **P2 status record**
 
-- Implementation: `Not started`
-- AI verification: `Not run`
+- Implementation: `Implemented`
+- AI verification: `Passing` (all unit, parity, exhaustive vote-tie, random-order/eviction, 8-thread concurrent, cross-instance isolation, `./gradlew check`, `-Dukgeo.detailedPerfMetrics=false`, and 3-repeat synthetic benchmarks pass; active-server GB biome run `Blocked` offline)
 - Human verification: `Not tested`
-- Commit(s): —
-- Files changed: —
-- Commands/tests/results: —
-- Biome parity report: —
-- Before/after results: —
+- Commit(s):
+  - Commit 7 (`perf(ukgeo): reuse biome surface classification by column`)
+- Files changed:
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/UkGeoVegetationBiomeSource.java` (per-instance bounded 4,096-slot `64×64` quart `AtomicReferenceArray<ColumnXzCacheEntry>`, lazy `surfaceBiome` resolve on first non-underground hit, X/Z-cached `caveNoise` eligibility flags, zero-alloc exact `voteSmoothedClass`, `xzHit`/`xzMiss` telemetry, package-private `getNoiseBiomeUncached` parity oracle)
+  - `mods/ukgeo/src/test/java/com/ukgeo/worldgen/VegetationBiomeCacheTest.java` (exhaustive 5-sample vote tie parity, 49,152-quart oracle parity across 16 synthetic chunks, shuffled Y/X/Z + modulo-64 slot eviction + 8-thread concurrency + isolated multi-instance dataset test)
+- Commands/tests/results:
+  - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew test --no-daemon --tests com.ukgeo.worldgen.VegetationBiomeCacheTest --tests com.ukgeo.worldgen.WoodlandEdgeSoftenerTest --tests com.ukgeo.worldgen.VanillaBackportBiomeRegionsTest --tests com.ukgeo.worldgen.PerfInstrumentationTest --tests com.ukgeo.worldgen.BenchmarkFixtureTest -Dukgeo.asyncChunkPlanning=true -Dukgeo.useDedicatedPlanPool=true -Dukgeo.planThreads=6 -Dukgeo.enableRiverSearchIndex=true -Dukgeo.runBenchmark=true -Dukgeo.testShowStdout=true -Dukgeo.detailedPerfMetrics=<true|false> --rerun-tasks` -> `BUILD SUCCESSFUL`
+  - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew check --no-daemon` -> `BUILD SUCCESSFUL`
+  - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew test --no-daemon -Dukgeo.detailedPerfMetrics=false --rerun-tasks` -> `BUILD SUCCESSFUL`
+- Biome parity report:
+  - Full-stack 3,072-quart biome digests across all 16 `SYNTHETIC_WORKLOAD` chunks match `mods/ukgeo/src/test/resources/synthetic_parity_baseline.txt` 100%.
+  - `VegetationBiomeCacheTest` matches `getNoiseBiomeUncached` across all 49,152 synthetic quart coordinates (woodland edge, Eryri pale garden / dappled forest, river corridors, mountain >=4200 dm + `deepDark`, `NODATA` ocean, sulfur/lush/dripstone underground cutoffs) and matches `legacyVoteSmoothedClass` across every valid 5-sample tie/boundary combination (`47,241` + boundary checks).
+- Before/after results (P2 synthetic 16-chunk suite vs P1.4 `270b85062e`, Ryzen 7 3700X, Temurin 21.0.11, async 6w):
+  - Biome counters (`detailedPerf=true`, warm serial repeat 3): `biomes.totalMs` `44.052 -> 2.351 ms` (-94.7%, `avgUs` `0.90 -> 0.05 us`), `softenCalls` `5,800 -> 32` (-99.45%), `softenProbes` `342,640 -> 1,824` (-99.47%), `softenMs` `20.936 -> 0.176 ms` (-99.16%), `smoothMs` `10.463 -> 0.037 ms` (-99.65%), `bngMs` `1.462 -> 0.016 ms` (-98.9%), `xzHit=48,896`, `xzMiss=256` (99.48% hit rate).
+  - Allocation/chunk: `cold-rig` `7,810.4 -> 3,648.2 KB` (-53.3%), `warm-cache` (`detailed=false`) `7,469.8 -> 3,306.1 KB` (-55.7%), `warm-cache` (`detailed=true`) `9,721.6 -> 3,306.8 KB` (-66.0%).
+  - `detailedPerf=true`: Cold median `69.25 -> 88.73` c/s (+28.1%, best `90.70`), Warm serial median `73.82 -> 102.64` c/s (+39.0%, best `102.98`), Concurrent 6w median `135.45 -> 135.90` c/s (best `140.13`; concurrent batch skips BIOMES loop).
+  - `detailedPerf=false`: Cold median `82.41 -> 92.11` c/s (+11.8%, best `94.55`), Warm serial median `90.21 -> 104.43` c/s (+15.8%, best `107.25`), Concurrent 6w median `139.43 -> 138.03` c/s (best `140.79`).
 - Human test: Generate the pinned woodland, coast, mountain, river and sulfur fixtures and inspect biome transitions, including caves/underground layers.
 
 ---
@@ -1417,7 +1429,8 @@ Append newest entries at the top. Every code commit for this programme should ha
 
 | Date | Commit | Work item | Summary | AI verification | Human verification |
 |---|---|---|---|---|---|
-| 2026-12-06 | Pending (`perf(ukgeo): short-circuit no-op shore and ocean slope searches`) | P1.4 | Short-circuited `waterSmoothedSurfaceY` when `rawSurfaceY - seaLevelY >= SHORE_TALUS_MAX_HEIGHT` (exact identity) and skipped `nearestHeightSample` probes via lazy `HeightTileWindow.containsAnyLand()` and `mayHaveWaterInDisk(...)` with `coversBox` safety; cut `shore.landProbes` by 89.5% (`441,648 -> 46,512`), raised `detailedPerf=false` warm median to `90.21 c/s` (`avgWater=0.682 ms`), and evaluated/deferred P1.5 (`WaterShapeCache`). | Passing (`WaterPlanningFastPathTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
+| 2026-12-06 | Pending (`perf(ukgeo): reuse biome surface classification by column`) | P2 | Added per-instance bounded 4,096-slot (`64×64` quart) `AtomicReferenceArray` X/Z cache with lazy surface biome resolve, X/Z-hoisted `caveNoise` cave-eligibility flags, and zero-alloc exact `voteSmoothedClass`; cut `biomes.totalMs` by 94.7% (`44.05 -> 2.35 ms`), `softenProbes` by 99.47% (`342,640 -> 1,824`), warm alloc by 55.7%, and lifted warm serial throughput to `104.43 c/s` (`detailedPerf=false`) with 100% parity. | Passing (`VegetationBiomeCacheTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
+| 2026-12-06 | `270b85062e` | P1.4 | Short-circuited `waterSmoothedSurfaceY` when `rawSurfaceY - seaLevelY >= SHORE_TALUS_MAX_HEIGHT` (exact identity) and skipped `nearestHeightSample` probes via lazy `HeightTileWindow.containsAnyLand()` and `mayHaveWaterInDisk(...)` with `coversBox` safety; cut `shore.landProbes` by 89.5% (`441,648 -> 46,512`), raised `detailedPerf=false` warm median to `90.21 c/s` (`avgWater=0.682 ms`), and evaluated/deferred P1.5 (`WaterShapeCache`). | Passing (`WaterPlanningFastPathTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
 | 2026-12-06 | `26ea417e0d` | P1.3 | Added distance-pruned `nearestEffectiveLake` (both direct ascending disk and chunk-scoped 80×80 coarse-cell `ChunkLakeWindow`), dry-center immediate `0.0` + first-dry-exit `nearestLakeEdge`, lazy `rawSurfaceY` fallback on `waterY`, and per-caller metrics; cut `nearestContains` by 99.90% (`3,220,464 -> 3,339`), warm alloc by 69.8%, and lifted 6w concurrent throughput to `140 c/s` with identical SHA-256 outputs. | Passing (`WaterPlanningFastPathTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
 | 2026-12-06 | `5f62c39416` | P1.2 | Deferred `RiverSearchIndex` construction into per-chunk thread-safe `LazyRiverSearchIndex` built at most once on covered fallback; reduced synthetic index builds & mask probes by 87.5% (`16 -> 2` chunks, `200,704 -> 25,088` probes) and -442 KB/chunk warm alloc with identical SHA-256 outputs. | Passing (`WaterPlanningFastPathTest`, `PerfInstrumentationTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
 | 2026-12-06 | `20a8976de9` | P1.1 | Removed dead `nearestRiverMaskCell()` scan on finite `riverDistanceLayer` hits (verified zero reads of `nearestX`/`nearestZ` repo-wide); added `WaterPlanningFastPathTest`; eliminated `624` scans / `238,880` probes in synthetic suite with identical SHA-256 outputs. | Passing (`WaterPlanningFastPathTest`, `BenchmarkFixtureTest`, `River*Test`, `check`) | Not tested |
