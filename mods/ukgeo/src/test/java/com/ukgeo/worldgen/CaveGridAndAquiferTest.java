@@ -171,4 +171,48 @@ class CaveGridAndAquiferTest {
             }
         }
     }
+
+    @Test
+    void p36AquiferRegionalCacheAndBoundsMatchUnprunedOracleAcrossDefaultAndAlternateConfigs() {
+        long[] seeds = {0L, -2497759359217841512L, 0x51a9d3f219c87aL};
+        int[][] configs = {
+            // {minY, maxY, lavaLevel, aquiferMaxY, enableLava(0/1)}
+            {-127, 96, -120, 24, 1},   // active default
+            {-127, 96, 40, 24, 1},     // lava above aquifer ceiling
+            {-127, 96, -100, -125, 1}, // floorLimit (-92) > ceilingLimit (-125)
+            {-127, 96, -120, 24, 0},   // lava disabled
+            {-63, 120, -30, 50, 1},    // shifted limits
+        };
+        double[] regional = new double[256];
+        for (long seed : seeds) {
+            for (int[] cfg : configs) {
+                int minY = cfg[0];
+                int maxY = cfg[1];
+                int lavaLevel = cfg[2];
+                int aquiferMaxY = cfg[3];
+                boolean enableLava = cfg[4] != 0;
+                java.util.Arrays.fill(regional, Double.NaN);
+                for (int localZ = 0; localZ < 16; localZ++) {
+                    for (int localX = 0; localX < 16; localX++) {
+                        int colIdx = localZ * 16 + localX;
+                        int wx = 128 + localX;
+                        int wz = -256 + localZ;
+                        for (int y = minY; y <= maxY; y++) {
+                            byte actual = UkGeoChunkGenerator.plannedNoiseCaveFluid(
+                                seed, wx, y, wz, minY, maxY,
+                                lavaLevel, aquiferMaxY, enableLava,
+                                regional, colIdx
+                            );
+                            byte expected = UkGeoChunkGenerator.plannedNoiseCaveFluidUnprunedForTest(
+                                seed, wx, y, wz, minY, maxY,
+                                lavaLevel, aquiferMaxY, enableLava
+                            );
+                            assertEquals(expected, actual,
+                                "Fluid mismatch cfg=(" + lavaLevel + "," + aquiferMaxY + "," + enableLava + ") at y=" + y);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
