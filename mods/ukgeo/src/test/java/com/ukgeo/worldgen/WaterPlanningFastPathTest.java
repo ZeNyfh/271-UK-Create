@@ -1,0 +1,502 @@
+package com.ukgeo.worldgen;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+import net.minecraft.SharedConstants;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.chunk.ProtoChunk;
+import net.minecraft.world.level.chunk.UpgradeData;
+import net.minecraft.world.level.levelgen.blending.BlendingData;
+import net.neoforged.fml.loading.LoadingModList;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class WaterPlanningFastPathTest {
+    @TempDir
+    Path temp;
+
+    @BeforeAll
+    static void bootstrapMinecraft() {
+        if (LoadingModList.get() == null) {
+            LoadingModList.of(java.util.List.of(), java.util.List.of(), java.util.List.of(), java.util.List.of(), Map.of());
+        }
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+    }
+
+    @Test
+    void p11FiniteDistanceHitsSkipUnusedMaskScanAndPreserveAllFallbacksAndBoundaries() throws Exception {
+        // 4x2 tiles of 16x16 blocks -> coverage x in [0, 63], z in [0, 31],
+        // crossing chunk boundary (15->16), tile boundaries (15->16, 31->32, 47->48), and region boundary (31->32 with region_tiles=2).
+        Path root = temp.resolve("p11_dataset");
+        Files.createDirectories(root);
+        String manifest = """
+            {
+              "format": "uk-raster-tiles-v1",
+              "tile_size": 16,
+              "world": {
+                "width": 64,
+                "depth": 32,
+                "padded_width": 64,
+                "padded_depth": 32,
+                "minecraft_min_x": 0,
+                "minecraft_min_z": 0,
+                "minecraft_max_x": 63,
+                "minecraft_max_z": 31
+              },
+              "height": {
+                "path": "height",
+                "extension": ".r16",
+                "sea_level_y": 64
+              },
+              "rivers": {
+                "path": "water/rivers",
+                "extension": ".u8",
+                "order_path": "water/river_order",
+                "half_width_path": "water/river_half_width",
+                "distance_path": "water/river_distance",
+                "nearest_half_width_path": "water/river_nearest_half_width",
+                "distance_search_radius": 32,
+                "max_half_width": 12
+              }
+            }
+            """;
+        Files.writeString(root.resolve("manifest.json"), manifest, StandardCharsets.UTF_8);
+
+        int width = 64;
+        int height = 32;
+        short[] h = new short[width * height];
+        byte[] rivers = new byte[width * height];
+        byte[] riverOrder = new byte[width * height];
+        byte[] riverHw = new byte[width * height];
+        byte[] riverDist = new byte[width * height];
+        byte[] riverNearHw = new byte[width * height];
+        java.util.Arrays.fill(h, (short) 200);
+        java.util.Arrays.fill(riverDist, (byte) 255);
+
+        // 1. Corridor center at (8, 8): river=200, distance code=0 (0.0 blocks), nearest_hw=5
+        set(rivers, width, 8, 8, 200);
+        set(riverHw, width, 8, 8, 5);
+        set(riverOrder, width, 8, 8, 2);
+        set(riverDist, width, 8, 8, 0);
+        set(riverNearHw, width, 8, 8, 5);
+
+        // 2. Finite off-mask position at (12, 8): river=0, distance code=8 (4.0 blocks), nearest_hw=5
+        set(riverDist, width, 12, 8, 8);
+        set(riverNearHw, width, 12, 8, 5);
+
+        // 3. Edge of 30-block runtime radius: code=60 -> 30.0 blocks (inside radius=30), code=62 -> 31.0 (outside radius=30)
+        set(riverDist, width, 4, 20, 60);
+        set(riverNearHw, width, 4, 20, 4);
+        set(riverDist, width, 5, 20, 62);
+        set(riverNearHw, width, 5, 20, 4);
+
+        // 4. Sentinel 255 at (22, 8) with nearby mask at (24, 8) in tile (1, 0): fallback must find distance=2.0, hw=6
+        set(rivers, width, 24, 8, 120);
+        set(riverHw, width, 24, 8, 6);
+        set(riverDist, width, 22, 8, 255);
+
+        // 5. Missing nearest_half_width tile on tile (2, 0) while distance tile exists at (34, 8): finite distance 2.0, width 0
+        set(riverDist, width, 34, 8, 4);
+        set(riverNearHw, width, 34, 8, 9); // tile (2, 0) nearest_half_width file will NOT be written
+
+        // 6. Missing distance tile on tile (3, 0) while river mask exists across boundary on tile (2, 0) at (47, 8):
+        // query at (49, 8) enters fallback and finds distance=2.0, score=180, hw=7
+        set(rivers, width, 47, 8, 180);
+        set(riverHw, width, 47, 8, 7);
+
+        // 7. Equal-distance ties around (24, 24):
+        // Higher score wins at equal distanceSquared=9: (24, 21) dz=-3 score=90 hw=3 vs (27, 24) dx=+3 score=210 hw=8 -> (27, 24) wins
+        set(rivers, width, 24, 21, 90);
+        set(riverHw, width, 24, 21, 3);
+        set(rivers, width, 27, 24, 210);
+        set(riverHw, width, 27, 24, 8);
+
+        // Equal distanceSquared=4 AND equal score=150 around (40, 24):
+        // Scan order is dz=-2..2, dx=-2..2 -> (40, 22) [dz=-2,dx=0] must beat (38, 24), (42, 24), (40, 26)
+        set(rivers, width, 40, 22, 150);
+        set(riverHw, width, 40, 22, 4);
+        set(rivers, width, 38, 24, 150);
+        set(riverHw, width, 38, 24, 9);
+        set(rivers, width, 42, 24, 150);
+        set(riverHw, width, 42, 24, 10);
+        set(rivers, width, 40, 26, 150);
+        set(riverHw, width, 40, 26, 11);
+
+        // 8. Chunk & tile boundary (x=15..16, x=31..32):
+        set(riverDist, width, 15, 2, 2);
+        set(riverNearHw, width, 15, 2, 3);
+        set(riverDist, width, 16, 2, 2);
+        set(riverNearHw, width, 16, 2, 3);
+        set(rivers, width, 31, 28, 130);
+        set(riverHw, width, 31, 28, 5);
+
+        // Write 16x16 loose tiles, deliberately omitting distance tile (3,0) and nearest_half_width tile (2,0)
+        for (int tz = 0; tz < 2; tz++) {
+            for (int tx = 0; tx < 4; tx++) {
+                String stem = "%03d_%03d".formatted(tx, tz);
+                writeR16Tile(root.resolve("height").resolve(stem + ".r16"), h, width, tx * 16, tz * 16, 16);
+                writeU8Tile(root.resolve("water/rivers").resolve(stem + ".u8"), rivers, width, tx * 16, tz * 16, 16);
+                writeU8Tile(root.resolve("water/river_order").resolve(stem + ".u8"), riverOrder, width, tx * 16, tz * 16, 16);
+                writeU8Tile(root.resolve("water/river_half_width").resolve(stem + ".u8"), riverHw, width, tx * 16, tz * 16, 16);
+                if (!(tx == 3 && tz == 0)) {
+                    writeU8Tile(root.resolve("water/river_distance").resolve(stem + ".u8"), riverDist, width, tx * 16, tz * 16, 16);
+                }
+                if (!(tx == 2 && tz == 0)) {
+                    writeU8Tile(root.resolve("water/river_nearest_half_width").resolve(stem + ".u8"), riverNearHw, width, tx * 16, tz * 16, 16);
+                }
+            }
+        }
+
+        BenchmarkWorkloads.GeneratorRig rig = BenchmarkWorkloads.createRig(root);
+        UkGeoChunkGenerator gen = rig.generator();
+        UkGeoChunkGenerator.RuntimeData data = gen.data();
+
+        // Test 1: Corridor center finite hit -> zero nearest-mask scan
+        ChunkLifecycleMetrics.WaterPlanStats stats = new ChunkLifecycleMetrics.WaterPlanStats();
+        UkGeoChunkGenerator.WaterShapeCache cache = new UkGeoChunkGenerator.WaterShapeCache(
+            gen.buildRiverSearchIndex(data, 0, 0, stats), stats);
+        UkGeoChunkGenerator.RiverDistance center = gen.nearestRiver(data, 8, 8, 30, cache);
+        assertTrue(center.found());
+        assertEquals(0.0, center.blocks(), 1e-9);
+        assertEquals(5, center.halfWidth());
+        assertEquals(255, center.score());
+        if (TileIoMetrics.ENABLED) {
+            assertEquals(1L, stats.riverFiniteHits);
+        }
+        assertEquals(0L, stats.riverFiniteMaskCoordScans);
+        assertEquals(0L, stats.riverFiniteMaskCoordProbes);
+
+        // Test 2: Off-mask finite hit
+        UkGeoChunkGenerator.RiverDistance offMask = gen.nearestRiver(data, 12, 8, 30, cache);
+        assertTrue(offMask.found());
+        assertEquals(4.0, offMask.blocks(), 1e-9);
+        assertEquals(5, offMask.halfWidth());
+        assertEquals(0L, stats.riverFiniteMaskCoordScans);
+        assertEquals(0L, stats.riverFiniteMaskCoordProbes);
+
+        // Test 3: 30-block runtime radius boundary
+        UkGeoChunkGenerator.RiverDistance atEdge = gen.nearestRiver(data, 4, 20, 30, cache);
+        assertTrue(atEdge.found());
+        assertEquals(30.0, atEdge.blocks(), 1e-9);
+        assertEquals(4, atEdge.halfWidth());
+        UkGeoChunkGenerator.RiverDistance beyondEdge = gen.nearestRiver(data, 5, 20, 30, cache);
+        assertFalse(beyondEdge.found());
+        if (TileIoMetrics.ENABLED) {
+            assertEquals(1L, stats.riverFiniteOutOfRadius);
+        }
+
+        // Test 4: Sentinel 255 falls back cleanly
+        UkGeoChunkGenerator.RiverDistance sentinel = gen.nearestRiver(data, 22, 8, 8, cache);
+        assertTrue(sentinel.found());
+        assertEquals(2.0, sentinel.blocks(), 1e-9);
+        assertEquals(6, sentinel.halfWidth());
+        assertEquals(120, sentinel.score());
+        assertEquals(24, sentinel.nearestX());
+        assertEquals(8, sentinel.nearestZ());
+        if (TileIoMetrics.ENABLED) {
+            assertEquals(1L, stats.riverFallbackSentinel255);
+        }
+
+        // Test 5: Missing nearest_half_width tile preserves width=0 and finite distance (no reinterpretation)
+        UkGeoChunkGenerator.RiverDistance missingWidthTile = gen.nearestRiver(data, 34, 8, 30, cache);
+        assertTrue(missingWidthTile.found());
+        assertEquals(2.0, missingWidthTile.blocks(), 1e-9);
+        assertEquals(255, missingWidthTile.score());
+        assertEquals(0, missingWidthTile.halfWidth());
+        assertEquals(0L, stats.riverFiniteMaskCoordScans);
+
+        // Test 6: Missing distance tile (3,0) falls back to tile (2,0) across tile boundary
+        UkGeoChunkGenerator.RiverDistance missingDistTile = gen.nearestRiver(data, 49, 8, 8, cache);
+        assertTrue(missingDistTile.found());
+        assertEquals(2.0, missingDistTile.blocks(), 1e-9);
+        assertEquals(7, missingDistTile.halfWidth());
+        assertEquals(180, missingDistTile.score());
+        assertEquals(47, missingDistTile.nearestX());
+        assertEquals(8, missingDistTile.nearestZ());
+
+        // Test 7: Out-of-coverage position -> not found
+        UkGeoChunkGenerator.RiverDistance outOfBounds = gen.nearestRiver(data, 500, 500, 10, cache);
+        assertFalse(outOfBounds.found());
+
+        // Test 8a: Equal-distance score tie-break (score 210 > 90)
+        UkGeoChunkGenerator.RiverDistance tieScoreDirect = gen.nearestRiver(data, 24, 24, 5, new UkGeoChunkGenerator.WaterShapeCache());
+        assertTrue(tieScoreDirect.found());
+        assertEquals(3.0, tieScoreDirect.blocks(), 1e-9);
+        assertEquals(210, tieScoreDirect.score());
+        assertEquals(8, tieScoreDirect.halfWidth());
+        assertEquals(27, tieScoreDirect.nearestX());
+        assertEquals(24, tieScoreDirect.nearestZ());
+
+        // Test 8b: Equal-distance AND equal-score tie-break preserves exact first-visited (dz, dx) order
+        // Both direct scan and RiverSearchIndex (when enabled) must match identically
+        UkGeoChunkGenerator.RiverDistance tieOrderDirect = gen.nearestRiver(data, 40, 24, 4, new UkGeoChunkGenerator.WaterShapeCache());
+        assertTrue(tieOrderDirect.found());
+        assertEquals(2.0, tieOrderDirect.blocks(), 1e-9);
+        assertEquals(150, tieOrderDirect.score());
+        assertEquals(4, tieOrderDirect.halfWidth());
+        assertEquals(40, tieOrderDirect.nearestX());
+        assertEquals(22, tieOrderDirect.nearestZ());
+        UkGeoChunkGenerator.RiverSearchIndex idx = gen.buildRiverSearchIndex(data, 32, 16, stats);
+        UkGeoChunkGenerator.WaterShapeCache idxCache = new UkGeoChunkGenerator.WaterShapeCache(idx, stats);
+        UkGeoChunkGenerator.RiverDistance tieOrderIndexed = gen.nearestRiver(data, 40, 24, 4, idxCache);
+        assertEquals(tieOrderDirect, tieOrderIndexed);
+
+        // Test 9: Chunk & tile boundary (15,2) -> (16,2) and (31,28) -> (32,28)
+        UkGeoChunkGenerator.RiverDistance seamWest = gen.nearestRiver(data, 15, 2, 10, cache);
+        UkGeoChunkGenerator.RiverDistance seamEast = gen.nearestRiver(data, 16, 2, 10, cache);
+        assertEquals(1.0, seamWest.blocks(), 1e-9);
+        assertEquals(1.0, seamEast.blocks(), 1e-9);
+        assertEquals(3, seamWest.halfWidth());
+        assertEquals(3, seamEast.halfWidth());
+        UkGeoChunkGenerator.RiverDistance acrossRegionSeam = gen.nearestRiver(data, 33, 28, 4, cache);
+        assertTrue(acrossRegionSeam.found());
+        assertEquals(2.0, acrossRegionSeam.blocks(), 1e-9);
+        assertEquals(5, acrossRegionSeam.halfWidth());
+        assertEquals(31, acrossRegionSeam.nearestX());
+        assertEquals(28, acrossRegionSeam.nearestZ());
+
+        assertEquals(0L, stats.riverFiniteMaskCoordScans);
+        assertEquals(0L, stats.riverFiniteMaskCoordProbes);
+    }
+
+    @Test
+    void p11MissingNearestHalfWidthLayerInManifestFallsBackCleanly() throws Exception {
+        Path root = temp.resolve("p11_missing_width_layer");
+        Files.createDirectories(root);
+        String manifest = """
+            {
+              "format": "uk-raster-tiles-v1",
+              "tile_size": 16,
+              "world": {
+                "width": 16,
+                "depth": 16,
+                "padded_width": 16,
+                "padded_depth": 16,
+                "minecraft_min_x": 0,
+                "minecraft_min_z": 0,
+                "minecraft_max_x": 15,
+                "minecraft_max_z": 15
+              },
+              "height": {
+                "path": "height",
+                "extension": ".r16",
+                "sea_level_y": 64
+              },
+              "rivers": {
+                "path": "water/rivers",
+                "extension": ".u8",
+                "half_width_path": "water/river_half_width",
+                "distance_path": "water/river_distance",
+                "distance_search_radius": 16,
+                "max_half_width": 8
+              }
+            }
+            """;
+        Files.writeString(root.resolve("manifest.json"), manifest, StandardCharsets.UTF_8);
+        short[] h = new short[256];
+        byte[] rivers = new byte[256];
+        byte[] hw = new byte[256];
+        byte[] dist = new byte[256];
+        java.util.Arrays.fill(h, (short) 100);
+        set(rivers, 16, 4, 4, 200);
+        set(hw, 16, 4, 4, 6);
+        set(dist, 16, 6, 4, 4);
+        writeR16Tile(root.resolve("height/000_000.r16"), h, 16, 0, 0, 16);
+        writeU8Tile(root.resolve("water/rivers/000_000.u8"), rivers, 16, 0, 0, 16);
+        writeU8Tile(root.resolve("water/river_half_width/000_000.u8"), hw, 16, 0, 0, 16);
+        writeU8Tile(root.resolve("water/river_distance/000_000.u8"), dist, 16, 0, 0, 16);
+
+        BenchmarkWorkloads.GeneratorRig rig = BenchmarkWorkloads.createRig(root);
+        ChunkLifecycleMetrics.WaterPlanStats stats = new ChunkLifecycleMetrics.WaterPlanStats();
+        UkGeoChunkGenerator.WaterShapeCache cache = new UkGeoChunkGenerator.WaterShapeCache(
+            UkGeoChunkGenerator.RiverSearchIndex.empty(), stats);
+        UkGeoChunkGenerator.RiverDistance d = rig.generator().nearestRiver(rig.generator().data(), 6, 4, 8, cache);
+        assertTrue(d.found());
+        assertEquals(2.0, d.blocks(), 1e-9);
+        assertEquals(6, d.halfWidth());
+        if (TileIoMetrics.ENABLED) {
+            assertEquals(1L, stats.riverFallbackMissingLayers);
+        }
+        assertEquals(0L, stats.riverFiniteMaskCoordScans);
+    }
+
+    @Test
+    void p11FullChunkRunProducesZeroFiniteMaskScansAndMatchesBaseline() throws Exception {
+        Path dataset = BenchmarkWorkloads.buildSyntheticFullStackDataset(temp.resolve("p11_full_synth"));
+        BenchmarkWorkloads.GeneratorRig rig = BenchmarkWorkloads.createRig(dataset);
+        for (BenchmarkWorkloads.NamedChunk nc : BenchmarkWorkloads.SYNTHETIC_WORKLOAD) {
+            ChunkPos pos = nc.pos();
+            ProtoChunk chunk = new ProtoChunk(
+                pos,
+                UpgradeData.EMPTY,
+                BenchmarkWorkloads.levelHeight(),
+                rig.biomeRegistry(),
+                (BlendingData) null
+            );
+            rig.generator().fillFromNoise(null, null, null, chunk).join();
+        }
+        assertEquals(0L, rig.generator().perf.riverFiniteMaskCoordScans.sum());
+        assertEquals(0L, rig.generator().perf.riverFiniteMaskCoordProbes.sum());
+        if (TileIoMetrics.ENABLED) {
+            assertTrue(rig.generator().perf.riverFiniteHits.sum() > 0L, "Synthetic workload must hit finite distance path");
+        }
+    }
+
+
+    @Test
+    void p11PackedRegionBoundaryCrossesWithoutScanOrParityDrift() throws Exception {
+        // 4x1 tiles of size 16, region_tiles=2 -> region 000_000.u8rg covers x=[0..31], region 001_000.u8rg covers x=[32..63]
+        Path root = temp.resolve("p11_packed_region");
+        Files.createDirectories(root);
+        String manifest = """
+            {
+              "format": "uk-raster-tiles-v1",
+              "tile_size": 16,
+              "world": {
+                "width": 64,
+                "depth": 16,
+                "padded_width": 64,
+                "padded_depth": 16,
+                "minecraft_min_x": 0,
+                "minecraft_min_z": 0,
+                "minecraft_max_x": 63,
+                "minecraft_max_z": 15
+              },
+              "height": {
+                "path": "height",
+                "extension": ".r16",
+                "sea_level_y": 64
+              },
+              "rivers": {
+                "path": "water/rivers",
+                "extension": ".u8",
+                "storage": "regions",
+                "region_path": "water/rivers/regions",
+                "region_extension": ".u8rg",
+                "region_tiles": 2,
+                "missing_tile": 0,
+                "half_width_path": "water/river_half_width",
+                "distance_path": "water/river_distance",
+                "nearest_half_width_path": "water/river_nearest_half_width",
+                "distance_search_radius": 16,
+                "max_half_width": 8
+              }
+            }
+            """;
+        Files.writeString(root.resolve("manifest.json"), manifest, StandardCharsets.UTF_8);
+        short[] h = new short[64 * 16];
+        java.util.Arrays.fill(h, (short) 150);
+        byte[] rivers = new byte[64 * 16];
+        byte[] hw = new byte[64 * 16];
+        byte[] dist = new byte[64 * 16];
+        byte[] nearHw = new byte[64 * 16];
+        java.util.Arrays.fill(dist, (byte) 255);
+        // River mask at x=31 (region 0, tile 1) and finite distance at x=32 (region 1, tile 2), fallback sentinel at x=33
+        set(rivers, 64, 31, 4, 175);
+        set(hw, 64, 31, 4, 6);
+        set(dist, 64, 32, 4, 2); // 1.0 block finite hit right across region seam
+        set(nearHw, 64, 32, 4, 6);
+
+        for (int tx = 0; tx < 4; tx++) {
+            String stem = "%03d_000".formatted(tx);
+            writeR16Tile(root.resolve("height").resolve(stem + ".r16"), h, 64, tx * 16, 0, 16);
+            writeU8Tile(root.resolve("water/river_half_width").resolve(stem + ".u8"), hw, 64, tx * 16, 0, 16);
+            writeU8Tile(root.resolve("water/river_distance").resolve(stem + ".u8"), dist, 64, tx * 16, 0, 16);
+            writeU8Tile(root.resolve("water/river_nearest_half_width").resolve(stem + ".u8"), nearHw, 64, tx * 16, 0, 16);
+        }
+        // Pack region 000_000.u8rg (tx=0,1) and region 001_000.u8rg (tx=2,3)
+        byte[] r0 = extractTile(rivers, 64, 0, 0, 16);
+        byte[] r1 = extractTile(rivers, 64, 16, 0, 16);
+        byte[] r2 = extractTile(rivers, 64, 32, 0, 16);
+        byte[] r3 = extractTile(rivers, 64, 48, 0, 16);
+        writePackedU8Region(root.resolve("water/rivers/regions/000_000.u8rg"), 16, 2, r0, r1);
+        writePackedU8Region(root.resolve("water/rivers/regions/001_000.u8rg"), 16, 2, r2, r3);
+
+        BenchmarkWorkloads.GeneratorRig rig = BenchmarkWorkloads.createRig(root);
+        ChunkLifecycleMetrics.WaterPlanStats stats = new ChunkLifecycleMetrics.WaterPlanStats();
+        UkGeoChunkGenerator.WaterShapeCache cache = new UkGeoChunkGenerator.WaterShapeCache(
+            UkGeoChunkGenerator.RiverSearchIndex.empty(), stats);
+
+        UkGeoChunkGenerator.RiverDistance finiteAcrossRegion = rig.generator().nearestRiver(rig.generator().data(), 32, 4, 16, cache);
+        assertTrue(finiteAcrossRegion.found());
+        assertEquals(1.0, finiteAcrossRegion.blocks(), 1e-9);
+        assertEquals(6, finiteAcrossRegion.halfWidth());
+        assertEquals(0L, stats.riverFiniteMaskCoordScans);
+
+        UkGeoChunkGenerator.RiverDistance fallbackAcrossRegion = rig.generator().nearestRiver(rig.generator().data(), 33, 4, 8, cache);
+        assertTrue(fallbackAcrossRegion.found());
+        assertEquals(2.0, fallbackAcrossRegion.blocks(), 1e-9);
+        assertEquals(6, fallbackAcrossRegion.halfWidth());
+        assertEquals(31, fallbackAcrossRegion.nearestX());
+        assertEquals(4, fallbackAcrossRegion.nearestZ());
+    }
+
+    private static byte[] extractTile(byte[] full, int stride, int ox, int oz, int size) {
+        byte[] out = new byte[size * size];
+        for (int z = 0; z < size; z++) {
+            System.arraycopy(full, (oz + z) * stride + ox, out, z * size, size);
+        }
+        return out;
+    }
+
+    private static void writePackedU8Region(Path file, int tileSize, int regionTiles, byte[] tile0, byte[] tile1) throws Exception {
+        Files.createDirectories(file.getParent());
+        int tileBytes = tileSize * tileSize;
+        int entryCount = regionTiles * regionTiles;
+        int header = 28 + entryCount * 12;
+        ByteBuffer out = ByteBuffer.allocate(header + tileBytes * 2).order(ByteOrder.LITTLE_ENDIAN);
+        out.put(new byte[] {'U', 'K', 'R', 'G'});
+        out.putInt(1);
+        out.putInt(tileSize);
+        out.putInt(regionTiles);
+        out.putInt(tileBytes);
+        out.putInt(0);
+        out.putInt(entryCount);
+        out.putLong(header);
+        out.putInt(tileBytes);
+        out.putLong((long) header + tileBytes);
+        out.putInt(tileBytes);
+        for (int i = 2; i < entryCount; i++) {
+            out.putLong(0L);
+            out.putInt(0);
+        }
+        out.put(tile0);
+        out.put(tile1);
+        Files.write(file, out.array());
+    }
+
+    private static void set(byte[] arr, int stride, int x, int z, int value) {
+        arr[z * stride + x] = (byte) value;
+    }
+
+    private static void writeU8Tile(Path file, byte[] full, int stride, int ox, int oz, int size) throws Exception {
+        Files.createDirectories(file.getParent());
+        byte[] out = new byte[size * size];
+        for (int z = 0; z < size; z++) {
+            System.arraycopy(full, (oz + z) * stride + ox, out, z * size, size);
+        }
+        Files.write(file, out);
+    }
+
+    private static void writeR16Tile(Path file, short[] full, int stride, int ox, int oz, int size) throws Exception {
+        Files.createDirectories(file.getParent());
+        ByteBuffer buf = ByteBuffer.allocate(size * size * 2).order(ByteOrder.LITTLE_ENDIAN);
+        for (int z = 0; z < size; z++) {
+            for (int x = 0; x < size; x++) {
+                buf.putShort(full[(oz + z) * stride + ox + x]);
+            }
+        }
+        Files.write(file, buf.array());
+    }
+}

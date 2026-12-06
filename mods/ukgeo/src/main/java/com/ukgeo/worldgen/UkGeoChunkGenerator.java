@@ -2639,11 +2639,11 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         return (hash & 0xffffffL) / (double) 0x1000000L;
     }
 
-    private RiverDistance nearestRiver(RuntimeData data, int x, int z, int radius) {
+    RiverDistance nearestRiver(RuntimeData data, int x, int z, int radius) {
         return nearestRiver(data, x, z, radius, null, RiverLookupCaller.DEBUG_OR_SAMPLE);
     }
 
-    private RiverDistance nearestRiver(RuntimeData data, int x, int z, int radius, WaterShapeCache cache) {
+    RiverDistance nearestRiver(RuntimeData data, int x, int z, int radius, WaterShapeCache cache) {
         return nearestRiver(data, x, z, radius, cache, RiverLookupCaller.DEBUG_OR_SAMPLE);
     }
 
@@ -2672,8 +2672,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                     result = RiverDistance.none();
                 } else {
                     int nearestHw = data.riverNearestHalfWidthLayer.sampleOrDefault(x, z, 0);
-                    int[] nearest = nearestRiverMaskCell(data, x, z, blocks, cache, stats);
-                    result = new RiverDistance(blocks, 255, nearestHw, nearest[0], nearest[1]);
+                    result = new RiverDistance(blocks, 255, nearestHw, 0, 0);
                 }
                 if (cache != null) {
                     cache.nearestRivers.put(key, result);
@@ -2761,48 +2760,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             cache.nearestRivers.put(key, result);
         }
         return result;
-    }
-
-    /**
-     * Resolve the nearest river-mask cell for distance-layer queries. On-mask → (x,z);
-     * otherwise search within {@code ceil(blocks)+2} for the closest {@code riverLayer>0} cell.
-     */
-    private int[] nearestRiverMaskCell(RuntimeData data, int x, int z, double blocks, WaterShapeCache cache, ChunkLifecycleMetrics.WaterPlanStats stats) {
-        if (stats != null) {
-            stats.riverFiniteMaskCoordScans++;
-            stats.riverFiniteMaskCoordProbes++;
-        }
-        if (riverLayerValue(data, x, z, cache) > 0) {
-            return new int[] {x, z};
-        }
-        int searchRadius = Math.max(1, (int) Math.ceil(blocks) + 2);
-        int bestDistanceSquared = Integer.MAX_VALUE;
-        int bestX = x;
-        int bestZ = z;
-        boolean found = false;
-        int radiusSquared = searchRadius * searchRadius;
-        for (int dz = -searchRadius; dz <= searchRadius; dz++) {
-            for (int dx = -searchRadius; dx <= searchRadius; dx++) {
-                int distanceSquared = dx * dx + dz * dz;
-                if (distanceSquared > radiusSquared || distanceSquared >= bestDistanceSquared) {
-                    continue;
-                }
-                if (stats != null) {
-                    stats.riverFiniteMaskCoordProbes++;
-                }
-                if (riverLayerValue(data, x + dx, z + dz, cache) <= 0) {
-                    continue;
-                }
-                bestDistanceSquared = distanceSquared;
-                bestX = x + dx;
-                bestZ = z + dz;
-                found = true;
-                if (distanceSquared == 0) {
-                    return new int[] {bestX, bestZ};
-                }
-            }
-        }
-        return found ? new int[] {bestX, bestZ} : new int[] {x, z};
     }
 
     private int riverChannelDepth(double distance, int waterRadius) {
@@ -3412,7 +3369,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         return new OptionalBlock(block.defaultBlockState());
     }
 
-    private RuntimeData data() {
+    RuntimeData data() {
         RuntimeData current = runtimeData;
         if (current != null || attemptedDataLoad || !useConfigDataRoot) {
             return current;
@@ -7535,7 +7492,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         }
     }
 
-    private record RiverDistance(double blocks, int score, int halfWidth, int nearestX, int nearestZ) {
+    record RiverDistance(double blocks, int score, int halfWidth, int nearestX, int nearestZ) {
         static RiverDistance none() {
             return new RiverDistance(Double.POSITIVE_INFINITY, 0, 0, 0, 0);
         }

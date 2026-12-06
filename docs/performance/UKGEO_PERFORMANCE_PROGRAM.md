@@ -11,14 +11,14 @@
 **Last audit basis:** UKGeo performance audit supplied on 2026-12-06.  
 **Audit source revision:** `6623d9191996bee7b89d8d4f28798d90fb731d4f` (`main` at the time of the audit).  
 **Runtime examined by audit:** dedicated server, Minecraft 1.21.1, NeoForge 21.1.234, UKGeo 2.11.4.  
-**Current programme state:** P0 complete (telemetry, synthetic full-stack parity/benchmark harness, frozen GB pilot coordinates, and baseline report; live-server GB river mirror blocked offline). Ready for P1.
+**Current programme state:** P0 complete; P1 in progress — P1.1 (skip unused finite nearest-mask scan) implemented and passing AI parity/unit/benchmark checks; proceeding to P1.2 (lazy `RiverSearchIndex`).
 
 ### 0.1 Overall progress
 
 | Workstream | Implementation | AI verification | Human verification | Commit / notes |
 |---|---|---|---|---|
-| P0 — Baseline instrumentation and reproducible benchmark | Implemented | Passing | Not tested | `d9cd855d64` (`perf(ukgeo): add generation queue and stage metrics`) + Commit 2 (`test(ukgeo): add reproducible chunk benchmark fixtures`); live-server GB loose-river run `Blocked` (SSH offline) |
-| P1 — Exact water-planning fast paths | Not started | Not run | Not tested | — |
+| P0 — Baseline instrumentation and reproducible benchmark | Implemented | Passing | Not tested | `d9cd855d64` (`perf(ukgeo): add generation queue and stage metrics`) + `c3327ca137` (`test(ukgeo): add reproducible chunk benchmark fixtures`); live-server GB loose-river run `Blocked` (SSH offline) |
+| P1 — Exact water-planning fast paths | In progress | Passing | Not tested | P1.1 (`perf(ukgeo): skip unused nearest river coordinate scan`) complete; P1.2–P1.4 next |
 | P2 — Biome X/Z reuse | Not started | Not run | Not tested | — |
 | P3 — Cave and cleanup passes | Not started | Not run | Not tested | — |
 | P4 — Lossless data packaging and reader improvements | Not started | Not run | Not tested | — |
@@ -381,10 +381,10 @@ Produce a committed benchmark report containing:
 - Human verification: `Not tested`
 - Commit(s):
   - `d9cd855d64` (`perf(ukgeo): add generation queue and stage metrics`)
-  - Commit 2 (`test(ukgeo): add reproducible chunk benchmark fixtures`)
+  - `c3327ca137` (`test(ukgeo): add reproducible chunk benchmark fixtures`)
 - Files changed (Commit 1 + Commit 2):
   - Commit 1 (`d9cd855d64`): `ChunkLifecycleMetrics.java`, `TileIoMetrics.java`, `TileCache.java`, `PackedRegionTileReader.java`, `R16HeightTileLayer.java`, `R16IntTileLayer.java`, `U8OreTileLayer.java`, `U16TileLayer.java`, `U32TileLayer.java`, `LakeSurface.java`, `UkGeoVegetationBiomeSource.java`, `ChunkTerrainPlanner.java`, `UkGeoChunkGenerator.java`, `TravelChunkPrefetch.java`, `UkGeoMod.java`, `UkGeoCommands.java`, `PerfInstrumentationTest.java`.
-  - Commit 2:
+  - `c3327ca137` (`test(ukgeo): add reproducible chunk benchmark fixtures`):
     - `mods/ukgeo/build.gradle` (forward `-Dukgeo.*` properties to Gradle `Test` JVMs)
     - `mods/ukgeo/src/test/java/com/ukgeo/worldgen/BenchmarkWorkloads.java`
     - `mods/ukgeo/src/test/java/com/ukgeo/worldgen/ChunkParitySnapshot.java`
@@ -532,26 +532,44 @@ Do not build a large cache by default. After P1.1–P1.4, use P0 counters and JF
 
 ### P1 acceptance criteria
 
-- [ ] The finite river-distance fast path no longer does an unused nearest-mask coordinate scan.
+- [x] The finite river-distance fast path no longer does an unused nearest-mask coordinate scan.
 - [ ] The river index is not constructed for chunks that never enter a fallback that requires it.
-- [ ] Fallback still works for sentinel, missing and out-of-range data.
+- [x] Fallback still works for sentinel, missing and out-of-range data.
 - [ ] Lake and shore early-outs are proven exact and preserve tie/order behaviour.
-- [ ] Existing river/lake regression tests pass.
-- [ ] New boundary/missing-layer tests pass.
-- [ ] Pinned old/new plan comparisons are identical for river, lake, ocean and mixed cases.
-- [ ] Water subphase counters show the intended probes/searches have been removed.
-- [ ] Three-repeat benchmarks show the effect without regressing other workloads.
+- [x] Existing river/lake regression tests pass.
+- [x] New boundary/missing-layer tests pass.
+- [ ] Pinned old/new plan comparisons are identical for river, lake, ocean and mixed cases (passing on frozen synthetic suite; active-server GB loose-river suite `Blocked` offline).
+- [ ] Water subphase counters show the intended probes/searches have been removed (P1.1 `finiteMaskScans`/`finiteMaskProbes` removed; P1.2–P1.4 pending).
+- [ ] Three-repeat benchmarks show the effect without regressing other workloads (P1.1 synthetic 3-repeat recorded below; P1.2–P1.4 pending).
 
 **P1 status record**
 
-- Implementation: `Not started`
-- AI verification: `Not run`
+- Implementation: `In progress` (P1.1 complete; P1.2–P1.4 remaining)
+- AI verification: `Passing` for P1.1 synthetic/unit/boundary/parity suites and 3-repeat synthetic benchmarks (`-Dukgeo.detailedPerfMetrics=true` & `false`); live-server GB river benchmark `Blocked` offline
 - Human verification: `Not tested`
-- Commit(s): —
-- Files changed: —
-- Commands/tests/results: —
-- Output parity report: —
-- Before/after results: —
+- Commit(s):
+  - Commit 3 (`perf(ukgeo): skip unused nearest river coordinate scan`) — P1.1
+- Files changed (P1.1):
+  - `mods/ukgeo/src/main/java/com/ukgeo/worldgen/UkGeoChunkGenerator.java`
+  - `mods/ukgeo/src/test/java/com/ukgeo/worldgen/WaterPlanningFastPathTest.java`
+- Commands/tests/results (P1.1):
+  - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew test --no-daemon --tests com.ukgeo.worldgen.WaterPlanningFastPathTest --tests com.ukgeo.worldgen.BenchmarkFixtureTest --tests com.ukgeo.worldgen.RiverPlanningTest --tests com.ukgeo.worldgen.RiverStationTileTest --rerun-tasks` -> `BUILD SUCCESSFUL`
+  - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew test --no-daemon --tests com.ukgeo.worldgen.BenchmarkFixtureTest -Dukgeo.asyncChunkPlanning=true -Dukgeo.useDedicatedPlanPool=true -Dukgeo.planThreads=6 -Dukgeo.enableRiverSearchIndex=true -Dukgeo.runBenchmark=true -Dukgeo.detailedPerfMetrics=<true|false> --rerun-tasks` -> `BUILD SUCCESSFUL`
+  - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew check --no-daemon` -> `BUILD SUCCESSFUL`
+  - `JAVA_HOME="$HOME/.jdks/temurin-21.0.11" ./gradlew test --no-daemon -Dukgeo.detailedPerfMetrics=false --rerun-tasks` -> `BUILD SUCCESSFUL`
+- Output parity report:
+  - Full-stack SHA-256 parity digests across all 16 `SYNTHETIC_WORKLOAD` chunks (blocks, heightmaps, `ColumnPlan`s, ores, 3,072 quart biomes, boundary fluids) remain 100% identical to `mods/ukgeo/src/test/resources/synthetic_parity_baseline.txt`.
+  - Direct unit tests in `WaterPlanningFastPathTest` verify finite center hits, 30-block radius cutoff, off-mask hits, sentinel `255` fallback, missing distance tile, missing `riverNearestHalfWidthLayer` (null manifest entry vs missing `.u8` tile preserving zero width), out-of-coverage queries, equal-distance score and `(dz, dx)` scan-order ties across direct and indexed paths, and chunk/tile/packed-`.u8rg`-region seams.
+- Before/after results (P1.1 synthetic 16-chunk suite, Ryzen 7 3700X, Temurin 21.0.11, async 6w + `enableRiverSearchIndex=true`):
+  - Counters removed (`detailedPerf=true`): `finiteMaskScans` `624 -> 0`, `finiteMaskProbes` `238,880 -> 0` (100% eliminated).
+  - `detailedPerf=true`:
+    - Cold throughput: `36.87, 38.23, 40.37` (median `38.23` c/s) -> `41.34, 42.31, 41.75` (median `41.75` c/s, +9.2%)
+    - Warm throughput: `39.63, 41.35, 40.71` (median `40.71` c/s) -> `41.87, 42.89, 42.35` (median `42.35` c/s, +4.0%), `avgWater` `12.66 -> 11.44 ms` (cold) / `11.60 ms` (warm)
+    - Concurrent 6w batch: `75.48, 90.46, 94.23` (median `90.46` c/s) -> `82.61, 95.87, 96.29` (median `95.87` c/s, +6.0%)
+  - `detailedPerf=false`:
+    - Cold throughput: `35.35, 36.68, 37.75` (median `36.68` c/s) -> `42.78, 41.86, 42.83` (median `42.78` c/s, +16.6%)
+    - Warm throughput: `40.76, 39.67, 40.47` (median `40.47` c/s) -> `44.10, 44.04, 44.20` (median `44.10` c/s, +9.0%)
+    - Concurrent 6w batch: `80.77, 91.74, 95.47` (median `91.74` c/s) -> `79.99, 96.33, 100.49` (median `96.33` c/s, +5.0%)
 - Human test: Regenerate the pinned river, lake and coastal fixtures in a disposable world; inspect water surfaces, bank transitions and chunk/tile seams.
 
 ---
@@ -1375,7 +1393,8 @@ Append newest entries at the top. Every code commit for this programme should ha
 
 | Date | Commit | Work item | Summary | AI verification | Human verification |
 |---|---|---|---|---|---|
-| 2026-12-06 | Pending (`test(ukgeo): add reproducible chunk benchmark fixtures`) | P0.4–P0.5 | Added `BenchmarkWorkloads`, `ChunkParitySnapshot`, `BenchmarkFixtureTest`, frozen synthetic/GB workload coordinates, `synthetic_parity_baseline.txt`, `-Dukgeo.*` test property forwarding in `build.gradle`, and `docs/performance/P0_BASELINE_REPORT.md`. | Passing (116 tests `detailedPerfMetrics=true/false`, 3-repeat synthetic benchmarks, GB non-river cave pilot; active-server GB river run `Blocked` offline) | Not tested |
+| 2026-12-06 | Pending (`perf(ukgeo): skip unused nearest river coordinate scan`) | P1.1 | Removed dead `nearestRiverMaskCell()` scan on finite `riverDistanceLayer` hits (verified zero reads of `nearestX`/`nearestZ` repo-wide); added `WaterPlanningFastPathTest`; eliminated `624` scans / `238,880` probes in synthetic suite with identical SHA-256 outputs. | Passing (`WaterPlanningFastPathTest`, `BenchmarkFixtureTest`, `River*Test`, `check`) | Not tested |
+| 2026-12-06 | `c3327ca137` | P0.4–P0.5 | Added `BenchmarkWorkloads`, `ChunkParitySnapshot`, `BenchmarkFixtureTest`, frozen synthetic/GB workload coordinates, `synthetic_parity_baseline.txt`, `-Dukgeo.*` test property forwarding in `build.gradle`, and `docs/performance/P0_BASELINE_REPORT.md`. | Passing (116 tests `detailedPerfMetrics=true/false`, 3-repeat synthetic benchmarks, GB non-river cave pilot; active-server GB river run `Blocked` offline) | Not tested |
 | 2026-12-06 | `d9cd855d64` | P0.1–P0.3 | Added planner queue/executor saturation metrics, full lifecycle stage transitions (`STRUCTURE_STARTS`..`FULL`..`PACKET_SENT`), detailed subphase/tile-I/O/biome/cache counters gated by `-Dukgeo.detailedPerfMetrics`, `/ukgeo perf {lifecycle,detail,reset}`, and `PerfInstrumentationTest`. | Passing (`./gradlew test`, `test -Dukgeo.detailedPerfMetrics=false`, `check`) | Not tested |
 | 2026-12-06 | — | Programme created | Initial plan derived from the supplied UKGeo performance audit. No repository code or runtime data changed by creating this document. | Not run | Not tested |
 
