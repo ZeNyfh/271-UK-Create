@@ -47,6 +47,36 @@ public final class R16HeightTileLayer {
         }).orElse((int) NODATA);
     }
 
+    int sampleDecimetresOrNodataFast(int x, int z, VanillaCaveSampler.ChunkCaveScratch scratch) {
+        int dataX = x - manifest.minecraftMinX;
+        int dataZ = z - manifest.minecraftMinZ;
+        if (dataX < 0 || dataZ < 0 || dataX >= manifest.paddedWidth || dataZ >= manifest.paddedDepth) {
+            return NODATA;
+        }
+        int tileSize = manifest.tileSize;
+        int tileX = Math.floorDiv(dataX, tileSize);
+        int tileZ = Math.floorDiv(dataZ, tileSize);
+        int localX = dataX - tileX * tileSize;
+        int localZ = dataZ - tileZ * tileSize;
+
+        short[] tile = null;
+        if (scratch != null) {
+            tile = scratch.findHeightTile(tileX, tileZ);
+        }
+        if (tile == null) {
+            try {
+                tile = readTile(new TileCoord(tileX, tileZ));
+                if (scratch != null) {
+                    scratch.putHeightTile(tileX, tileZ, tile);
+                }
+            } catch (IOException ex) {
+                UkGeoMod.LOGGER.warn("Could not read height tile {}_{}: {}", tileX, tileZ, ex.getMessage());
+                return NODATA;
+            }
+        }
+        return normalizeSample(tile[localZ * tileSize + localX]);
+    }
+
     /**
      * Treat negative source heights as ocean/no-data. The source raster can contain
      * below-sea bathymetry, but UKGeo should not generate underwater terrain from it.

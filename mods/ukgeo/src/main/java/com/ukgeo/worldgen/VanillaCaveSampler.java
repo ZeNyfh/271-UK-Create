@@ -136,7 +136,7 @@ final class VanillaCaveSampler {
         Set<ResourceKey<DensityFunction>> matchedFunctions = new LinkedHashSet<>();
         boolean[] flags = new boolean[3]; // [0]=slopedCheeseReplaced, [1]=topSlideNeutralised, [2]=noodleMatched
 
-        DensityFunction unwrappedFinal = unwrapHolders(settings.noiseRouter().finalDensity());
+        DensityFunction unwrappedFinal = unwrapHoldersWithCaveMemo(settings.noiseRouter().finalDensity());
 
         // Verify exact presence of vanilla registry cave subgraphs before unwrapping HolderHolders
         // (note: Clamp.mapAll / Mapped.mapAll do not invoke visitor.apply on themselves, so inspecting
@@ -241,12 +241,19 @@ final class VanillaCaveSampler {
         int minCaveY = ns.minY();
         int maxCaveY = ns.minY() + ns.height() - 1;
         boolean standardOverworld5Slot = flags[0] && flags[2] && interpolatedFunctions.size() == 5;
+        DensityFunction[] interpArr = interpolatedFunctions.toArray(DensityFunction[]::new);
+        StandardOverworldFastKernel fastKernel = null;
+        if (standardOverworld5Slot && flags[1]) {
+            fastKernel = StandardOverworldFastKernel.tryBuildAndVerify(
+                randomState, interpArr, cacheOnceFunctions.size(), cache2dFunctions.size()
+            );
+        }
 
         return new SeedBoundCaveRouter(
             settings,
             randomState,
             compiledFinal,
-            interpolatedFunctions.toArray(DensityFunction[]::new),
+            interpArr,
             cacheOnceFunctions.size(),
             cache2dFunctions.size(),
             cellWidth,
@@ -254,6 +261,7 @@ final class VanillaCaveSampler {
             minCaveY,
             maxCaveY,
             standardOverworld5Slot,
+            fastKernel,
             Collections.unmodifiableSet(matchedFunctions),
             Collections.unmodifiableSet(boundNoises),
             flags[0],
@@ -266,6 +274,25 @@ final class VanillaCaveSampler {
         return root.mapAll(fn -> memo.computeIfAbsent(fn, d -> {
             if (d instanceof DensityFunctions.HolderHolder hh) {
                 return hh.function().value();
+            }
+            return d;
+        }));
+    }
+
+    private static DensityFunction unwrapHoldersWithCaveMemo(DensityFunction root) {
+        Map<DensityFunction, DensityFunction> memo = new HashMap<>();
+        return root.mapAll(fn -> memo.computeIfAbsent(fn, d -> {
+            if (d instanceof DensityFunctions.HolderHolder hh) {
+                ResourceKey<DensityFunction> key = hh.function().unwrapKey().orElse(null);
+                DensityFunction val = hh.function().value();
+                if (KEY_SPAGHETTI_2D.equals(key)
+                    || KEY_ENTRANCES.equals(key)
+                    || KEY_SPAGHETTI_ROUGHNESS.equals(key)
+                    || KEY_SPAGHETTI_2D_THICKNESS.equals(key)
+                    || KEY_PILLARS.equals(key)) {
+                    return DensityFunctions.cacheOnce(val);
+                }
+                return val;
             }
             return d;
         }));
@@ -288,6 +315,23 @@ final class VanillaCaveSampler {
         int gridCountX,
         int gridCountZ
     ) {
+        return sampleChunkCornerGrid(
+            router, scratch, chunkMinX, chunkMinZ, minCellY, activeCellCountY, cornerSurfaceY, null, gridCountX, gridCountZ
+        );
+    }
+
+    static int sampleChunkCornerGrid(
+        SeedBoundCaveRouter router,
+        ChunkCaveScratch scratch,
+        int chunkMinX,
+        int chunkMinZ,
+        int minCellY,
+        int activeCellCountY,
+        int[] cornerSurfaceY,
+        int[] cornerMaxGridY,
+        int gridCountX,
+        int gridCountZ
+    ) {
         int cellWidth = router.cellWidth;
         int cellHeight = router.cellHeight;
         int activeGridCountY = activeCellCountY + 1;
@@ -306,29 +350,174 @@ final class VanillaCaveSampler {
         double[] grid = scratch.cornerGrid;
         int sampledNodes = 0;
 
-        for (int gx = 0; gx < gridCountX; gx++) {
-            int wx = chunkMinX + gx * cellWidth;
-            for (int gz = 0; gz < gridCountZ; gz++) {
-                int wz = chunkMinZ + gz * cellWidth;
-                int surfaceY = cornerSurfaceY[gz * gridCountX + gx];
-                scratch.beginColumn(wx, wz);
-
-                int colBase = ((gx * gridCountZ) + gz) * activeGridCountY * numSlots;
-                for (int gyLocal = 0; gyLocal < activeGridCountY; gyLocal++) {
-                    int wy = (minCellY + gyLocal) * cellHeight;
-                    double terrainDensity = surfaceY == Integer.MAX_VALUE
-                        ? DEEP_TERRAIN_DENSITY
-                        : computeUkTerrainDensity(surfaceY, wy);
-                    scratch.beginCornerSample(wx, wy, wz, terrainDensity);
-
-                    int base = colBase + gyLocal * numSlots;
-                    for (int s = 0; s < numSlots; s++) {
-                        grid[base + s] = slotFns[s].compute(scratch);
+        if (!router.standardOverworld5Slot) {
+            for (int gx = 0; gx < gridCountX; gx++) {
+                int wx = chunkMinX + gx * cellWidth;
+                for (int gz = 0; gz < gridCountZ; gz++) {
+                    int wz = chunkMinZ + gz * cellWidth;
+                    int surfaceY = cornerSurfaceY[gz * gridCountX + gx];
+                    int maxGy = cornerMaxGridY != null ? cornerMaxGridY[gz * gridCountX + gx] : (activeGridCountY - 1);
+                    if (maxGy < 0) {
+                        continue;
                     }
-                    sampledNodes++;
+                    scratch.beginColumn(wx, wz);
+                    int colBase = ((gx * gridCountZ) + gz) * activeGridCountY * numSlots;
+                    for (int gyLocal = 0; gyLocal <= maxGy; gyLocal++) {
+                        int wy = (minCellY + gyLocal) * cellHeight;
+                        double terrainDensity = surfaceY == Integer.MAX_VALUE
+                            ? DEEP_TERRAIN_DENSITY
+                            : computeUkTerrainDensity(surfaceY, wy);
+                        scratch.beginCornerSample(wx, wy, wz, terrainDensity);
+                        int base = colBase + gyLocal * numSlots;
+                        for (int s = 0; s < numSlots; s++) {
+                            grid[base + s] = slotFns[s].compute(scratch);
+                        }
+                        sampledNodes++;
+                    }
+                }
+            }
+            return sampledNodes;
+        }
+
+        // Standard Overworld 5-slot fast path:
+        // Phase A: evaluate Slot 0 (mainCave) and Slot 1 (noodleToggle) up to each corner's active maxGridY.
+        StandardOverworldFastKernel fastKernel = router.fastKernel;
+        DensityFunction mainFn = slotFns[0];
+        DensityFunction toggleFn = slotFns[1];
+        DensityFunction thickFn = slotFns[2];
+        DensityFunction ridgeAFn = slotFns[3];
+        DensityFunction ridgeBFn = slotFns[4];
+
+        if (fastKernel != null) {
+            sampledNodes = fastKernel.samplePhaseAColumns(
+                grid, gridCountX, gridCountZ, activeGridCountY, minCellY, cellWidth, cellHeight,
+                chunkMinX, chunkMinZ, cornerSurfaceY, cornerMaxGridY
+            );
+        } else {
+            for (int gx = 0; gx < gridCountX; gx++) {
+                int wx = chunkMinX + gx * cellWidth;
+                for (int gz = 0; gz < gridCountZ; gz++) {
+                    int maxGy = cornerMaxGridY != null ? cornerMaxGridY[gz * gridCountX + gx] : (activeGridCountY - 1);
+                    if (maxGy < 0) {
+                        continue;
+                    }
+                    int wz = chunkMinZ + gz * cellWidth;
+                    int surfaceY = cornerSurfaceY[gz * gridCountX + gx];
+                    scratch.beginColumn(wx, wz);
+
+                    int colBase = ((gx * gridCountZ) + gz) * activeGridCountY * 5;
+                    for (int gyLocal = 0; gyLocal <= maxGy; gyLocal++) {
+                        int wy = (minCellY + gyLocal) * cellHeight;
+                        double terrainDensity = surfaceY == Integer.MAX_VALUE
+                            ? DEEP_TERRAIN_DENSITY
+                            : computeUkTerrainDensity(surfaceY, wy);
+                        scratch.beginCornerSample(wx, wy, wz, terrainDensity);
+
+                        int base = colBase + gyLocal * 5;
+                        grid[base] = mainFn.compute(scratch);
+                        grid[base + 1] = toggleFn.compute(scratch);
+                        sampledNodes++;
+                    }
                 }
             }
         }
+
+        // Phase B: mark ONLY corners belonging to at least one cell where noodleToggle can reach >= 0.0
+        int totalCorners = gridCountX * gridCountZ * activeGridCountY;
+        if (scratch.cornerNeedsNoodleDetail.length < totalCorners) {
+            scratch.cornerNeedsNoodleDetail = new boolean[totalCorners];
+        }
+        boolean[] needsDetail = scratch.cornerNeedsNoodleDetail;
+        java.util.Arrays.fill(needsDetail, 0, totalCorners, false);
+
+        int cellCountX = gridCountX - 1;
+        int cellCountZ = gridCountZ - 1;
+        int colCornerStride = activeGridCountY;
+        int gxCornerStride = gridCountZ * colCornerStride;
+        int colSlotStride = activeGridCountY * 5;
+        int gxSlotStride = gridCountZ * colSlotStride;
+        boolean anyNoodleCell = false;
+
+        for (int cx = 0; cx < cellCountX; cx++) {
+            for (int cz = 0; cz < cellCountZ; cz++) {
+                int maxCorner00 = cornerMaxGridY != null ? cornerMaxGridY[cz * gridCountX + cx] : (activeGridCountY - 1);
+                int maxCorner10 = cornerMaxGridY != null ? cornerMaxGridY[cz * gridCountX + (cx + 1)] : (activeGridCountY - 1);
+                int maxCorner01 = cornerMaxGridY != null ? cornerMaxGridY[(cz + 1) * gridCountX + cx] : (activeGridCountY - 1);
+                int maxCorner11 = cornerMaxGridY != null ? cornerMaxGridY[(cz + 1) * gridCountX + (cx + 1)] : (activeGridCountY - 1);
+                int cellMaxGy = Math.min(Math.min(maxCorner00, maxCorner10), Math.min(maxCorner01, maxCorner11)) - 1;
+                if (cellMaxGy < 0) {
+                    continue;
+                }
+
+                int s00 = cx * gxSlotStride + cz * colSlotStride;
+                int s01 = cx * gxSlotStride + (cz + 1) * colSlotStride;
+                int s10 = (cx + 1) * gxSlotStride + cz * colSlotStride;
+                int s11 = (cx + 1) * gxSlotStride + (cz + 1) * colSlotStride;
+
+                int n00 = cx * gxCornerStride + cz * colCornerStride;
+                int n01 = cx * gxCornerStride + (cz + 1) * colCornerStride;
+                int n10 = (cx + 1) * gxCornerStride + cz * colCornerStride;
+                int n11 = (cx + 1) * gxCornerStride + (cz + 1) * colCornerStride;
+
+                for (int cy = 0; cy <= cellMaxGy; cy++) {
+                    int y0 = cy * 5 + 1;
+                    int y1 = (cy + 1) * 5 + 1;
+                    double t000 = grid[s00 + y0], t100 = grid[s00 + y1];
+                    double t001 = grid[s01 + y0], t101 = grid[s01 + y1];
+                    double t010 = grid[s10 + y0], t110 = grid[s10 + y1];
+                    double t011 = grid[s11 + y0], t111 = grid[s11 + y1];
+                    double maxT = max8(t000, t100, t001, t101, t010, t110, t011, t111);
+                    double minT = min8(t000, t100, t001, t101, t010, t110, t011, t111);
+                    if (!(maxT < 0.0 && minT >= -1000000.0)) {
+                        anyNoodleCell = true;
+                        needsDetail[n00 + cy] = true;
+                        needsDetail[n00 + cy + 1] = true;
+                        needsDetail[n01 + cy] = true;
+                        needsDetail[n01 + cy + 1] = true;
+                        needsDetail[n10 + cy] = true;
+                        needsDetail[n10 + cy + 1] = true;
+                        needsDetail[n11 + cy] = true;
+                        needsDetail[n11 + cy + 1] = true;
+                    }
+                }
+            }
+        }
+
+        if (anyNoodleCell) {
+            if (fastKernel != null) {
+                fastKernel.samplePhaseCNoodleDetails(
+                    grid, needsDetail, gridCountX, gridCountZ, activeGridCountY,
+                    minCellY, cellWidth, cellHeight, chunkMinX, chunkMinZ, cornerMaxGridY
+                );
+            } else {
+                for (int gx = 0; gx < gridCountX; gx++) {
+                    int wx = chunkMinX + gx * cellWidth;
+                    for (int gz = 0; gz < gridCountZ; gz++) {
+                        int maxGy = cornerMaxGridY != null ? cornerMaxGridY[gz * gridCountX + gx] : (activeGridCountY - 1);
+                        if (maxGy < 0) {
+                            continue;
+                        }
+                        int wz = chunkMinZ + gz * cellWidth;
+                        int nCol = ((gx * gridCountZ) + gz) * activeGridCountY;
+                        int sCol = nCol * 5;
+                        for (int gyLocal = 0; gyLocal <= maxGy; gyLocal++) {
+                            if (!needsDetail[nCol + gyLocal]) {
+                                continue;
+                            }
+                            int wy = (minCellY + gyLocal) * cellHeight;
+                            scratch.blockX = wx;
+                            scratch.blockY = wy;
+                            scratch.blockZ = wz;
+                            int base = sCol + gyLocal * 5;
+                            grid[base + 2] = thickFn.compute(scratch);
+                            grid[base + 3] = ridgeAFn.compute(scratch);
+                            grid[base + 4] = ridgeBFn.compute(scratch);
+                        }
+                    }
+                }
+            }
+        }
+
         return sampledNodes;
     }
 
@@ -817,6 +1006,7 @@ final class VanillaCaveSampler {
         final int minCaveY;
         final int maxCaveY;
         final boolean standardOverworld5Slot;
+        final StandardOverworldFastKernel fastKernel;
         final Set<ResourceKey<DensityFunction>> boundFunctionKeys;
         final Set<ResourceKey<NormalNoise.NoiseParameters>> boundNoiseKeys;
         final boolean slopedCheeseReplaced;
@@ -834,6 +1024,7 @@ final class VanillaCaveSampler {
             int minCaveY,
             int maxCaveY,
             boolean standardOverworld5Slot,
+            StandardOverworldFastKernel fastKernel,
             Set<ResourceKey<DensityFunction>> boundFunctionKeys,
             Set<ResourceKey<NormalNoise.NoiseParameters>> boundNoiseKeys,
             boolean slopedCheeseReplaced,
@@ -850,6 +1041,7 @@ final class VanillaCaveSampler {
             this.minCaveY = minCaveY;
             this.maxCaveY = maxCaveY;
             this.standardOverworld5Slot = standardOverworld5Slot;
+            this.fastKernel = fastKernel;
             this.boundFunctionKeys = boundFunctionKeys;
             this.boundNoiseKeys = boundNoiseKeys;
             this.slopedCheeseReplaced = slopedCheeseReplaced;
@@ -877,9 +1069,90 @@ final class VanillaCaveSampler {
         int[] columnSurfaceTop = new int[256];
         boolean[] columnSteep = new boolean[256];
 
-        // Reusable aquifer Voronoi grid buffers (populated per chunk in VanillaCaveAquifer).
+        // Reusable aquifer Voronoi grid & 2D surface/erosion stamp caches (populated per chunk in VanillaCaveAquifer).
+        static final int AQUIFER_SURF_SPAN_X = 160;
+        static final int AQUIFER_SURF_SPAN_Z = 128;
+        static final int AQUIFER_EROSION_SPAN = 80;
+
         long[] aquiferFluidMeta = new long[1];
-        long[] aquiferCenterPos = new long[1];
+        int[] aquiferCenterX = new int[1];
+        int[] aquiferCenterY = new int[1];
+        int[] aquiferCenterZ = new int[1];
+        int[] aquiferSurfVal = new int[AQUIFER_SURF_SPAN_X * AQUIFER_SURF_SPAN_Z];
+        int[] aquiferSurfStamp = new int[AQUIFER_SURF_SPAN_X * AQUIFER_SURF_SPAN_Z];
+        int aquiferSurfGen;
+        double[] aquiferErosionVal = new double[AQUIFER_EROSION_SPAN * AQUIFER_EROSION_SPAN];
+        int[] aquiferErosionStamp = new int[AQUIFER_EROSION_SPAN * AQUIFER_EROSION_SPAN];
+        int aquiferErosionGen;
+        double[] aquiferDepthOffsetVal = new double[AQUIFER_EROSION_SPAN * AQUIFER_EROSION_SPAN];
+        int[] aquiferDepthOffsetStamp = new int[AQUIFER_EROSION_SPAN * AQUIFER_EROSION_SPAN];
+        int aquiferDepthOffsetGen;
+
+        // Per-chunk 4-slot height tile reference cache (cleared at end of chunk so no tile array is retained).
+        final int[] heightTileX = {Integer.MIN_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE};
+        final int[] heightTileZ = {Integer.MIN_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE};
+        final short[][] heightTileArr = new short[4][];
+        int heightTileCursor;
+
+        boolean[] cornerNeedsNoodleDetail = new boolean[5 * 5 * 50];
+        int[] cornerMaxGridY = new int[25];
+
+        int nextAquiferSurfStamp() {
+            int next = ++this.aquiferSurfGen;
+            if (next <= 0) {
+                java.util.Arrays.fill(this.aquiferSurfStamp, 0);
+                this.aquiferSurfGen = 1;
+                return 1;
+            }
+            return next;
+        }
+
+        int nextAquiferErosionStamp() {
+            int next = ++this.aquiferErosionGen;
+            if (next <= 0) {
+                java.util.Arrays.fill(this.aquiferErosionStamp, 0);
+                this.aquiferErosionGen = 1;
+                return 1;
+            }
+            return next;
+        }
+
+        int nextAquiferDepthOffsetStamp() {
+            int next = ++this.aquiferDepthOffsetGen;
+            if (next <= 0) {
+                java.util.Arrays.fill(this.aquiferDepthOffsetStamp, 0);
+                this.aquiferDepthOffsetGen = 1;
+                return 1;
+            }
+            return next;
+        }
+
+        short[] findHeightTile(int tx, int tz) {
+            for (int i = 0; i < 4; i++) {
+                short[] arr = this.heightTileArr[i];
+                if (arr != null && this.heightTileX[i] == tx && this.heightTileZ[i] == tz) {
+                    return arr;
+                }
+            }
+            return null;
+        }
+
+        void putHeightTile(int tx, int tz, short[] arr) {
+            int slot = this.heightTileCursor & 3;
+            this.heightTileCursor = slot + 1;
+            this.heightTileX[slot] = tx;
+            this.heightTileZ[slot] = tz;
+            this.heightTileArr[slot] = arr;
+        }
+
+        void clearHeightTileRefs() {
+            for (int i = 0; i < 4; i++) {
+                this.heightTileArr[i] = null;
+                this.heightTileX[i] = Integer.MIN_VALUE;
+                this.heightTileZ[i] = Integer.MIN_VALUE;
+            }
+            this.heightTileCursor = 0;
+        }
 
         void prepareForChunk(
             int cacheOnceSlots,
@@ -1106,6 +1379,376 @@ final class VanillaCaveSampler {
      * and {@code NOISE_SETTINGS} used when standalone tests construct {@link UkGeoChunkGenerator}
      * without a full server {@code RegistryAccess} or explicit {@code cave_settings} holder.
      */
+    /**
+     * Direct, zero-virtual-dispatch kernel for Minecraft 1.21.1 Overworld Caves & Cliffs
+     * {@code interpolated} slots {@code [0..4]}, with 0.0-ULP algebraic short-circuits
+     * verified bit-for-bit against the compiled registry AST at router creation time.
+     */
+    static final class StandardOverworldFastKernel {
+        private static final double TOP_DELTA = -0.078125;
+
+        private final NormalNoise caveLayer;
+        private final NormalNoise caveCheese;
+        private final NormalNoise caveEntrance;
+        private final NormalNoise spagRoughness;
+        private final NormalNoise spagRoughnessMod;
+        private final NormalNoise spag3dRarity;
+        private final NormalNoise spag3dThickness;
+        private final NormalNoise spag3d1;
+        private final NormalNoise spag3d2;
+        private final NormalNoise spag2dElevation;
+        private final NormalNoise spag2dModulator;
+        private final NormalNoise spag2d;
+        private final NormalNoise spag2dThickness;
+        private final NormalNoise pillar;
+        private final NormalNoise pillarRareness;
+        private final NormalNoise pillarThickness;
+        private final NormalNoise noodleToggle;
+        private final NormalNoise noodleThickness;
+        private final NormalNoise noodleRidgeA;
+        private final NormalNoise noodleRidgeB;
+
+        private final double bottomDelta;
+        private final double spag2dThickMin;
+        private final double pillarMaxAbs;
+        private final double pillarRareMax;
+
+        private StandardOverworldFastKernel(RandomState rs, double bottomDelta) {
+            this.caveLayer = rs.getOrCreateNoise(Noises.CAVE_LAYER);
+            this.caveCheese = rs.getOrCreateNoise(Noises.CAVE_CHEESE);
+            this.caveEntrance = rs.getOrCreateNoise(Noises.CAVE_ENTRANCE);
+            this.spagRoughness = rs.getOrCreateNoise(Noises.SPAGHETTI_ROUGHNESS);
+            this.spagRoughnessMod = rs.getOrCreateNoise(Noises.SPAGHETTI_ROUGHNESS_MODULATOR);
+            this.spag3dRarity = rs.getOrCreateNoise(Noises.SPAGHETTI_3D_RARITY);
+            this.spag3dThickness = rs.getOrCreateNoise(Noises.SPAGHETTI_3D_THICKNESS);
+            this.spag3d1 = rs.getOrCreateNoise(Noises.SPAGHETTI_3D_1);
+            this.spag3d2 = rs.getOrCreateNoise(Noises.SPAGHETTI_3D_2);
+            this.spag2dElevation = rs.getOrCreateNoise(Noises.SPAGHETTI_2D_ELEVATION);
+            this.spag2dModulator = rs.getOrCreateNoise(Noises.SPAGHETTI_2D_MODULATOR);
+            this.spag2d = rs.getOrCreateNoise(Noises.SPAGHETTI_2D);
+            this.spag2dThickness = rs.getOrCreateNoise(Noises.SPAGHETTI_2D_THICKNESS);
+            this.pillar = rs.getOrCreateNoise(Noises.PILLAR);
+            this.pillarRareness = rs.getOrCreateNoise(Noises.PILLAR_RARENESS);
+            this.pillarThickness = rs.getOrCreateNoise(Noises.PILLAR_THICKNESS);
+            this.noodleToggle = rs.getOrCreateNoise(Noises.NOODLE);
+            this.noodleThickness = rs.getOrCreateNoise(Noises.NOODLE_THICKNESS);
+            this.noodleRidgeA = rs.getOrCreateNoise(Noises.NOODLE_RIDGE_A);
+            this.noodleRidgeB = rs.getOrCreateNoise(Noises.NOODLE_RIDGE_B);
+            this.bottomDelta = bottomDelta;
+            // mappedNoise(SPAGHETTI_2D_THICKNESS, 2.0, 1.0, -0.6, -1.3) -> -0.95 + (-0.35) * val
+            this.spag2dThickMin = -0.95 - 0.35 * this.spag2dThickness.maxValue();
+            this.pillarMaxAbs = this.pillar.maxValue();
+            this.pillarRareMax = -1.0 + this.pillarRareness.maxValue();
+        }
+
+        static StandardOverworldFastKernel tryBuildAndVerify(
+            RandomState rs,
+            DensityFunction[] slotFns,
+            int cacheOnceSlots,
+            int cache2dSlots
+        ) {
+            for (double candidateBottomDelta : new double[]{0.1171875, 0.4}) {
+                StandardOverworldFastKernel kernel = new StandardOverworldFastKernel(rs, candidateBottomDelta);
+                if (kernel.matchesBitForBit(slotFns, cacheOnceSlots, cache2dSlots)) {
+                    return kernel;
+                }
+            }
+            return null;
+        }
+
+        private boolean matchesBitForBit(DensityFunction[] slotFns, int cacheOnceSlots, int cache2dSlots) {
+            ChunkCaveScratch verifyScratch = new ChunkCaveScratch();
+            verifyScratch.prepareForChunk(cacheOnceSlots, cache2dSlots, 5, 1, 1, 1);
+
+            int[][] coords = {
+                {0, -64, 0}, {16, -56, -32}, {-48, -40, 24}, {120, -16, -88},
+                {-256, 0, 512}, {-272, -24, 380}, {-272, -32, 384}, {64, 16, 64},
+                {-12, 48, 96}, {300, 112, -200}, {-64, 248, 128}, {40, 320, -40},
+                {8, -68, 8}, {12, 328, -12}
+            };
+            double[] tds = {0.125, 0.85, 1.5625, 2.75, 12.0};
+
+            for (int[] c : coords) {
+                int wx = c[0], wy = c[1], wz = c[2];
+                double colSpag2dElev = mapFromUnitTo(this.spag2dElevation.getValue(wx, 0.0, wz), -8.0, 8.0);
+
+                for (double td : tds) {
+                    verifyScratch.beginColumn(wx, wz);
+                    verifyScratch.beginCornerSample(wx, wy, wz, td);
+
+                    double ref0 = slotFns[0].compute(verifyScratch);
+                    double got0 = evalMainCorner(wx, wy, wz, td, colSpag2dElev);
+                    if (Double.doubleToRawLongBits(ref0) != Double.doubleToRawLongBits(got0)) {
+                        return false;
+                    }
+
+                    double ref1 = slotFns[1].compute(verifyScratch);
+                    double got1 = evalNoodleToggle(wx, wy, wz);
+                    if (Double.doubleToRawLongBits(ref1) != Double.doubleToRawLongBits(got1)) {
+                        return false;
+                    }
+                }
+
+                verifyScratch.blockX = wx;
+                verifyScratch.blockY = wy;
+                verifyScratch.blockZ = wz;
+                if (Double.doubleToRawLongBits(slotFns[2].compute(verifyScratch)) != Double.doubleToRawLongBits(evalNoodleThick(wx, wy, wz))) {
+                    return false;
+                }
+                if (Double.doubleToRawLongBits(slotFns[3].compute(verifyScratch)) != Double.doubleToRawLongBits(evalNoodleRidgeA(wx, wy, wz))) {
+                    return false;
+                }
+                if (Double.doubleToRawLongBits(slotFns[4].compute(verifyScratch)) != Double.doubleToRawLongBits(evalNoodleRidgeB(wx, wy, wz))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        int samplePhaseAColumns(
+            double[] grid,
+            int gridCountX,
+            int gridCountZ,
+            int activeGridCountY,
+            int minCellY,
+            int cellWidth,
+            int cellHeight,
+            int chunkMinX,
+            int chunkMinZ,
+            int[] cornerSurfaceY,
+            int[] cornerMaxGridY
+        ) {
+            int sampledNodes = 0;
+            for (int gx = 0; gx < gridCountX; gx++) {
+                int wx = chunkMinX + gx * cellWidth;
+                for (int gz = 0; gz < gridCountZ; gz++) {
+                    int maxGy = cornerMaxGridY != null ? cornerMaxGridY[gz * gridCountX + gx] : (activeGridCountY - 1);
+                    if (maxGy < 0) {
+                        continue;
+                    }
+                    int wz = chunkMinZ + gz * cellWidth;
+                    int surfaceY = cornerSurfaceY[gz * gridCountX + gx];
+
+                    double colSpag2dElev = mapFromUnitTo(this.spag2dElevation.getValue(wx, 0.0, wz), -8.0, 8.0);
+
+                    int colBase = ((gx * gridCountZ) + gz) * activeGridCountY * 5;
+                    for (int gyLocal = 0; gyLocal <= maxGy; gyLocal++) {
+                        int wy = (minCellY + gyLocal) * cellHeight;
+                        double td = surfaceY == Integer.MAX_VALUE
+                            ? DEEP_TERRAIN_DENSITY
+                            : computeUkTerrainDensity(surfaceY, wy);
+
+                        int base = colBase + gyLocal * 5;
+                        grid[base] = evalMainCorner(wx, wy, wz, td, colSpag2dElev);
+                        grid[base + 1] = (wy >= -60 && wy <= 320) ? this.noodleToggle.getValue(wx, wy, wz) : -1.0;
+                        sampledNodes++;
+                    }
+                }
+            }
+            return sampledNodes;
+        }
+
+        void samplePhaseCNoodleDetails(
+            double[] grid,
+            boolean[] needsDetail,
+            int gridCountX,
+            int gridCountZ,
+            int activeGridCountY,
+            int minCellY,
+            int cellWidth,
+            int cellHeight,
+            int chunkMinX,
+            int chunkMinZ,
+            int[] cornerMaxGridY
+        ) {
+            for (int gx = 0; gx < gridCountX; gx++) {
+                int wx = chunkMinX + gx * cellWidth;
+                for (int gz = 0; gz < gridCountZ; gz++) {
+                    int maxGy = cornerMaxGridY != null ? cornerMaxGridY[gz * gridCountX + gx] : (activeGridCountY - 1);
+                    if (maxGy < 0) {
+                        continue;
+                    }
+                    int wz = chunkMinZ + gz * cellWidth;
+                    int nCol = ((gx * gridCountZ) + gz) * activeGridCountY;
+                    int sCol = nCol * 5;
+                    for (int gyLocal = 0; gyLocal <= maxGy; gyLocal++) {
+                        if (!needsDetail[nCol + gyLocal]) {
+                            continue;
+                        }
+                        int wy = (minCellY + gyLocal) * cellHeight;
+                        int base = sCol + gyLocal * 5;
+                        if (wy >= -60 && wy <= 320) {
+                            grid[base + 2] = mapFromUnitTo(this.noodleThickness.getValue(wx, wy, wz), -0.05, -0.1);
+                            grid[base + 3] = this.noodleRidgeA.getValue(wx * 2.6666666666666665, wy * 2.6666666666666665, wz * 2.6666666666666665);
+                            grid[base + 4] = this.noodleRidgeB.getValue(wx * 2.6666666666666665, wy * 2.6666666666666665, wz * 2.6666666666666665);
+                        } else {
+                            grid[base + 2] = 0.0;
+                            grid[base + 3] = 0.0;
+                            grid[base + 4] = 0.0;
+                        }
+                    }
+                }
+            }
+        }
+
+        private double evalNoodleToggle(int wx, int wy, int wz) {
+            return (wy >= -60 && wy <= 320) ? this.noodleToggle.getValue(wx, wy, wz) : -1.0;
+        }
+
+        private double evalNoodleThick(int wx, int wy, int wz) {
+            return (wy >= -60 && wy <= 320) ? (mapFromUnitTo(this.noodleThickness.getValue(wx, wy, wz), -0.05, -0.1)) : 0.0;
+        }
+
+        private double evalNoodleRidgeA(int wx, int wy, int wz) {
+            return (wy >= -60 && wy <= 320)
+                ? this.noodleRidgeA.getValue(wx * 2.6666666666666665, wy * 2.6666666666666665, wz * 2.6666666666666665)
+                : 0.0;
+        }
+
+        private double evalNoodleRidgeB(int wx, int wy, int wz) {
+            return (wy >= -60 && wy <= 320)
+                ? this.noodleRidgeB.getValue(wx * 2.6666666666666665, wy * 2.6666666666666665, wz * 2.6666666666666665)
+                : 0.0;
+        }
+
+        private double evalMainCorner(
+            int wx,
+            int wy,
+            int wz,
+            double td,
+            double colSpag2dElev
+        ) {
+            double df13 = td < 1.5625
+                ? evalSurfaceBranch(wx, wy, wz, td)
+                : evalUndergroundBranch(wx, wy, wz, td, colSpag2dElev);
+            // slideOverworld with neutralised top slide (Constant(1.0)):
+            double topSlid = 1.0 * (df13 + (-TOP_DELTA)) + TOP_DELTA;
+            double botGrad = Mth.clampedMap((double) wy, -64.0, -40.0, 0.0, 1.0);
+            return botGrad * (topSlid + (-this.bottomDelta)) + this.bottomDelta;
+        }
+
+        private double evalSurfaceBranch(int wx, int wy, int wz, double td) {
+            double df7Ent = (this.caveEntrance.getValue(wx * 0.75, wy * 0.5, wz * 0.75) + 0.37)
+                + Mth.clampedMap((double) wy, -10.0, 30.0, 0.3, 0.0);
+            double roughMod = mapFromUnitTo(this.spagRoughnessMod.getValue(wx, wy, wz), 0.0, -0.1);
+            double rough = roughMod * (Math.abs(this.spagRoughness.getValue(wx, wy, wz)) + (-0.4));
+
+            if (5.0 * df7Ent > td && 5.0 * (rough - 1.0) > td) {
+                return td;
+            }
+            if (df7Ent < rough - 1.0) {
+                return Math.min(td, 5.0 * df7Ent);
+            }
+            double entrances = Math.min(df7Ent, rough + evalSpaghetti3D(wx, wy, wz));
+            return Math.min(td, 5.0 * entrances);
+        }
+
+        private double evalUndergroundBranch(int wx, int wy, int wz, double td, double colSpag2dElev) {
+            double cl = this.caveLayer.getValue(wx, wy * 8.0, wz);
+            double df3 = 4.0 * (cl * cl);
+            double cc = this.caveCheese.getValue(wx, wy * 0.6666666666666666, wz);
+            double df5 = Mth.clamp(0.27 + cc, -1.0, 1.0) + Mth.clamp(1.5 + (-0.64) * td, 0.0, 0.5);
+            double cheeseLayer = df3 + df5;
+
+            double roughMod = mapFromUnitTo(this.spagRoughnessMod.getValue(wx, wy, wz), 0.0, -0.1);
+            double rough = roughMod * (Math.abs(this.spagRoughness.getValue(wx, wy, wz)) + (-0.4));
+            double df7Ent = (this.caveEntrance.getValue(wx * 0.75, wy * 0.5, wz * 0.75) + 0.37)
+                + Mth.clampedMap((double) wy, -10.0, 30.0, 0.3, 0.0);
+
+            double minCheeseEnt;
+            if (cheeseLayer < df7Ent && cheeseLayer < rough - 1.0) {
+                minCheeseEnt = cheeseLayer;
+            } else if (df7Ent < rough - 1.0) {
+                minCheeseEnt = Math.min(cheeseLayer, df7Ent);
+            } else {
+                minCheeseEnt = Math.min(cheeseLayer, Math.min(df7Ent, rough + evalSpaghetti3D(wx, wy, wz)));
+            }
+
+            double df7 = minCheeseEnt < -1.0 + rough
+                ? minCheeseEnt
+                : Math.min(minCheeseEnt, evalSpaghetti2D(wx, wy, wz, colSpag2dElev) + rough);
+            return evalPillarsMax(wx, wy, wz, df7);
+        }
+
+        private double evalPillarsMax(int wx, int wy, int wz, double df7) {
+            double pt = mapFromUnitTo(this.pillarThickness.getValue(wx, wy, wz), 0.0, 1.1);
+            double ptCube = pt * pt * pt;
+            double fastUpper = (this.pillarMaxAbs * 2.0 + Math.abs(this.pillarRareMax) + 3.0) * Math.abs(ptCube);
+            if (fastUpper < 0.03) {
+                return Math.max(df7, -1000000.0);
+            }
+            if (df7 > fastUpper) {
+                return df7;
+            }
+            double pRare = mapFromUnitTo(this.pillarRareness.getValue(wx, wy, wz), 0.0, -2.0);
+            double exactUpper = (ptCube >= 0.0
+                ? (this.pillarMaxAbs * 2.0 + pRare)
+                : (-this.pillarMaxAbs * 2.0 + pRare)) * ptCube;
+            if (exactUpper < 0.03) {
+                return Math.max(df7, -1000000.0);
+            }
+            if (df7 > exactUpper) {
+                return df7;
+            }
+            double pVal = ((this.pillar.getValue(wx * 25.0, wy * 0.3, wz * 25.0) * 2.0) + pRare) * ptCube;
+            double df9 = (pVal >= -1000000.0 && pVal < 0.03) ? -1000000.0 : pVal;
+            return Math.max(df7, df9);
+        }
+
+        private double evalSpaghetti3D(int wx, int wy, int wz) {
+            double rar = rarity3D(this.spag3dRarity.getValue(wx * 2.0, wy, wz * 2.0));
+            double s1 = rar * Math.abs(this.spag3d1.getValue(wx / rar, wy / rar, wz / rar));
+            double s2 = rar * Math.abs(this.spag3d2.getValue(wx / rar, wy / rar, wz / rar));
+            double thick = mapFromUnitTo(this.spag3dThickness.getValue(wx, wy, wz), -0.065, -0.088);
+            return Mth.clamp(Math.max(s1, s2) + thick, -1.0, 1.0);
+        }
+
+        private double evalSpaghetti2D(int wx, int wy, int wz, double colSpag2dElev) {
+            double df4 = Math.abs(colSpag2dElev + Mth.clampedMap((double) wy, -64.0, 320.0, 8.0, -40.0));
+            if (df4 + this.spag2dThickMin >= 1.0) {
+                return 1.0;
+            }
+            double thickMod = mapFromUnitTo(this.spag2dThickness.getValue(wx * 2.0, wy, wz * 2.0), -0.6, -1.3);
+            double sum43 = df4 + thickMod;
+            if (sum43 >= 1.0) {
+                return 1.0;
+            }
+            double rar = rarity2D(this.spag2dModulator.getValue(wx * 2.0, wy, wz * 2.0));
+            double df1 = rar * Math.abs(this.spag2d.getValue(wx / rar, wy / rar, wz / rar));
+            double df5 = sum43 * sum43 * sum43;
+            double df6 = df1 + 0.083 * thickMod;
+            return Mth.clamp(Math.max(df6, df5), -1.0, 1.0);
+        }
+
+        private static double mapFromUnitTo(double val, double fromY, double toY) {
+            double d0 = (fromY + toY) * 0.5;
+            double d1 = (toY - fromY) * 0.5;
+            return val * d1 + d0;
+        }
+
+        private static double rarity2D(double value) {
+            if (value < -0.75) {
+                return 0.5;
+            } else if (value < -0.5) {
+                return 0.75;
+            } else if (value < 0.5) {
+                return 1.0;
+            } else {
+                return value < 0.75 ? 2.0 : 3.0;
+            }
+        }
+
+        private static double rarity3D(double value) {
+            if (value < -0.5) {
+                return 0.75;
+            } else if (value < 0.0) {
+                return 1.0;
+            } else {
+                return value < 0.5 ? 1.5 : 2.0;
+            }
+        }
+    }
+
     static final class BuiltInWorldgenLookup {
         private static volatile HolderLookup.Provider cachedProvider;
         private static volatile NoiseGeneratorSettings cachedOverworldSettings;

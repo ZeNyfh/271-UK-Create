@@ -85,13 +85,19 @@ class BenchmarkFixtureTest {
                 lines.add(nc.label() + "|" + snap.summaryLine());
             }
             Files.write(BASELINE_DIGESTS_PATH, lines, StandardCharsets.UTF_8);
-        } else if (Files.exists(BASELINE_DIGESTS_PATH)) {
-            List<String> expectedLines = Files.readAllLines(BASELINE_DIGESTS_PATH, StandardCharsets.UTF_8);
-            assertEquals(run1.size(), expectedLines.size(), "Baseline digest line count mismatch");
-            for (int i = 0; i < run1.size(); i++) {
-                String expected = expectedLines.get(i);
-                String actual = BenchmarkWorkloads.SYNTHETIC_WORKLOAD.get(i).label() + "|" + run1.get(i).summaryLine();
-                assertEquals(expected, actual, "Parity drift vs committed vanilla cave baseline at index " + i);
+        } else {
+            UkGeoChunkGenerator.NoiseCaveMode activeMode = UkGeoChunkGenerator.NoiseCaveMode.resolve(System.getProperty("ukgeo.noiseCaveMode"), Boolean.getBoolean("ukgeo.disableNoiseCaves"), UkGeoChunkGenerator.NoiseCaveMode.VANILLA);
+            Path expectedPath = activeMode == UkGeoChunkGenerator.NoiseCaveMode.LEGACY
+                ? LEGACY_BASELINE_DIGESTS_PATH
+                : (activeMode == UkGeoChunkGenerator.NoiseCaveMode.VANILLA ? BASELINE_DIGESTS_PATH : null);
+            if (expectedPath != null && Files.exists(expectedPath)) {
+                List<String> expectedLines = Files.readAllLines(expectedPath, StandardCharsets.UTF_8);
+                assertEquals(run1.size(), expectedLines.size(), "Baseline digest line count mismatch");
+                for (int i = 0; i < run1.size(); i++) {
+                    String expected = expectedLines.get(i);
+                    String actual = BenchmarkWorkloads.SYNTHETIC_WORKLOAD.get(i).label() + "|" + run1.get(i).summaryLine();
+                    assertEquals(expected, actual, "Parity drift vs committed " + activeMode + " cave baseline at index " + i);
+                }
             }
         }
 

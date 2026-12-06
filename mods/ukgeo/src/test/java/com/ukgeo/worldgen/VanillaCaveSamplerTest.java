@@ -15,6 +15,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import net.minecraft.SharedConstants;
+import net.minecraft.util.Mth;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.ChunkPos;
@@ -54,6 +55,7 @@ class VanillaCaveSamplerTest {
         VanillaCaveSampler.SeedBoundCaveRouter router = VanillaCaveSampler.getOrCompileRouter(overworld, TEST_SEED, null);
 
         assertTrue(router.slopedCheeseReplaced, "sloped_cheese must be replaced by UKGeo terrain density");
+        org.junit.jupiter.api.Assertions.assertNotNull(router.fastKernel, "Expected verified StandardOverworldFastKernel");
         assertTrue(router.topSlideNeutralised, "slideOverworld top sky-cap must be neutralised for tall UKGeo mountains");
         assertTrue(router.standardOverworld5Slot, "Overworld cave graph must compile to exact 5-slot interpolated router");
 
@@ -377,17 +379,50 @@ class VanillaCaveSamplerTest {
         VanillaCaveSampler.sampleChunkCornerGrid(router, scratchA, westPos.getMinBlockX(), westPos.getMinBlockZ(), -8, 24, westCorners, 5, 5);
         VanillaCaveSampler.sampleChunkCornerGrid(router, scratchB, eastPos.getMinBlockX(), eastPos.getMinBlockZ(), -8, 24, eastCorners, 5, 5);
 
-        int colStride = 25 * 5;
+        int activeGridY = 25;
+        int colStride = activeGridY * 5;
         int gxStride = 5 * colStride;
         for (int gz = 0; gz < 5; gz++) {
             int baseWest = 4 * gxStride + gz * colStride;
             int baseEast = 0 * gxStride + gz * colStride;
-            for (int i = 0; i < colStride; i++) {
-                assertEquals(
-                    Double.doubleToRawLongBits(scratchA.cornerGrid[baseWest + i]),
-                    Double.doubleToRawLongBits(scratchB.cornerGrid[baseEast + i]),
-                    "Seam corner density mismatch at gz=" + gz + ", offset=" + i
-                );
+            int nWest = (4 * 5 + gz) * activeGridY;
+            int nEast = (0 * 5 + gz) * activeGridY;
+            for (int gy = 0; gy < activeGridY; gy++) {
+                for (int s = 0; s < 5; s++) {
+                    if (s >= 2 && !(scratchA.cornerNeedsNoodleDetail[nWest + gy] && scratchB.cornerNeedsNoodleDetail[nEast + gy])) {
+                        continue;
+                    }
+                    assertEquals(
+                        Double.doubleToRawLongBits(scratchA.cornerGrid[baseWest + gy * 5 + s]),
+                        Double.doubleToRawLongBits(scratchB.cornerGrid[baseEast + gy * 5 + s]),
+                        "Seam corner density mismatch at gz=" + gz + ", gy=" + gy + ", slot=" + s
+                    );
+                }
+            }
+        }
+
+        // Also verify all 3,072 interpolated final densities right on the shared x-seam (fx=1.0 in West vs fx=0.0 in East) match to 0.0 ULP.
+        for (int cz = 0; cz < 4; cz++) {
+            int w00 = 4 * gxStride + cz * colStride;
+            int w01 = 4 * gxStride + (cz + 1) * colStride;
+            int e00 = 0 * gxStride + cz * colStride;
+            int e01 = 0 * gxStride + (cz + 1) * colStride;
+            for (int cy = 0; cy < 24; cy++) {
+                int y0 = cy * 5;
+                int y1 = (cy + 1) * 5;
+                for (int dy = 0; dy < 8; dy++) {
+                    double fy = dy / 8.0;
+                    for (int dz = 0; dz < 4; dz++) {
+                        double fz = dz / 4.0;
+                        double dWest = evalSeamFace(scratchA.cornerGrid, w00 + y0, w00 + y1, w01 + y0, w01 + y1, fy, fz);
+                        double dEast = evalSeamFace(scratchB.cornerGrid, e00 + y0, e00 + y1, e01 + y0, e01 + y1, fy, fz);
+                        assertEquals(
+                            Double.doubleToRawLongBits(dWest),
+                            Double.doubleToRawLongBits(dEast),
+                            "Interpolated seam density mismatch at cz=" + cz + ", cy=" + cy
+                        );
+                    }
+                }
             }
         }
     }
@@ -583,5 +618,20 @@ class VanillaCaveSamplerTest {
         DensityFunction wrapFinalDensity(DensityFunction rawRouterFinalDensity) {
             return rawRouterFinalDensity.mapAll(this::wrap);
         }
+    }
+
+    private static double evalSeamFace(double[] g, int i00, int i10, int i01, int i11, double fy, double fz) {
+        double main = VanillaCaveSampler.postProcessSqueeze(
+            Mth.lerp(fz, Mth.lerp(fy, g[i00], g[i10]), Mth.lerp(fy, g[i01], g[i11]))
+        );
+        double toggle = Mth.lerp(fz, Mth.lerp(fy, g[i00 + 1], g[i10 + 1]), Mth.lerp(fy, g[i01 + 1], g[i11 + 1]));
+        double noodle = (toggle >= -1000000.0 && toggle < 0.0)
+            ? 64.0
+            : Mth.lerp(fz, Mth.lerp(fy, g[i00 + 2], g[i10 + 2]), Mth.lerp(fy, g[i01 + 2], g[i11 + 2]))
+                + 1.5 * Math.max(
+                    Math.abs(Mth.lerp(fz, Mth.lerp(fy, g[i00 + 3], g[i10 + 3]), Mth.lerp(fy, g[i01 + 3], g[i11 + 3]))),
+                    Math.abs(Mth.lerp(fz, Mth.lerp(fy, g[i00 + 4], g[i10 + 4]), Mth.lerp(fy, g[i01 + 4], g[i11 + 4])))
+                );
+        return Math.min(main, noodle);
     }
 }

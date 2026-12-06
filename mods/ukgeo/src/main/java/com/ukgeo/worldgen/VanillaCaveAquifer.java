@@ -1,11 +1,9 @@
 package com.ukgeo.worldgen;
 
 import java.util.Arrays;
-import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
-import net.minecraft.world.level.biome.OverworldBiomeBuilder;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.dimension.DimensionType;
@@ -69,8 +67,27 @@ final class VanillaCaveAquifer {
     private final int gridSizeX;
     private final int gridSizeZ;
 
-    private final long[] centerCache;
+    private final int[] centerX;
+    private final int[] centerY;
+    private final int[] centerZ;
     private final long[] fluidMetaCache;
+
+    private final int surfOriginX;
+    private final int surfOriginZ;
+    private final int[] surfVals;
+    private final int[] surfStamps;
+    private final int surfStamp;
+
+    private final int erosionOriginX;
+    private final int erosionOriginZ;
+    private final double[] erosionVals;
+    private final int[] erosionStamps;
+    private final int erosionStamp;
+
+    private final double[] depthOffsetVals;
+    private final int[] depthOffsetStamps;
+    private final int depthOffsetStamp;
+
     private final PointCtx pointCtx = new PointCtx();
 
     private double cachedBarrierValue;
@@ -101,42 +118,68 @@ final class VanillaCaveAquifer {
 
         int chunkMaxX = chunkMinX + 15;
         int chunkMaxZ = chunkMinZ + 15;
-        this.minGridX = Math.floorDiv(chunkMinX, X_SPACING) - 1;
-        int maxGridX = Math.floorDiv(chunkMaxX, X_SPACING) + 1;
+        int minBoxX = Math.floorDiv(chunkMinX - 5, X_SPACING);
+        int maxBoxX = Math.floorDiv(chunkMaxX - 5, X_SPACING);
+        int minBoxY = Math.floorDiv(minY + 1, Y_SPACING);
+        int maxBoxY = Math.floorDiv(minY + height + 1, Y_SPACING);
+        int minBoxZ = Math.floorDiv(chunkMinZ - 5, Z_SPACING);
+        int maxBoxZ = Math.floorDiv(chunkMaxZ - 5, Z_SPACING);
+
+        this.minGridX = Math.min(Math.floorDiv(chunkMinX, X_SPACING) - 1, minBoxX);
+        int maxGridX = Math.max(Math.floorDiv(chunkMaxX, X_SPACING) + 1, maxBoxX + 1);
         this.gridSizeX = maxGridX - this.minGridX + 1;
 
-        this.minGridY = Math.floorDiv(minY, Y_SPACING) - 1;
-        int maxGridY = Math.floorDiv(minY + height, Y_SPACING) + 1;
+        this.minGridY = Math.min(Math.floorDiv(minY, Y_SPACING) - 1, minBoxY - 1);
+        int maxGridY = Math.max(Math.floorDiv(minY + height, Y_SPACING) + 1, maxBoxY + 1);
         int gridSizeY = maxGridY - this.minGridY + 1;
 
-        this.minGridZ = Math.floorDiv(chunkMinZ, Z_SPACING) - 1;
-        int maxGridZ = Math.floorDiv(chunkMaxZ, Z_SPACING) + 1;
+        this.minGridZ = Math.min(Math.floorDiv(chunkMinZ, Z_SPACING) - 1, minBoxZ);
+        int maxGridZ = Math.max(Math.floorDiv(chunkMaxZ, Z_SPACING) + 1, maxBoxZ + 1);
         this.gridSizeZ = maxGridZ - this.minGridZ + 1;
 
-        int totalGrid = this.gridSizeX * gridSizeY * this.gridSizeZ;
-        if (scratch.aquiferCenterPos.length < totalGrid) {
-            scratch.aquiferCenterPos = new long[totalGrid];
-            scratch.aquiferFluidMeta = new long[totalGrid];
+        int totalCells = this.gridSizeX * gridSizeY * this.gridSizeZ;
+        if (scratch.aquiferFluidMeta.length < totalCells) {
+            scratch.aquiferFluidMeta = new long[totalCells];
+            scratch.aquiferCenterX = new int[totalCells];
+            scratch.aquiferCenterY = new int[totalCells];
+            scratch.aquiferCenterZ = new int[totalCells];
         }
-        this.centerCache = scratch.aquiferCenterPos;
         this.fluidMetaCache = scratch.aquiferFluidMeta;
-        Arrays.fill(this.centerCache, 0, totalGrid, Long.MAX_VALUE);
-        Arrays.fill(this.fluidMetaCache, 0, totalGrid, Long.MIN_VALUE);
+        this.centerX = scratch.aquiferCenterX;
+        this.centerY = scratch.aquiferCenterY;
+        this.centerZ = scratch.aquiferCenterZ;
+        Arrays.fill(this.fluidMetaCache, 0, totalCells, Long.MIN_VALUE);
+        Arrays.fill(this.centerX, 0, totalCells, Integer.MAX_VALUE);
+
+        this.surfOriginX = chunkMinX - 80;
+        this.surfOriginZ = chunkMinZ - 48;
+        this.surfVals = scratch.aquiferSurfVal;
+        this.surfStamps = scratch.aquiferSurfStamp;
+        this.surfStamp = scratch.nextAquiferSurfStamp();
+
+        this.erosionOriginX = this.minGridX * X_SPACING;
+        this.erosionOriginZ = this.minGridZ * Z_SPACING;
+        this.erosionVals = scratch.aquiferErosionVal;
+        this.erosionStamps = scratch.aquiferErosionStamp;
+        this.erosionStamp = scratch.nextAquiferErosionStamp();
+
+        this.depthOffsetVals = scratch.aquiferDepthOffsetVal;
+        this.depthOffsetStamps = scratch.aquiferDepthOffsetStamp;
+        this.depthOffsetStamp = scratch.nextAquiferDepthOffsetStamp();
     }
 
     boolean shouldScheduleFluidUpdate() {
-        return shouldScheduleFluidUpdate;
+        return this.shouldScheduleFluidUpdate;
     }
 
     boolean wasSealedByBarrier() {
-        return sealedByBarrier;
+        return this.sealedByBarrier;
     }
 
     /**
-     * Evaluates the block state for a negative-density cave position {@code (wx, wy, wz)}.
+     * Evaluates vanilla aquifer fluid/barrier decision for a carved block {@code substance <= 0.0}.
      *
-     * @return {@code AIR}, {@code WATER}, or {@code LAVA}, or {@code null} when an aquifer
-     *         pressure barrier seals the block back to solid UKGeo rock.
+     * @return {@code AIR}, {@code WATER}, {@code LAVA}, or {@code null} when sealed by an aquifer stone barrier
      */
     BlockState computeSubstance(int wx, int wy, int wz, double substance) {
         this.sealedByBarrier = false;
@@ -149,72 +192,92 @@ final class VanillaCaveAquifer {
             return LAVA;
         }
 
-        int gx0 = Math.floorDiv(wx - 5, X_SPACING);
+        int gx0 = (wx - 5) >> 4;
         int gy0 = Math.floorDiv(wy + 1, Y_SPACING);
-        int gz0 = Math.floorDiv(wz - 5, Z_SPACING);
+        int gz0 = (wz - 5) >> 4;
 
         int dist1 = Integer.MAX_VALUE;
         int dist2 = Integer.MAX_VALUE;
         int dist3 = Integer.MAX_VALUE;
-        long pos1 = 0L;
-        long pos2 = 0L;
-        long pos3 = 0L;
+        int idx1 = 0;
+        int idx2 = 0;
+        int idx3 = 0;
 
         for (int dx = 0; dx <= 1; dx++) {
             int gx = gx0 + dx;
+            int ix = gx - this.minGridX;
             for (int dy = -1; dy <= 1; dy++) {
                 int gy = gy0 + dy;
+                int iyBase = (gy - this.minGridY) * this.gridSizeZ;
                 for (int dz = 0; dz <= 1; dz++) {
                     int gz = gz0 + dz;
-                    int idx = getIndex(gx, gy, gz);
-                    long center = this.centerCache[idx];
-                    if (center == Long.MAX_VALUE) {
+                    int idx = (iyBase + (gz - this.minGridZ)) * this.gridSizeX + ix;
+                    int cx = this.centerX[idx];
+                    int cy;
+                    int cz;
+                    if (cx == Integer.MAX_VALUE) {
                         RandomSource rng = this.aquiferRandom.at(gx, gy, gz);
-                        center = BlockPos.asLong(
-                            gx * X_SPACING + rng.nextInt(X_RANGE),
-                            gy * Y_SPACING + rng.nextInt(Y_RANGE),
-                            gz * Z_SPACING + rng.nextInt(Z_RANGE)
-                        );
-                        this.centerCache[idx] = center;
+                        cx = gx * X_SPACING + rng.nextInt(X_RANGE);
+                        cy = gy * Y_SPACING + rng.nextInt(Y_RANGE);
+                        cz = gz * Z_SPACING + rng.nextInt(Z_RANGE);
+                        this.centerX[idx] = cx;
+                        this.centerY[idx] = cy;
+                        this.centerZ[idx] = cz;
+                    } else {
+                        cy = this.centerY[idx];
+                        cz = this.centerZ[idx];
                     }
-                    int rx = BlockPos.getX(center) - wx;
-                    int ry = BlockPos.getY(center) - wy;
-                    int rz = BlockPos.getZ(center) - wz;
-                    int d2 = rx * rx + ry * ry + rz * rz;
-                    if (dist1 >= d2) {
-                        pos3 = pos2;
-                        pos2 = pos1;
-                        pos1 = center;
+
+                    int ddx = cx - wx;
+                    int ddy = cy - wy;
+                    int ddz = cz - wz;
+                    int distSq = ddx * ddx + ddy * ddy + ddz * ddz;
+
+                    if (dist1 >= distSq) {
+                        idx3 = idx2;
+                        idx2 = idx1;
+                        idx1 = idx;
                         dist3 = dist2;
                         dist2 = dist1;
-                        dist1 = d2;
-                    } else if (dist2 >= d2) {
-                        pos3 = pos2;
-                        pos2 = center;
+                        dist1 = distSq;
+                    } else if (dist2 >= distSq) {
+                        idx3 = idx2;
+                        idx2 = idx;
                         dist3 = dist2;
-                        dist2 = d2;
-                    } else if (dist3 >= d2) {
-                        pos3 = center;
-                        dist3 = d2;
+                        dist2 = distSq;
+                    } else if (dist3 >= distSq) {
+                        idx3 = idx;
+                        dist3 = distSq;
                     }
                 }
             }
         }
 
-        long meta1 = getAquiferMeta(pos1);
+        long meta1 = getAquiferMetaByIndex(idx1);
         double sim12 = similarity(dist1, dist2);
         BlockState state1 = stateAt(meta1, wy);
+
         if (sim12 <= 0.0) {
             this.shouldScheduleFluidUpdate = sim12 >= FLOWING_UPDATE_SIMILARITY;
             return state1;
         }
-        if (state1 == WATER && (wy - 1) < globalLavaLevel) {
+
+        if (state1 == WATER && wy - 1 < globalLavaLevel) {
+            this.shouldScheduleFluidUpdate = true;
+            return state1;
+        }
+
+        long meta2 = getAquiferMetaByIndex(idx2);
+        double sim13 = similarity(dist1, dist3);
+
+        // Fast exact short-circuit when nearest neighbor cells share identical fluid metadata:
+        // stateAt(meta1, wy) == stateAt(meta2, wy) and level1 == level2 -> calculatePressure == 0.0.
+        if (meta1 == meta2 && (sim13 <= 0.0 || meta1 == getAquiferMetaByIndex(idx3))) {
             this.shouldScheduleFluidUpdate = true;
             return state1;
         }
 
         this.cachedBarrierValue = Double.NaN;
-        long meta2 = getAquiferMeta(pos2);
         double p12 = sim12 * calculatePressure(wx, wy, wz, meta1, meta2);
         if (substance + p12 > 0.0) {
             this.shouldScheduleFluidUpdate = false;
@@ -222,8 +285,7 @@ final class VanillaCaveAquifer {
             return null;
         }
 
-        long meta3 = getAquiferMeta(pos3);
-        double sim13 = similarity(dist1, dist3);
+        long meta3 = getAquiferMetaByIndex(idx3);
         if (sim13 > 0.0) {
             double p13 = sim12 * sim13 * calculatePressure(wx, wy, wz, meta1, meta3);
             if (substance + p13 > 0.0) {
@@ -245,13 +307,6 @@ final class VanillaCaveAquifer {
 
         this.shouldScheduleFluidUpdate = true;
         return state1;
-    }
-
-    private int getIndex(int gx, int gy, int gz) {
-        int ix = gx - this.minGridX;
-        int iy = gy - this.minGridY;
-        int iz = gz - this.minGridZ;
-        return (iy * this.gridSizeZ + iz) * this.gridSizeX + ix;
     }
 
     private static double similarity(int d1, int d2) {
@@ -319,18 +374,52 @@ final class VanillaCaveAquifer {
         return 2.0 * (barrier + d10);
     }
 
-    private long getAquiferMeta(long packedPos) {
-        int x = BlockPos.getX(packedPos);
-        int y = BlockPos.getY(packedPos);
-        int z = BlockPos.getZ(packedPos);
-        int idx = getIndex(Math.floorDiv(x, X_SPACING), Math.floorDiv(y, Y_SPACING), Math.floorDiv(z, Z_SPACING));
+    private long getAquiferMetaByIndex(int idx) {
         long cached = this.fluidMetaCache[idx];
         if (cached != Long.MIN_VALUE) {
             return cached;
         }
-        long computed = computeFluidMeta(x, y, z);
+        long computed = computeFluidMeta(this.centerX[idx], this.centerY[idx], this.centerZ[idx]);
         this.fluidMetaCache[idx] = computed;
         return computed;
+    }
+
+    private int cachedSurfaceY(int sx, int sz) {
+        int lx = sx - this.surfOriginX;
+        int lz = sz - this.surfOriginZ;
+        if ((lx | lz) >= 0
+            && lx < VanillaCaveSampler.ChunkCaveScratch.AQUIFER_SURF_SPAN_X
+            && lz < VanillaCaveSampler.ChunkCaveScratch.AQUIFER_SURF_SPAN_Z) {
+            int sIdx = lz * VanillaCaveSampler.ChunkCaveScratch.AQUIFER_SURF_SPAN_X + lx;
+            if (this.surfStamps[sIdx] == this.surfStamp) {
+                return this.surfVals[sIdx];
+            }
+            int v = this.surfaceLookup.surfaceY(sx, sz);
+            this.surfVals[sIdx] = v;
+            this.surfStamps[sIdx] = this.surfStamp;
+            return v;
+        }
+        return this.surfaceLookup.surfaceY(sx, sz);
+    }
+
+    private double cachedErosion(int x, int y, int z) {
+        int lx = x - this.erosionOriginX;
+        int lz = z - this.erosionOriginZ;
+        if ((lx | lz) >= 0
+            && lx < VanillaCaveSampler.ChunkCaveScratch.AQUIFER_EROSION_SPAN
+            && lz < VanillaCaveSampler.ChunkCaveScratch.AQUIFER_EROSION_SPAN) {
+            int eIdx = lz * VanillaCaveSampler.ChunkCaveScratch.AQUIFER_EROSION_SPAN + lx;
+            if (this.erosionStamps[eIdx] == this.erosionStamp) {
+                return this.erosionVals[eIdx];
+            }
+            this.pointCtx.set(x, y, z);
+            double v = this.erosion.compute(this.pointCtx);
+            this.erosionVals[eIdx] = v;
+            this.erosionStamps[eIdx] = this.erosionStamp;
+            return v;
+        }
+        this.pointCtx.set(x, y, z);
+        return this.erosion.compute(this.pointCtx);
     }
 
     private long computeFluidMeta(int x, int y, int z) {
@@ -345,7 +434,7 @@ final class VanillaCaveAquifer {
         for (int[] offset : SURFACE_SAMPLING_OFFSETS_IN_CHUNKS) {
             int sx = x + SectionPos.sectionToBlockCoord(offset[0]);
             int sz = z + SectionPos.sectionToBlockCoord(offset[1]);
-            int surfY = this.surfaceLookup.surfaceY(sx, sz);
+            int surfY = cachedSurfaceY(sx, sz);
             int k1 = surfY + 8;
             boolean isCenter = offset[0] == 0 && offset[1] == 0;
             if (isCenter && yMinus12 > k1) {
@@ -371,7 +460,7 @@ final class VanillaCaveAquifer {
         // Additional tight UKGeo valley probe so narrow gorges/hillsides (< 16 blocks) never leak water above ground.
         int minNearSurfaceY = minSurfaceY;
         for (int[] off : LOCAL_VALLEY_OFFSETS_BLOCKS) {
-            int sy = this.surfaceLookup.surfaceY(x + off[0], z + off[1]);
+            int sy = cachedSurfaceY(x + off[0], z + off[1]);
             if (sy < minNearSurfaceY) {
                 minNearSurfaceY = sy;
             }
@@ -386,13 +475,13 @@ final class VanillaCaveAquifer {
     }
 
     private int computeSurfaceLevel(int x, int y, int z, int globalFluidLevel, int maxSurfaceLevel, boolean fluidPresent) {
-        this.pointCtx.set(x, y, z);
         double d0;
         double d1;
-        if (OverworldBiomeBuilder.isDeepDarkRegion(this.erosion, this.depth, this.pointCtx)) {
+        if (cachedErosion(x, y, z) < -0.225F && computeDepth(x, y, z) > 0.9F) {
             d0 = -1.0;
             d1 = -1.0;
         } else {
+            this.pointCtx.set(x, y, z);
             int depthBelowCap = maxSurfaceLevel + 8 - y;
             double d2 = fluidPresent ? Mth.clampedMap((double) depthBelowCap, 0.0, 64.0, 1.0, 0.0) : 0.0;
             double floodedness = Mth.clamp(this.fluidLevelFloodednessNoise.compute(this.pointCtx), -1.0, 1.0);
@@ -403,13 +492,38 @@ final class VanillaCaveAquifer {
         }
 
         if (d1 > 0.0) {
-            // Cap sea-level flooding to maxSurfaceLevel when inland valleys dip below seaLevelY + 4
             return fluidPresent ? globalFluidLevel : Math.min(globalFluidLevel, maxSurfaceLevel);
         } else if (d0 > 0.0) {
             return computeRandomizedFluidSurfaceLevel(x, y, z, maxSurfaceLevel);
         } else {
             return DimensionType.WAY_BELOW_MIN_Y;
         }
+    }
+
+    /**
+     * depth(x,y,z) = yClampedGradient(y, -64, 320, 1.5, -1.5) + offset(x,z).
+     * Cache the y-independent offset(x,z) in the same 80×80 stamp grid as erosion.
+     */
+    private double computeDepth(int x, int y, int z) {
+        double yGrad = Mth.clampedMap((double) y, -64.0, 320.0, 1.5, -1.5);
+        int lx = x - this.erosionOriginX;
+        int lz = z - this.erosionOriginZ;
+        if ((lx | lz) >= 0
+            && lx < VanillaCaveSampler.ChunkCaveScratch.AQUIFER_EROSION_SPAN
+            && lz < VanillaCaveSampler.ChunkCaveScratch.AQUIFER_EROSION_SPAN) {
+            int eIdx = lz * VanillaCaveSampler.ChunkCaveScratch.AQUIFER_EROSION_SPAN + lx;
+            if (this.depthOffsetStamps[eIdx] == this.depthOffsetStamp) {
+                return yGrad + this.depthOffsetVals[eIdx];
+            }
+            this.pointCtx.set(x, 0, z);
+            double atY0 = this.depth.compute(this.pointCtx);
+            double offset = atY0 - Mth.clampedMap(0.0, -64.0, 320.0, 1.5, -1.5);
+            this.depthOffsetVals[eIdx] = offset;
+            this.depthOffsetStamps[eIdx] = this.depthOffsetStamp;
+            return yGrad + offset;
+        }
+        this.pointCtx.set(x, y, z);
+        return this.depth.compute(this.pointCtx);
     }
 
     private int computeRandomizedFluidSurfaceLevel(int x, int y, int z, int maxSurfaceLevel) {
@@ -419,15 +533,19 @@ final class VanillaCaveAquifer {
         int baseLevel = gy * 40 + 20;
         this.pointCtx.set(gx, gy, gz);
         double spread = this.fluidLevelSpreadNoise.compute(this.pointCtx) * 10.0;
-        int quantized = Mth.quantize(spread, 3);
-        return Math.min(maxSurfaceLevel, baseLevel + quantized);
+        int offset = Mth.quantize(spread, 3);
+        int target = baseLevel + offset;
+        return Math.min(maxSurfaceLevel, target);
     }
 
     private boolean computeIsLava(int x, int y, int z, boolean globalLava, int surfaceLevel) {
+        if (surfaceLevel == DimensionType.WAY_BELOW_MIN_Y) {
+            return false;
+        }
         if (globalLava) {
             return true;
         }
-        if (surfaceLevel <= -10 && surfaceLevel != DimensionType.WAY_BELOW_MIN_Y) {
+        if (surfaceLevel <= -10) {
             int gx = Math.floorDiv(x, 64);
             int gy = Math.floorDiv(y, 40);
             int gz = Math.floorDiv(z, 64);
@@ -441,9 +559,9 @@ final class VanillaCaveAquifer {
     }
 
     private static final class PointCtx implements DensityFunction.FunctionContext {
-        int x;
-        int y;
-        int z;
+        private int x;
+        private int y;
+        private int z;
 
         void set(int x, int y, int z) {
             this.x = x;

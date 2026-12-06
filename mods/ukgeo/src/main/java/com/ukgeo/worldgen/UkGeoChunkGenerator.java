@@ -7755,6 +7755,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     int fastApproximatePreliminarySurfaceY(
         RuntimeData runtime,
         ChunkTerrainPlanner.Plan plan,
+        VanillaCaveSampler.ChunkCaveScratch scratch,
         int chunkMinX,
         int chunkMinZ,
         int worldX,
@@ -7770,7 +7771,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         if (runtime == null || runtime.height == null) {
             return seaLevelY;
         }
-        int dm = runtime.height.sampleDecimetresOrNodata(worldX, worldZ);
+        int dm = runtime.height.sampleDecimetresOrNodataFast(worldX, worldZ, scratch);
         if (dm == R16HeightTileLayer.NODATA || dm <= 0) {
             return seaLevelY - 12;
         }
@@ -7893,7 +7894,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                     int wx = chunkMinX + gx * cellWidth;
                     if (runtime != null && runtime.height != null) {
                         cornerSurfaceY[gz * gridCountX + gx] = fastApproximatePreliminarySurfaceY(
-                            runtime, plan, chunkMinX, chunkMinZ, wx, wz
+                            runtime, plan, scratch, chunkMinX, chunkMinZ, wx, wz
                         );
                     } else {
                         int lx = Math.min(15, gx * cellWidth);
@@ -7909,6 +7910,41 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         int activeCellCountY = maxCellY - minCellY + 1;
         int activeGridCountY = activeCellCountY + 1;
 
+        int requiredCornerMax = gridCountX * gridCountZ;
+        if (scratch.cornerMaxGridY.length < requiredCornerMax) {
+            scratch.cornerMaxGridY = new int[requiredCornerMax];
+        }
+        int[] cornerMaxGridY = scratch.cornerMaxGridY;
+        java.util.Arrays.fill(cornerMaxGridY, 0, requiredCornerMax, -1);
+        for (int cx = 0; cx < cellCountX; cx++) {
+            int baseLx = cx * cellWidth;
+            for (int cz = 0; cz < cellCountZ; cz++) {
+                int baseLz = cz * cellWidth;
+                int cellMaxColY = Integer.MIN_VALUE;
+                for (int dx = 0; dx < cellWidth; dx++) {
+                    int lx = baseLx + dx;
+                    for (int dz = 0; dz < cellWidth; dz++) {
+                        int m = columnMaxCarveY[((baseLz + dz) << 4) + lx];
+                        if (m > cellMaxColY) {
+                            cellMaxColY = m;
+                        }
+                    }
+                }
+                if (cellMaxColY >= minCaveY) {
+                    int cellMaxIdxY = Math.min(activeCellCountY - 1, Math.floorDiv(cellMaxColY, cellHeight) - minCellY);
+                    int reqGridY = cellMaxIdxY + 1;
+                    int i00 = cz * gridCountX + cx;
+                    int i10 = cz * gridCountX + (cx + 1);
+                    int i01 = (cz + 1) * gridCountX + cx;
+                    int i11 = (cz + 1) * gridCountX + (cx + 1);
+                    if (reqGridY > cornerMaxGridY[i00]) cornerMaxGridY[i00] = reqGridY;
+                    if (reqGridY > cornerMaxGridY[i10]) cornerMaxGridY[i10] = reqGridY;
+                    if (reqGridY > cornerMaxGridY[i01]) cornerMaxGridY[i01] = reqGridY;
+                    if (reqGridY > cornerMaxGridY[i11]) cornerMaxGridY[i11] = reqGridY;
+                }
+            }
+        }
+
         int gridNodes = VanillaCaveSampler.sampleChunkCornerGrid(
             router,
             scratch,
@@ -7917,6 +7953,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             minCellY,
             activeCellCountY,
             cornerSurfaceY,
+            cornerMaxGridY,
             gridCountX,
             gridCountZ
         );
@@ -7931,7 +7968,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 router.minCaveY,
                 router.maxCaveY - router.minCaveY + 1,
                 seaLevelY,
-                (wx, wz) -> fastApproximatePreliminarySurfaceY(runtime, plan, chunkMinX, chunkMinZ, wx, wz)
+                (wx, wz) -> fastApproximatePreliminarySurfaceY(runtime, plan, scratch, chunkMinX, chunkMinZ, wx, wz)
             )
             : null;
 
@@ -8119,43 +8156,27 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                                 }
                             }
                         } else if (router.standardOverworld5Slot) {
+                            // Main density first; noodle slots are evaluated lazily only when main > 0
+                            // (Math.min(main, noodle) == main whenever main <= 0 — bit-exact short-circuit).
                             double mx00 = Mth.lerp(fy, m000, m100);
                             double mx10 = Mth.lerp(fy, m010, m110);
                             double mx01 = Mth.lerp(fy, m001, m101);
                             double mx11 = Mth.lerp(fy, m011, m111);
 
-                            double tx00 = Mth.lerp(fy, grid[i000 + 1], grid[i100 + 1]);
-                            double tx10 = Mth.lerp(fy, grid[i010 + 1], grid[i110 + 1]);
-                            double tx01 = Mth.lerp(fy, grid[i001 + 1], grid[i101 + 1]);
-                            double tx11 = Mth.lerp(fy, grid[i011 + 1], grid[i111 + 1]);
-
-                            double thx00 = Mth.lerp(fy, grid[i000 + 2], grid[i100 + 2]);
-                            double thx10 = Mth.lerp(fy, grid[i010 + 2], grid[i110 + 2]);
-                            double thx01 = Mth.lerp(fy, grid[i001 + 2], grid[i101 + 2]);
-                            double thx11 = Mth.lerp(fy, grid[i011 + 2], grid[i111 + 2]);
-
-                            double rax00 = Mth.lerp(fy, grid[i000 + 3], grid[i100 + 3]);
-                            double rax10 = Mth.lerp(fy, grid[i010 + 3], grid[i110 + 3]);
-                            double rax01 = Mth.lerp(fy, grid[i001 + 3], grid[i101 + 3]);
-                            double rax11 = Mth.lerp(fy, grid[i011 + 3], grid[i111 + 3]);
-
-                            double rbx00 = Mth.lerp(fy, grid[i000 + 4], grid[i100 + 4]);
-                            double rbx10 = Mth.lerp(fy, grid[i010 + 4], grid[i110 + 4]);
-                            double rbx01 = Mth.lerp(fy, grid[i001 + 4], grid[i101 + 4]);
-                            double rbx11 = Mth.lerp(fy, grid[i011 + 4], grid[i111 + 4]);
+                            boolean noodleYReady = false;
+                            double tx00 = 0, tx10 = 0, tx01 = 0, tx11 = 0;
+                            double thx00 = 0, thx10 = 0, thx01 = 0, thx11 = 0;
+                            double rax00 = 0, rax10 = 0, rax01 = 0, rax11 = 0;
+                            double rbx00 = 0, rbx10 = 0, rbx01 = 0, rbx11 = 0;
 
                             for (int dx = 0; dx < cellWidth; dx++) {
                                 double fx = dx * invCellW;
                                 double mz0 = Mth.lerp(fx, mx00, mx10);
                                 double mz1 = Mth.lerp(fx, mx01, mx11);
-                                double tz0 = Mth.lerp(fx, tx00, tx10);
-                                double tz1 = Mth.lerp(fx, tx01, tx11);
-                                double thz0 = Mth.lerp(fx, thx00, thx10);
-                                double thz1 = Mth.lerp(fx, thx01, thx11);
-                                double raz0 = Mth.lerp(fx, rax00, rax10);
-                                double raz1 = Mth.lerp(fx, rax01, rax11);
-                                double rbz0 = Mth.lerp(fx, rbx00, rbx10);
-                                double rbz1 = Mth.lerp(fx, rbx01, rbx11);
+
+                                boolean noodleXReady = false;
+                                double tz0 = 0, tz1 = 0, thz0 = 0, thz1 = 0;
+                                double raz0 = 0, raz1 = 0, rbz0 = 0, rbz1 = 0;
 
                                 int localX = baseLocalX + dx;
                                 int worldX = chunkMinX + localX;
@@ -8169,20 +8190,55 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                                     interpolatedPositions++;
                                     double fz = dz * invCellW;
                                     double mainVal = VanillaCaveSampler.postProcessSqueeze(Mth.lerp(fz, mz0, mz1));
-                                    double toggle = Mth.lerp(fz, tz0, tz1);
-                                    double noodleVal;
-                                    if (toggle >= -1000000.0 && toggle < 0.0) {
-                                        noodleVal = 64.0;
+
+                                    double finalDensity;
+                                    boolean steepSuppressNoodle = columnSteep[colIdx] && blockY > columnSurfaceTop[colIdx] - 3;
+                                    if (mainVal <= 0.0 || steepSuppressNoodle) {
+                                        // main already carves, or cliff pinhole suppression ignores noodle
+                                        finalDensity = mainVal;
                                     } else {
-                                        double thick = Mth.lerp(fz, thz0, thz1);
-                                        double ra = Math.abs(Mth.lerp(fz, raz0, raz1));
-                                        double rb = Math.abs(Mth.lerp(fz, rbz0, rbz1));
-                                        noodleVal = thick + 1.5 * Math.max(ra, rb);
+                                        if (!noodleYReady) {
+                                            tx00 = Mth.lerp(fy, grid[i000 + 1], grid[i100 + 1]);
+                                            tx10 = Mth.lerp(fy, grid[i010 + 1], grid[i110 + 1]);
+                                            tx01 = Mth.lerp(fy, grid[i001 + 1], grid[i101 + 1]);
+                                            tx11 = Mth.lerp(fy, grid[i011 + 1], grid[i111 + 1]);
+                                            thx00 = Mth.lerp(fy, grid[i000 + 2], grid[i100 + 2]);
+                                            thx10 = Mth.lerp(fy, grid[i010 + 2], grid[i110 + 2]);
+                                            thx01 = Mth.lerp(fy, grid[i001 + 2], grid[i101 + 2]);
+                                            thx11 = Mth.lerp(fy, grid[i011 + 2], grid[i111 + 2]);
+                                            rax00 = Mth.lerp(fy, grid[i000 + 3], grid[i100 + 3]);
+                                            rax10 = Mth.lerp(fy, grid[i010 + 3], grid[i110 + 3]);
+                                            rax01 = Mth.lerp(fy, grid[i001 + 3], grid[i101 + 3]);
+                                            rax11 = Mth.lerp(fy, grid[i011 + 3], grid[i111 + 3]);
+                                            rbx00 = Mth.lerp(fy, grid[i000 + 4], grid[i100 + 4]);
+                                            rbx10 = Mth.lerp(fy, grid[i010 + 4], grid[i110 + 4]);
+                                            rbx01 = Mth.lerp(fy, grid[i001 + 4], grid[i101 + 4]);
+                                            rbx11 = Mth.lerp(fy, grid[i011 + 4], grid[i111 + 4]);
+                                            noodleYReady = true;
+                                        }
+                                        if (!noodleXReady) {
+                                            tz0 = Mth.lerp(fx, tx00, tx10);
+                                            tz1 = Mth.lerp(fx, tx01, tx11);
+                                            thz0 = Mth.lerp(fx, thx00, thx10);
+                                            thz1 = Mth.lerp(fx, thx01, thx11);
+                                            raz0 = Mth.lerp(fx, rax00, rax10);
+                                            raz1 = Mth.lerp(fx, rax01, rax11);
+                                            rbz0 = Mth.lerp(fx, rbx00, rbx10);
+                                            rbz1 = Mth.lerp(fx, rbx01, rbx11);
+                                            noodleXReady = true;
+                                        }
+                                        double toggle = Mth.lerp(fz, tz0, tz1);
+                                        double noodleVal;
+                                        if (toggle >= -1000000.0 && toggle < 0.0) {
+                                            noodleVal = 64.0;
+                                        } else {
+                                            double thick = Mth.lerp(fz, thz0, thz1);
+                                            double ra = Math.abs(Mth.lerp(fz, raz0, raz1));
+                                            double rb = Math.abs(Mth.lerp(fz, rbz0, rbz1));
+                                            noodleVal = thick + 1.5 * Math.max(ra, rb);
+                                        }
+                                        finalDensity = Math.min(mainVal, noodleVal);
                                     }
-                                    // Prevent 1-block noodle pinholes on steep cliff faces within 2 blocks of surface
-                                    double finalDensity = (columnSteep[colIdx] && blockY > columnSurfaceTop[colIdx] - 3)
-                                        ? mainVal
-                                        : Math.min(mainVal, noodleVal);
                                     if (finalDensity > 0.0) {
                                         continue;
                                     }
@@ -8325,6 +8381,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             }
         }
 
+        scratch.clearHeightTileRefs();
         long tEnd = System.nanoTime();
         long caveNanos = tEnd - startNanos;
         if (detailed) {
