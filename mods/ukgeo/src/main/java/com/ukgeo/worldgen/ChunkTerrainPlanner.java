@@ -104,6 +104,7 @@ final class ChunkTerrainPlanner {
                 UkGeoChunkGenerator.WaterPlanStatsScope.clear();
             }
         }
+        int[] caveCornerSurfaceY = buildCaveCornerSurfaceY(surfaceGrid, gridSize);
         long despikeStartNanos = detailed ? System.nanoTime() : 0L;
         despikeShoreGrid(surfaceGrid, gridSize, generator.seaLevel());
         if (detailed) {
@@ -140,7 +141,7 @@ final class ChunkTerrainPlanner {
             generator.perf.recordWaterPlanStats(waterStats);
         }
         long oreStartNanos = System.nanoTime();
-        Plan plan = new Plan(columns, generator.buildOrePlacements(data, chunk, columns), generator.seaLevel());
+        Plan plan = new Plan(columns, generator.buildOrePlacements(data, chunk, columns), generator.seaLevel(), caveCornerSurfaceY);
         long oreElapsedNanos = System.nanoTime() - oreStartNanos;
         logTiming("ChunkTerrainPlanner.orePlanning", chunk, oreStartNanos);
         long totalElapsedNanos = System.nanoTime() - startNanos;
@@ -366,6 +367,29 @@ final class ChunkTerrainPlanner {
      * Drop 1–2 block shore spikes/comb teeth near water. Uses a snapshot so order does not matter.
      * Skips the outer 3 cells so the 2-cell water probe stays inside the BORDER=4 halo.
      */
+    /**
+     * World-coordinate-invariant 5x5 cell-corner surface heights (for 4-block horizontal noise cells)
+     * computed from the pure pre-despike surfaceGrid using a symmetric +-2-block cross minimum so
+     * steep cliffs and thin ridges pull the cave ceiling down without any chunk-seam discontinuity.
+     */
+    private static int[] buildCaveCornerSurfaceY(int[] surfaceGrid, int gridSize) {
+        int[] corners = new int[25];
+        for (int cz = 0; cz <= 4; cz++) {
+            int gz = BORDER + (cz << 2);
+            for (int cx = 0; cx <= 4; cx++) {
+                int gx = BORDER + (cx << 2);
+                int center = surfaceGrid[gz * gridSize + gx];
+                int west = surfaceGrid[gz * gridSize + (gx - 2)];
+                int east = surfaceGrid[gz * gridSize + (gx + 2)];
+                int north = surfaceGrid[(gz - 2) * gridSize + gx];
+                int south = surfaceGrid[(gz + 2) * gridSize + gx];
+                int minNeighbor = Math.min(Math.min(west, east), Math.min(north, south));
+                corners[cz * 5 + cx] = Math.min(center, minNeighbor);
+            }
+        }
+        return corners;
+    }
+
     static void despikeShoreGrid(int[] grid, int gridSize, int seaLevelY) {
         int[] snapshot = Arrays.copyOf(grid, grid.length);
         int margin = 3;
@@ -2441,7 +2465,10 @@ final class ChunkTerrainPlanner {
     record OrePlacement(int localX, int y, int localZ, BlockState state) {
     }
 
-    record Plan(ColumnPlan[] columns, OrePlacement[] orePlacements, int seaLevelY) {
+    record Plan(ColumnPlan[] columns, OrePlacement[] orePlacements, int seaLevelY, int[] caveCornerSurfaceY) {
+        Plan(ColumnPlan[] columns, OrePlacement[] orePlacements, int seaLevelY) {
+            this(columns, orePlacements, seaLevelY, null);
+        }
     }
 
     private record WaterProtection(boolean hasWater, int waterSurfaceY, int floorY) {
