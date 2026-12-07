@@ -1244,6 +1244,10 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         return built;
     }
 
+    CombinedWaterField debugCombinedWaterField(RuntimeData data, int x, int z) {
+        return obtainCombinedWaterField(data, null, x, z, null, null);
+    }
+
     private int resolveLocalRiverHalfWidth(RuntimeData data, int x, int z, WaterShapeCache cache) {
         int hw = riverHalfWidthValue(data, x, z, cache);
         if (hw <= 0 && data.riverNearestHalfWidthLayer != null) {
