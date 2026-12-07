@@ -177,11 +177,11 @@ class RiverPlanningTest {
         var columns = new ChunkTerrainPlanner.ColumnPlan[256];
         for (int i = 0; i < columns.length; i++) {
             var lake = new UkGeoChunkGenerator.RiverShape(true, true, 69, 72, null, true);
-            columns[i] = new ChunkTerrainPlanner.ColumnPlan(72, 69, 72, false, false, lake, 10, null, null, true);
+            columns[i] = new ChunkTerrainPlanner.ColumnPlan(72, 69, 72, false, 0, lake, 10, null, null, true);
         }
         // A separate water body or a contaminated shoreline sample must not lift neighbours.
         var high = new UkGeoChunkGenerator.RiverShape(true, true, 79, 80, null, true);
-        columns[0] = new ChunkTerrainPlanner.ColumnPlan(80, 79, 80, false, false, high, 10, null, null, true);
+        columns[0] = new ChunkTerrainPlanner.ColumnPlan(80, 79, 80, false, 0, high, 10, null, null, true);
         ChunkTerrainPlanner.finishWaterPlanning(columns, -64, 2047);
         for (int i = 1; i < columns.length; i++) {
             assertEquals(72, columns[i].river().waterSurfaceY());
@@ -197,7 +197,7 @@ class RiverPlanningTest {
         var river = new UkGeoChunkGenerator.RiverShape(
             shape.hasWater(), shape.influenced(), shape.terrainY(), shape.waterY(), null);
         return new ChunkTerrainPlanner.ColumnPlan(dem, shape.terrainY(), Math.max(dem, shape.waterY()),
-            steep, false, river, 0, null, null, true);
+            steep, 0, river, 0, null, null, true);
     }
 
     @Test

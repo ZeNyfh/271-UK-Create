@@ -85,6 +85,12 @@ class BenchmarkFixtureTest {
                 lines.add(nc.label() + "|" + snap.summaryLine());
             }
             Files.write(BASELINE_DIGESTS_PATH, lines, StandardCharsets.UTF_8);
+            List<ChunkParitySnapshot> legacyRun = runSyntheticSuite(dataset, UkGeoChunkGenerator.NoiseCaveMode.LEGACY);
+            List<String> legacyLines = new ArrayList<>();
+            for (int i = 0; i < BenchmarkWorkloads.SYNTHETIC_WORKLOAD.size(); i++) {
+                legacyLines.add(BenchmarkWorkloads.SYNTHETIC_WORKLOAD.get(i).label() + "|" + legacyRun.get(i).summaryLine());
+            }
+            Files.write(LEGACY_BASELINE_DIGESTS_PATH, legacyLines, StandardCharsets.UTF_8);
         } else {
             UkGeoChunkGenerator.NoiseCaveMode activeMode = UkGeoChunkGenerator.NoiseCaveMode.resolve(System.getProperty("ukgeo.noiseCaveMode"), Boolean.getBoolean("ukgeo.disableNoiseCaves"), UkGeoChunkGenerator.NoiseCaveMode.VANILLA);
             Path expectedPath = activeMode == UkGeoChunkGenerator.NoiseCaveMode.LEGACY
@@ -155,12 +161,13 @@ class BenchmarkFixtureTest {
         // Three scored warm-cache passes (single reused GeneratorRig, reset metrics between passes)
         BenchmarkWorkloads.GeneratorRig warmRig = BenchmarkWorkloads.createRig(dataset);
         executeChunkBatch(warmRig, workload); // prime tile caches
-        for (int r = 1; r <= 3; r++) {
+        int warmRepeats = Integer.getInteger("ukgeo.benchmarkWarmRepeats", 3);
+        for (int r = 1; r <= warmRepeats; r++) {
             warmRig.generator().resetPerfMetrics();
             runWarmPass("warm-cache-repeat-" + r, warmRig, workload, false);
         }
         // Three scored concurrent fillFromNoise batch passes (exercises real queue/worker pool when async is on)
-        for (int r = 1; r <= 3; r++) {
+        for (int r = 1; r <= warmRepeats; r++) {
             warmRig.generator().resetPerfMetrics();
             runWarmPass("warm-concurrent-fill-repeat-" + r, warmRig, workload, true);
         }

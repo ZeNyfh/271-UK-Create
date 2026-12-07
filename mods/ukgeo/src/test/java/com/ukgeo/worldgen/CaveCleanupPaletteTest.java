@@ -271,7 +271,7 @@ class CaveCleanupPaletteTest {
             origSurfaceY,
             Math.max(origSurfaceY, hasRiver ? riverWaterY : origSurfaceY),
             false,
-            false,
+            0,
             river,
             0,
             Blocks.STONE.defaultBlockState(),

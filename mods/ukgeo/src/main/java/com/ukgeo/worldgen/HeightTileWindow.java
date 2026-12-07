@@ -189,6 +189,31 @@ final class HeightTileWindow {
         return found;
     }
 
+    /**
+     * Conservative: false only when every sample within {@code margin} of the window's chunk is valid
+     * land above 0 m. Returns true when the window does not cover that box.
+     */
+    boolean mayHaveWaterNearChunk(int margin) {
+        int minX = centerMinX - margin;
+        int minZ = centerMinZ - margin;
+        int maxX = centerMinX + 15 + margin;
+        int maxZ = centerMinZ + 15 + margin;
+        if (!coversBox(minX, minZ, maxX, maxZ)) {
+            return true;
+        }
+        short[] s = samples;
+        for (int rz = minZ - originBlockZ; rz <= maxZ - originBlockZ; rz++) {
+            int row = rz * sizeX;
+            for (int rx = minX - originBlockX; rx <= maxX - originBlockX; rx++) {
+                int v = R16HeightTileLayer.normalizeSample(s[row + rx]);
+                if (v == NODATA || v <= 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     boolean mayHaveWaterInDisk(int x, int z, int radius, int border) {
         if (radius < 0 || border < 0) {
             return true;

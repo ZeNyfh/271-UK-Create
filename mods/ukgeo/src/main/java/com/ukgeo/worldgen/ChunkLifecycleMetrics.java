@@ -144,6 +144,9 @@ final class ChunkLifecycleMetrics {
     final LongAdder riverFiniteMaskCoordProbes = new LongAdder();
 
     final LongAdder surfaceDespikeNanos = new LongAdder();
+    final LongAdder beachPlanNanos = new LongAdder();
+    final LongAdder beachChunks = new LongAdder();
+    final LongAdder beachFieldChunks = new LongAdder();
     final LongAdder oceanFloorSlopeNanos = new LongAdder();
     final LongAdder oceanSlopeProbes = new LongAdder();
     final LongAdder oceanSlopeRefines = new LongAdder();
@@ -414,6 +417,9 @@ final class ChunkLifecycleMetrics {
         if (stats.riverFiniteMaskCoordProbes > 0) riverFiniteMaskCoordProbes.add(stats.riverFiniteMaskCoordProbes);
 
         if (stats.surfaceDespikeNanos > 0) surfaceDespikeNanos.add(stats.surfaceDespikeNanos);
+        if (stats.beachPlanNanos > 0) beachPlanNanos.add(stats.beachPlanNanos);
+        if (stats.beachChunks > 0) beachChunks.add(stats.beachChunks);
+        if (stats.beachFieldChunks > 0) beachFieldChunks.add(stats.beachFieldChunks);
         if (stats.oceanFloorSlopeNanos > 0) oceanFloorSlopeNanos.add(stats.oceanFloorSlopeNanos);
         if (stats.oceanSlopeProbes > 0) oceanSlopeProbes.add(stats.oceanSlopeProbes);
         if (stats.oceanSlopeRefines > 0) oceanSlopeRefines.add(stats.oceanSlopeRefines);
@@ -915,6 +921,9 @@ final class ChunkLifecycleMetrics {
           .append(",callerDebug=").append(riverFallbackCallerDebugOrSample.sum())
           .append("}");
         sb.append(" shore={despikeMs=").append(String.format("%.3f", millis(surfaceDespikeNanos.sum())))
+          .append(",beachMs=").append(String.format("%.3f", millis(beachPlanNanos.sum())))
+          .append(",beachChunks=").append(beachChunks.sum())
+          .append(",beachFieldChunks=").append(beachFieldChunks.sum())
           .append(",oceanMs=").append(String.format("%.3f", millis(oceanFloorSlopeNanos.sum())))
           .append(",oceanProbes=").append(oceanSlopeProbes.sum())
           .append(",oceanRefines=").append(oceanSlopeRefines.sum())
@@ -1125,6 +1134,9 @@ final class ChunkLifecycleMetrics {
         riverFiniteMaskCoordProbes.reset();
 
         surfaceDespikeNanos.reset();
+        beachPlanNanos.reset();
+        beachChunks.reset();
+        beachFieldChunks.reset();
         oceanFloorSlopeNanos.reset();
         oceanSlopeProbes.reset();
         oceanSlopeRefines.reset();
@@ -1362,6 +1374,9 @@ final class ChunkLifecycleMetrics {
         long riverFiniteMaskCoordProbes;
 
         long surfaceDespikeNanos;
+        long beachPlanNanos;
+        long beachChunks;
+        long beachFieldChunks;
         long oceanFloorSlopeNanos;
         long oceanSlopeProbes;
         long oceanSlopeRefines;

@@ -105,10 +105,34 @@ final class ChunkTerrainPlanner {
             }
         }
         int[] caveCornerSurfaceY = buildCaveCornerSurfaceY(surfaceGrid, gridSize);
+        long beachCheckStartNanos = detailed ? System.nanoTime() : 0L;
+        // Beach rules read the undespiked surface: despiking skips the grid rim, so only raw
+        // heights are identical in every chunk that samples a column.
+        int[] rawSurfaceGrid = generator.beachWaterMayExist(data, heightWindow, chunkMinX, chunkMinZ, chunkLakeWindow)
+            ? Arrays.copyOf(surfaceGrid, surfaceGrid.length)
+            : null;
+        long beachCheckNanos = detailed ? System.nanoTime() - beachCheckStartNanos : 0L;
         long despikeStartNanos = detailed ? System.nanoTime() : 0L;
         despikeShoreGrid(surfaceGrid, gridSize, generator.seaLevel());
         if (detailed) {
             waterStats.surfaceDespikeNanos += Math.max(0L, System.nanoTime() - despikeStartNanos);
+        }
+        boolean[] steepFlags = new boolean[CHUNK_SIZE * CHUNK_SIZE];
+        for (int index = 0; index < steepFlags.length; index++) {
+            int localZ = index / CHUNK_SIZE;
+            int localX = index - localZ * CHUNK_SIZE;
+            steepFlags[index] = isSteep(surfaceGrid, gridSize, localX + BORDER, localZ + BORDER);
+        }
+        long beachStartNanos = detailed ? System.nanoTime() : 0L;
+        int[] beachDepths = rawSurfaceGrid == null
+            ? null
+            : generator.planBeachSandDepths(lazyCombinedWaterField, chunkMinX, chunkMinZ, rawSurfaceGrid, steepFlags, waterStats);
+        if (detailed) {
+            waterStats.beachPlanNanos += beachCheckNanos + Math.max(0L, System.nanoTime() - beachStartNanos);
+            waterStats.beachChunks++;
+            if (rawSurfaceGrid != null) {
+                waterStats.beachFieldChunks++;
+            }
         }
         long surfaceElapsedNanos = System.nanoTime() - surfaceStartNanos;
         logTiming("ChunkTerrainPlanner.surfaceGrid", chunk, surfaceStartNanos);
@@ -118,7 +142,7 @@ final class ChunkTerrainPlanner {
         if (shouldParallelize(CHUNK_SIZE * CHUNK_SIZE, PARALLEL_COLUMN_THRESHOLD)) {
             forEachPlanningCell(CHUNK_SIZE * CHUNK_SIZE, PARALLEL_COLUMN_THRESHOLD, index -> {
                 ChunkLifecycleMetrics.WaterPlanStats localStats = detailed ? new ChunkLifecycleMetrics.WaterPlanStats() : null;
-                planColumn(generator, data, heightWindow, columns, surfaceGrid, gridSize, chunkMinX, chunkMinZ, minBuildY, maxBuildY, index, new UkGeoChunkGenerator.WaterShapeCache(lazyRiverSearchIndex, chunkLakeWindow, lazyCombinedWaterField, localStats));
+                planColumn(generator, data, heightWindow, columns, surfaceGrid, gridSize, chunkMinX, chunkMinZ, minBuildY, maxBuildY, steepFlags, beachDepths, index, new UkGeoChunkGenerator.WaterShapeCache(lazyRiverSearchIndex, chunkLakeWindow, lazyCombinedWaterField, localStats));
                 if (localStats != null) {
                     generator.perf.recordWaterPlanStats(localStats);
                 }
@@ -126,7 +150,7 @@ final class ChunkTerrainPlanner {
         } else {
             UkGeoChunkGenerator.WaterShapeCache waterShapeCache = new UkGeoChunkGenerator.WaterShapeCache(lazyRiverSearchIndex, chunkLakeWindow, lazyCombinedWaterField, waterStats);
             for (int index = 0; index < CHUNK_SIZE * CHUNK_SIZE; index++) {
-                planColumn(generator, data, heightWindow, columns, surfaceGrid, gridSize, chunkMinX, chunkMinZ, minBuildY, maxBuildY, index, waterShapeCache);
+                planColumn(generator, data, heightWindow, columns, surfaceGrid, gridSize, chunkMinX, chunkMinZ, minBuildY, maxBuildY, steepFlags, beachDepths, index, waterShapeCache);
             }
         }
         long waterElapsedNanos = System.nanoTime() - waterStartNanos;
@@ -201,6 +225,8 @@ final class ChunkTerrainPlanner {
         int chunkMinZ,
         int minBuildY,
         int maxBuildY,
+        boolean[] steepFlags,
+        int[] beachDepths,
         int index,
         UkGeoChunkGenerator.WaterShapeCache waterShapeCache
     ) {
@@ -210,8 +236,8 @@ final class ChunkTerrainPlanner {
         int worldZ = chunkMinZ + localZ;
         int surfaceY = surfaceGrid[(localZ + BORDER) * gridSize + (localX + BORDER)];
         boolean hasHeightData = generator.hasHeightData(data, heightWindow, worldX, worldZ);
-        boolean steep = isSteep(surfaceGrid, gridSize, localX + BORDER, localZ + BORDER);
-        boolean coastalBeach = isCoastalBeach(surfaceGrid, gridSize, localX + BORDER, localZ + BORDER, generator.seaLevel());
+        boolean steep = steepFlags[index];
+        int beachSandDepth = beachDepths == null ? 0 : beachDepths[index];
         int vegetationClass = hasHeightData ? generator.sampleVegetationClass(data, worldX, worldZ) : 0;
         UkGeoChunkGenerator.RiverShape river = hasHeightData || generator.mayCarryOceanChannel(data, heightWindow, worldX, worldZ)
             ? generator.computeSurfaceWaterShape(data, heightWindow, worldX, worldZ, surfaceY, minBuildY, vegetationClass, waterShapeCache)
@@ -225,7 +251,7 @@ final class ChunkTerrainPlanner {
         );
         BlockState surfaceRock = hasHeightData ? generator.sampleSurfaceRock(data, worldX, worldZ, terrainTop) : generator.defaultBaseRock(terrainTop);
         BlockState exposedSurfaceRock = exposedSurfaceRock(worldX, worldZ, surfaceRock);
-        columns[index] = new ColumnPlan(top, terrainTop, columnTop, steep, coastalBeach, river, vegetationClass, surfaceRock, exposedSurfaceRock, hasHeightData);
+        columns[index] = new ColumnPlan(top, terrainTop, columnTop, steep, beachSandDepth, river, vegetationClass, surfaceRock, exposedSurfaceRock, hasHeightData);
     }
 
     private static boolean shouldParallelize(int cells, int threshold) {
@@ -1542,7 +1568,7 @@ final class ChunkTerrainPlanner {
                 raisedTop,
                 columnTop,
                 column.steep(),
-                column.coastalBeach(),
+                column.beachSandDepth(),
                 raisedRiver,
                 column.vegetationClass(),
                 column.surfaceRock(),
@@ -1579,7 +1605,7 @@ final class ChunkTerrainPlanner {
                 raisedTop,
                 columnTop,
                 column.steep(),
-                column.coastalBeach(),
+                column.beachSandDepth(),
                 raisedRiver,
                 column.vegetationClass(),
                 column.surfaceRock(),
@@ -1700,7 +1726,7 @@ final class ChunkTerrainPlanner {
                 target,
                 columnTop,
                 column.steep(),
-                column.coastalBeach(),
+                column.beachSandDepth(),
                 carved,
                 column.vegetationClass(),
                 column.surfaceRock(),
@@ -1871,7 +1897,7 @@ final class ChunkTerrainPlanner {
                 newBed,
                 columnTop,
                 column.steep(),
-                column.coastalBeach(),
+                column.beachSandDepth(),
                 shaped,
                 column.vegetationClass(),
                 column.surfaceRock(),
@@ -1908,7 +1934,7 @@ final class ChunkTerrainPlanner {
             newBed,
             columnTop,
             column.steep(),
-            column.coastalBeach(),
+            column.beachSandDepth(),
             shaped,
             column.vegetationClass(),
             column.surfaceRock(),
@@ -1951,7 +1977,7 @@ final class ChunkTerrainPlanner {
             column.steep(),
             column.river(),
             column.originalSurfaceY(),
-            column.coastalBeach(),
+            column.beachSandDepth(),
             column.vegetationClass(),
             seaLevelY
         );
@@ -2025,28 +2051,6 @@ final class ChunkTerrainPlanner {
         return max - min >= 6;
     }
 
-    private static boolean isCoastalBeach(int[] surfaceGrid, int gridSize, int gx, int gz, int seaLevelY) {
-        int surfaceY = surfaceGrid[gz * gridSize + gx];
-        if (surfaceY < seaLevelY || surfaceY > seaLevelY + 2) {
-            return false;
-        }
-        int radius = 3;
-        int radiusSquared = radius * radius;
-        for (int dz = -radius; dz <= radius; dz++) {
-            for (int dx = -radius; dx <= radius; dx++) {
-                int nx = gx + dx;
-                int nz = gz + dz;
-                if (nx < 0 || nz < 0 || nx >= gridSize || nz >= gridSize || dx * dx + dz * dz > radiusSquared) {
-                    continue;
-                }
-                if (surfaceGrid[nz * gridSize + nx] < seaLevelY) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
     private static double smoothstep(double value) {
         double t = Math.clamp(value, 0.0, 1.0);
         return t * t * (3.0 - 2.0 * t);
@@ -2076,7 +2080,7 @@ final class ChunkTerrainPlanner {
         BlockState exposedSurfaceRock = column.exposedSurfaceRock();
         boolean steep = column.steep();
         int originalSurfaceY = column.originalSurfaceY();
-        boolean coastalBeach = column.coastalBeach();
+        int beachSandDepth = column.beachSandDepth();
         int vegetationClass = column.vegetationClass();
 
         setBlock(chunk, cursor, sectionCache, sectionCursor, localX, minBuildY, localZ, Blocks.BEDROCK.defaultBlockState());
@@ -2123,7 +2127,7 @@ final class ChunkTerrainPlanner {
                 setBlock(chunk, cursor, sectionCache, sectionCursor, localX, y, localZ, Blocks.LAVA.defaultBlockState());
                 continue;
             }
-            BlockState state = columnStateFor(y, terrainTop, minBuildY, surfaceRock, exposedSurfaceRock, steep, river, originalSurfaceY, coastalBeach, vegetationClass, seaLevelY);
+            BlockState state = columnStateFor(y, terrainTop, minBuildY, surfaceRock, exposedSurfaceRock, steep, river, originalSurfaceY, beachSandDepth, vegetationClass, seaLevelY);
             setBlock(chunk, cursor, sectionCache, sectionCursor, localX, y, localZ, state);
         }
     }
@@ -2153,7 +2157,7 @@ final class ChunkTerrainPlanner {
         int vegetationClass,
         int seaLevelY
     ) {
-        BlockState planned = columnStateFor(y, column.terrainTop(), minBuildY, surfaceRock, column.exposedSurfaceRock(), steep, river, originalSurfaceY, column.coastalBeach(), vegetationClass, seaLevelY);
+        BlockState planned = columnStateFor(y, column.terrainTop(), minBuildY, surfaceRock, column.exposedSurfaceRock(), steep, river, originalSurfaceY, column.beachSandDepth(), vegetationClass, seaLevelY);
         if (!planned.isAir()) {
             return planned;
         }
@@ -2280,7 +2284,7 @@ final class ChunkTerrainPlanner {
         boolean steep,
         UkGeoChunkGenerator.RiverShape river,
         int originalSurfaceY,
-        boolean coastalBeach,
+        int beachSandDepth,
         int vegetationClass,
         int seaLevelY
     ) {
@@ -2296,7 +2300,10 @@ final class ChunkTerrainPlanner {
         if (river.hasWater() && y >= surfaceY - 1 && y < river.waterSurfaceY()) {
             return river.floorMaterial();
         }
-        if (!river.hasWater() && (originalSurfaceY < seaLevelY || coastalBeach) && surfaceY <= seaLevelY + 2 && y >= surfaceY - 2) {
+        if (!river.hasWater() && originalSurfaceY < seaLevelY && surfaceY <= seaLevelY + 2 && y >= surfaceY - 2) {
+            return Blocks.SAND.defaultBlockState();
+        }
+        if (!river.hasWater() && beachSandDepth > 0 && y > surfaceY - beachSandDepth) {
             return Blocks.SAND.defaultBlockState();
         }
         if (steep && y == surfaceY) {
@@ -2469,13 +2476,16 @@ final class ChunkTerrainPlanner {
         int terrainTop,
         int columnTop,
         boolean steep,
-        boolean coastalBeach,
+        int beachSandDepth,
         UkGeoChunkGenerator.RiverShape river,
         int vegetationClass,
         BlockState surfaceRock,
         BlockState exposedSurfaceRock,
         boolean hasHeightData
     ) {
+        boolean coastalBeach() {
+            return beachSandDepth > 0;
+        }
     }
 
     record OrePlacement(int localX, int y, int localZ, BlockState state) {

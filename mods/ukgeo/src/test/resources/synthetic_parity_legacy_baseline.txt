@@ -4,9 +4,9 @@ river_sentinel_255|[0, -6] full=b3a439c25f63 plan=8b9ca1224eb8 biome=4d637a2b181
 river_missing_width|[1, -6] full=a82ddaaa0891 plan=5960cbae73e1 biome=e890447e6e97 block=9de51cae406e air=151019 water=0 lava=0 fluidBound=0
 river_missing_tile_fallback|[-2, -9] full=d713aa085736 plan=560c7f09e997 biome=0acfea5e0415 block=2ed5dfff8d1f air=150686 water=240 lava=0 fluidBound=240
 lake_core|[-8, 2] full=9284bd929fb6 plan=ef117d67f32d biome=4eafafc2318a block=9f954d71e534 air=145408 water=3072 lava=0 fluidBound=916
-lake_edge|[-6, 2] full=c4ab893310b9 plan=9efc94240802 biome=4eafafc2318a block=573caf163422 air=149690 water=835 lava=0 fluidBound=442
+lake_edge|[-6, 2] full=ea3d7ed50f86 plan=008b1ad64109 biome=4eafafc2318a block=68b4af4e9e7f air=149690 water=835 lava=0 fluidBound=442
 lake_artifact_corridor|[0, 7] full=ce948e21f30d plan=50e0a6fa9f7b biome=645c2dc271e3 block=cf49dd8015e5 air=146084 water=400 lava=0 fluidBound=178
-coast_transition|[10, -4] full=58f4706d0e37 plan=970617e4ffa5 biome=984f4b8b782a block=b09014a9e05d air=146554 water=0 lava=0 fluidBound=0
+coast_transition|[10, -4] full=d17558e065af plan=dbeac746ac54 biome=984f4b8b782a block=1ce8d8694127 air=146554 water=0 lava=0 fluidBound=0
 offshore_ocean|[12, -4] full=e1fc4a613341 plan=f67c1eb4a0aa biome=b8c41ad4d54b block=b239cbbbb97c air=147200 water=4640 lava=0 fluidBound=1294
 mountain_peak|[-12, -12] full=56278f780909 plan=c0dcb024e652 biome=320dc155fe0d block=a2703fd70c63 air=108375 water=0 lava=0 fluidBound=0
 woodland_edge|[-4, 8] full=44c01c7d88d1 plan=a8e6b4703c24 biome=670d2b9de39a block=a79b10accbb0 air=148822 water=0 lava=0 fluidBound=0
