@@ -1,0 +1,384 @@
+package com.ukgeo.worldgen;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import com.ukgeo.worldgen.RiverOceanNodataRegressionTest.Col;
+import com.ukgeo.worldgen.RiverOceanNodataRegressionTest.Harness;
+import com.ukgeo.worldgen.RiverProfileAndLakeIntersectionTest.SyntheticGrid;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import net.minecraft.SharedConstants;
+import net.minecraft.server.Bootstrap;
+import net.neoforged.fml.loading.LoadingModList;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * WG3.3: river channel geometry (bowl cross-section, centre depth, width) must survive where the
+ * river raster overlaps represented ocean (in-bounds NODATA / negative bathymetry), while the water
+ * surface still meets sea level and the open ocean floor stays owned by the ocean terrain system.
+ */
+class RiverChannelOceanRegressionTest {
+    private static final int SEA = 64;
+
+    @TempDir
+    Path temp;
+
+    @BeforeAll
+    static void bootstrapMinecraft() {
+        if (LoadingModList.get() == null) {
+            LoadingModList.of(List.of(), List.of(), List.of(), List.of(), Map.of());
+        }
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+    }
+
+    @Test
+    void validOnlyRiverIsUnaffectedByChannelEdgeMetric() throws Exception {
+        SyntheticGrid g = new SyntheticGrid(0, 0, 128, 128, 64, 4);
+        g.fillHeightMetres(20.0);
+        g.stampStraightRiverZ(64, 8, 120, 5, 4, 201, SEA);
+        keepTilesValid(g);
+        Harness h = new Harness(g.writeTo(temp.resolve("valid_only")));
+        for (int z = 40; z <= 88; z += 8) {
+            for (int x = 56; x <= 72; x++) {
+                UkGeoChunkGenerator.CombinedWaterField f = h.rig.generator().debugCombinedWaterField(h.rig.runtimeData(), x, z);
+                int li = f.localIndex(x, z);
+                assertFalse(f.isOceanChannel(li));
+                assertEquals(f.shoreOrBankDistance(li), f.channelEdgeDistance(li), 0.0f, "Inland channel metric must equal dry-shore distance at (" + x + "," + z + ")");
+            }
+            assertBowl(h, true, z, 64, 5, "valid-only z=" + z);
+        }
+    }
+
+    @Test
+    void riverIntoInBoundsNodataKeepsInlandDepthJustAfterTheCoast() throws Exception {
+        SyntheticGrid g = new SyntheticGrid(0, 0, 128, 128, 64, 4);
+        g.fillHeightMetres(20.0);
+        fillOceanNodata(g, 0, 127, 64, 127);
+        fillLandBox(g, 0, 10, 116, 127, 16.0);
+        fillLandBox(g, 117, 127, 116, 127, 16.0);
+        g.stampStraightRiverZ(64, 8, 104, 5, 4, 202, SEA);
+        keepTilesValid(g);
+        Harness h = new Harness(g.writeTo(temp.resolve("into_nodata")));
+
+        int inland = centreDepth(h, true, 36, 64);
+        int justBefore = centreDepth(h, true, 62, 64);
+        int justAfter = centreDepth(h, true, 67, 64);
+        int further = centreDepth(h, true, 80, 64);
+        assertTrue(inland >= 3, "Inland reference channel must have a real bowl, depth=" + inland);
+        assertTrue(justBefore >= inland - 1, "Channel must not shoal before the coast: inland=" + inland + " before=" + justBefore);
+        assertTrue(justAfter >= inland - 1, "Channel must keep most of its depth just after NODATA: inland=" + inland + " after=" + justAfter);
+        assertTrue(further >= inland - 1, "Channel over ocean keeps its bowl: inland=" + inland + " further=" + further);
+        for (int z : new int[]{36, 62, 67, 80, 96}) {
+            assertBowl(h, true, z, 64, 5, "into-nodata z=" + z);
+        }
+        assertCentreline(h, true, 64, 30, 112, "into-nodata");
+    }
+
+    @Test
+    void riverCrossingNegativeBathymetryKeepsBowlAndHeightStates() throws Exception {
+        SyntheticGrid g = new SyntheticGrid(0, 0, 128, 128, 64, 4);
+        g.fillHeightMetres(20.0);
+        for (int z = 64; z < 96; z++) {
+            for (int x = 0; x < 128; x++) {
+                setRawDm(g, x, z, (short) (-10 - (z - 64) * 2));
+            }
+        }
+        fillOceanNodata(g, 0, 127, 96, 127);
+        fillLandBox(g, 0, 10, 116, 127, 16.0);
+        g.stampStraightRiverZ(64, 8, 110, 5, 4, 203, SEA);
+        keepTilesValid(g);
+        Harness h = new Harness(g.writeTo(temp.resolve("neg_bathy")));
+        assertEquals(R16HeightTileLayer.HeightSampleState.NEGATIVE_BATHY, h.col(64, 72).hState());
+        assertEquals(R16HeightTileLayer.HeightSampleState.NODATA, h.col(64, 100).hState());
+        int inland = centreDepth(h, true, 36, 64);
+        for (int z : new int[]{68, 76, 88, 100}) {
+            assertBowl(h, true, z, 64, 5, "neg-bathy z=" + z);
+            assertTrue(centreDepth(h, true, z, 64) >= inland - 1, "Negative bathymetry must not shoal the channel at z=" + z);
+        }
+        assertCentreline(h, true, 64, 30, 116, "neg-bathy");
+    }
+
+    @Test
+    void channelExtendedIntoOceanMergesIntoOceanFloorWithoutSill() throws Exception {
+        SyntheticGrid g = new SyntheticGrid(0, 0, 128, 128, 64, 4);
+        g.fillHeightMetres(20.0);
+        fillOceanNodata(g, 0, 127, 48, 127);
+        fillLandBox(g, 0, 8, 120, 127, 16.0);
+        g.stampStraightRiverZ(64, 4, 80, 5, 4, 204, SEA);
+        keepTilesValid(g);
+        Harness h = new Harness(g.writeTo(temp.resolve("extended")));
+        for (int z : new int[]{56, 64, 72}) {
+            assertBowl(h, true, z, 64, 5, "extended z=" + z);
+        }
+        assertCentreline(h, true, 64, 24, 90, "extended");
+        for (int z = 92; z <= 110; z++) {
+            Col c = h.col(64, z);
+            assertEquals(c.origTop(), c.terrainTop(), "Open ocean past the channel end keeps the ocean floor at z=" + z);
+        }
+    }
+
+    @Test
+    void angledEntryKeepsBowlAcrossTheCoast() throws Exception {
+        SyntheticGrid g = new SyntheticGrid(0, 0, 128, 128, 64, 4);
+        g.fillHeightMetres(20.0);
+        for (int z = 0; z < 128; z++) {
+            for (int x = 0; x < 128; x++) {
+                if (x + z >= 128) {
+                    setRawDm(g, x, z, R16HeightTileLayer.NODATA);
+                }
+            }
+        }
+        fillLandBox(g, 120, 127, 120, 127, 15.0);
+        g.stampLineRiver(16, 16, 104, 104, 5, 4, 205, SEA);
+        keepTilesValid(g);
+        Harness h = new Harness(g.writeTo(temp.resolve("angled")));
+        int inland = h.col(40, 40).origTop() - 0;
+        int inlandDepth = SEA - h.col(40, 40).terrainTop();
+        assertTrue(inlandDepth >= 3, "Inland diagonal reference must be a real channel, depth=" + inlandDepth + " orig=" + inland);
+        for (int i = 44; i <= 96; i++) {
+            Col c = h.col(i, i);
+            assertEquals(SEA, c.plannedWaterY(), "Continuous water on diagonal at " + i);
+            assertTrue(SEA - c.terrainTop() >= inlandDepth - 1, "Diagonal centre keeps depth at " + i + ": top=" + c.terrainTop());
+            assertTrue(c.terrainTop() <= c.origTop(), "No raised bed on diagonal at " + i);
+        }
+        for (int centre : new int[]{56, 66, 76}) {
+            int prev = Integer.MIN_VALUE;
+            int edgeTop = h.col(centre - 3, centre + 3).terrainTop();
+            Col centreCol = h.col(centre, centre);
+            if (centreCol.terrainTop() < centreCol.origTop() || centreCol.hState() == R16HeightTileLayer.HeightSampleState.VALID) {
+                assertTrue(centreCol.terrainTop() < edgeTop, "Diagonal cross-section centre deeper than edge at " + centre);
+            }
+            for (int k = -3; k <= 0; k++) {
+                Col c = h.col(centre + k, centre - k);
+                if (prev != Integer.MIN_VALUE && (c.terrainTop() < c.origTop() || c.hState() == R16HeightTileLayer.HeightSampleState.VALID)) {
+                    assertTrue(c.terrainTop() <= prev, "No raised underwater bank across diagonal at " + centre + " k=" + k);
+                }
+                prev = c.terrainTop();
+            }
+        }
+    }
+
+    @Test
+    void broadEstuaryReachesFullDepthAndStaysContinuous() throws Exception {
+        SyntheticGrid g = new SyntheticGrid(0, 0, 128, 128, 64, 4);
+        g.fillHeightMetres(18.0);
+        fillOceanNodata(g, 0, 127, 64, 127);
+        fillLandBox(g, 0, 6, 120, 127, 14.0);
+        fillLandBox(g, 121, 127, 120, 127, 14.0);
+        g.stampStraightRiverZ(64, 8, 110, 14, 6, 206, SEA);
+        keepTilesValid(g);
+        Harness h = new Harness(g.writeTo(temp.resolve("broad")));
+        int inland = centreDepth(h, true, 40, 64);
+        assertTrue(inland >= 5, "Broad estuary must be deep inland, depth=" + inland);
+        for (int z : new int[]{40, 60, 68, 80}) {
+            assertBowl(h, true, z, 64, 14, "broad z=" + z);
+            assertTrue(centreDepth(h, true, z, 64) >= inland - 1, "Broad estuary keeps depth at z=" + z);
+        }
+        assertCentreline(h, true, 64, 30, 108, "broad");
+    }
+
+    @Test
+    void narrowMouthHasNoDryGapOrSill() throws Exception {
+        SyntheticGrid g = new SyntheticGrid(0, 0, 128, 128, 64, 4);
+        g.fillHeightMetres(16.0);
+        fillOceanNodata(g, 0, 127, 64, 127);
+        fillLandBox(g, 0, 10, 116, 127, 14.0);
+        g.stampStraightRiverZ(64, 8, 80, 1, 2, 207, SEA);
+        keepTilesValid(g);
+        Harness h = new Harness(g.writeTo(temp.resolve("narrow")));
+        for (int z = 40; z <= 84; z++) {
+            Col c = h.col(64, z);
+            assertEquals(SEA, c.plannedWaterY(), "Narrow mouth water continuous at z=" + z);
+            assertTrue(c.terrainTop() <= 62, "Narrow mouth has no shoal or dry gap at z=" + z + ", top=" + c.terrainTop());
+            assertTrue(c.terrainTop() <= c.origTop() || c.hState() == R16HeightTileLayer.HeightSampleState.VALID, "No raised bed at z=" + z);
+        }
+        assertCentreline(h, true, 64, 40, 100, "narrow");
+    }
+
+    @Test
+    void riverParallelToCoastStraddlingTheShorelineHasNoInternalBank() throws Exception {
+        SyntheticGrid g = new SyntheticGrid(0, 0, 128, 128, 64, 4);
+        g.fillHeightMetres(20.0);
+        fillOceanNodata(g, 0, 127, 64, 127);
+        fillLandBox(g, 0, 10, 116, 127, 16.0);
+        g.stampStraightRiverX(8, 120, 64, 5, 4, 208, SEA);
+        keepTilesValid(g);
+        Harness h = new Harness(g.writeTo(temp.resolve("parallel")));
+        for (int x : new int[]{40, 56, 72}) {
+            assertBowl(h, false, x, 64, 5, "parallel x=" + x);
+        }
+        for (int x = 24; x <= 104; x++) {
+            Col landward = h.col(x, 62);
+            Col seaward = h.col(x, 66);
+            assertTrue(Math.abs(landward.terrainTop() - seaward.terrainTop()) <= 1, "Channel straddling the shoreline must be symmetric at x=" + x);
+        }
+    }
+
+    @Test
+    void channelCrossingChunkAndTileSeamsIsOrderIndependent() throws Exception {
+        SyntheticGrid g = new SyntheticGrid(0, 0, 192, 128, 64, 4);
+        g.fillHeightMetres(20.0);
+        fillOceanNodata(g, 64, 191, 0, 127);
+        fillLandBox(g, 180, 191, 0, 127, 16.0);
+        g.stampStraightRiverX(8, 150, 64, 6, 5, 209, SEA);
+        keepTilesValid(g);
+        Path dir = g.writeTo(temp.resolve("seams"));
+        Harness forward = new Harness(dir);
+        Harness reverse = new Harness(dir);
+        for (int cx = 1; cx <= 8; cx++) {
+            for (int cz = 2; cz <= 5; cz++) {
+                forward.ensureChunk(cx, cz);
+            }
+        }
+        for (int cx = 8; cx >= 1; cx--) {
+            for (int cz = 5; cz >= 2; cz--) {
+                reverse.ensureChunk(cx, cz);
+            }
+        }
+        for (int z = 48; z <= 80; z++) {
+            for (int x = 24; x <= 136; x++) {
+                Col cf = forward.col(x, z);
+                Col cr = reverse.col(x, z);
+                assertEquals(cf.terrainTop(), cr.terrainTop(), "Chunk-order terrainTop mismatch at (" + x + "," + z + ")");
+                assertEquals(cf.plannedWaterY(), cr.plannedWaterY(), "Chunk-order water mismatch at (" + x + "," + z + ")");
+            }
+        }
+        for (int x : new int[]{56, 63, 64, 65, 80, 127, 128}) {
+            assertBowl(forward, false, x, 64, 6, "seam x=" + x);
+        }
+        assertCentreline(forward, false, 64, 24, 150, "seam");
+    }
+
+    @Test
+    void differentBakedWaterElevationsMeetSeaLevelWithoutLosingTheBowl() throws Exception {
+        for (int baked : new int[]{68, 62}) {
+            SyntheticGrid g = new SyntheticGrid(0, 0, 128, 128, 64, 4);
+            g.fillHeightMetres(baked > SEA ? 25.0 : 10.0);
+            fillOceanNodata(g, 0, 127, 72, 127);
+            fillLandBox(g, 0, 10, 116, 127, 16.0);
+            g.stampStraightRiverZ(64, 8, 108, 5, 4, 210 + baked, baked);
+            keepTilesValid(g);
+            Harness h = new Harness(g.writeTo(temp.resolve("baked_" + baked)));
+            int prevW = h.col(64, 40).plannedWaterY();
+            for (int z = 41; z <= 100; z++) {
+                Col c = h.col(64, z);
+                assertTrue(Math.abs(c.plannedWaterY() - prevW) <= 1, "Water meets sea level smoothly at z=" + z + " baked=" + baked);
+                prevW = c.plannedWaterY();
+                assertTrue(c.plannedWaterY() - c.terrainTop() >= 3, "Centre keeps bowl depth through the mouth at z=" + z + " baked=" + baked);
+            }
+            assertEquals(SEA, h.col(64, 80).plannedWaterY());
+            assertCentreline(h, true, 64, 40, 104, "baked=" + baked);
+        }
+    }
+
+    /** Cross-section through the channel: wet, centre deeper than edges, no raised internal bank. */
+    private static void assertBowl(Harness h, boolean alongX, int fixed, int centre, int hw, String label) {
+        int[] tops = new int[2 * hw + 1];
+        boolean[] shapedByChannel = new boolean[2 * hw + 1];
+        for (int k = -hw; k <= hw; k++) {
+            Col c = alongX ? h.col(centre + k, fixed) : h.col(fixed, centre + k);
+            assertTrue(c.plannedWaterY() > c.terrainTop(), label + ": dry cell inside channel at offset " + k);
+            assertTrue(c.hState() == R16HeightTileLayer.HeightSampleState.VALID || c.terrainTop() <= c.origTop(), label + ": raised ocean floor at offset " + k);
+            tops[k + hw] = c.terrainTop();
+            shapedByChannel[k + hw] = c.hState() == R16HeightTileLayer.HeightSampleState.VALID || c.terrainTop() < c.origTop();
+        }
+        int centreTop = tops[hw];
+        Col centreCol = alongX ? h.col(centre, fixed) : h.col(fixed, centre);
+        if (hw > 1 && centreTop < centreCol.origTop()) {
+            // Where the existing ocean floor is already deeper than the bowl it owns the bed (flat section).
+            assertTrue(centreTop < tops[0] || centreTop < tops[2 * hw], label + ": centre not deeper than edges " + java.util.Arrays.toString(tops));
+        }
+        for (int k = 1; k <= hw; k++) {
+            // Plain ocean floor (not carved by the channel) keeps the ocean system's own bathymetry.
+            if (shapedByChannel[hw + k - 1]) {
+                assertTrue(tops[hw + k] >= tops[hw + k - 1], label + ": raised internal bank east/south " + java.util.Arrays.toString(tops));
+            }
+            if (shapedByChannel[hw - k + 1]) {
+                assertTrue(tops[hw - k] >= tops[hw - k + 1], label + ": raised internal bank west/north " + java.util.Arrays.toString(tops));
+            }
+        }
+    }
+
+    private static int centreDepth(Harness h, boolean alongX, int fixed, int centre) {
+        Col c = alongX ? h.col(centre, fixed) : h.col(fixed, centre);
+        return c.plannedWaterY() - c.terrainTop();
+    }
+
+    /** Along-flow centreline: continuous water, no sill, no vertical steps. */
+    private static void assertCentreline(Harness h, boolean flowAlongZ, int centre, int from, int to, String label) {
+        int prevTop = Integer.MIN_VALUE;
+        int prevPrevTop = Integer.MIN_VALUE;
+        boolean prevShaped = true;
+        for (int t = from; t <= to; t++) {
+            Col c = flowAlongZ ? h.col(centre, t) : h.col(t, centre);
+            assertTrue(c.plannedWaterY() > c.terrainTop(), label + ": dry centreline at " + t);
+            boolean shaped = c.hState() == R16HeightTileLayer.HeightSampleState.VALID || c.terrainTop() < c.origTop();
+            if (!shaped && !prevShaped) {
+                // Both cells are plain ocean floor owned by the ocean bathymetry system.
+                prevPrevTop = Integer.MIN_VALUE;
+                prevTop = c.terrainTop();
+                continue;
+            }
+            prevShaped = shaped;
+            if (prevTop != Integer.MIN_VALUE) {
+                assertTrue(Math.abs(c.terrainTop() - prevTop) <= 2, label + ": vertical step on centreline at " + t + " (" + prevTop + " -> " + c.terrainTop() + ")");
+            }
+            if (prevPrevTop != Integer.MIN_VALUE) {
+                assertFalse(prevTop > prevPrevTop && prevTop > c.terrainTop() && prevTop - Math.min(prevPrevTop, c.terrainTop()) >= 2,
+                    label + ": sill on centreline at " + (t - 1));
+            }
+            prevPrevTop = prevTop;
+            prevTop = c.terrainTop();
+        }
+    }
+
+    /** An all-NODATA tile loads as EMPTY_TILE (never ocean); keep a tiny far-corner islet so it stays represented ocean. */
+    private static void keepTilesValid(SyntheticGrid g) {
+        for (int tz = 0; tz < g.depth / g.tileSize; tz++) {
+            for (int tx = 0; tx < g.width / g.tileSize; tx++) {
+                int x0 = g.minX + tx * g.tileSize + (tx % 2 == 0 ? 0 : g.tileSize - 4);
+                int z0 = g.minZ + tz * g.tileSize + (tz % 2 == 0 ? 0 : g.tileSize - 4);
+                boolean anyData = false;
+                for (int z = tz * g.tileSize; z < (tz + 1) * g.tileSize && !anyData; z++) {
+                    for (int x = tx * g.tileSize; x < (tx + 1) * g.tileSize; x++) {
+                        if (g.heightDm[z * g.width + x] != R16HeightTileLayer.NODATA) {
+                            anyData = true;
+                            break;
+                        }
+                    }
+                }
+                if (!anyData) {
+                    fillLandBox(g, x0, x0 + 3, z0, z0 + 3, 12.0);
+                }
+            }
+        }
+    }
+
+    private static void fillOceanNodata(SyntheticGrid g, int x0, int x1, int z0, int z1) {
+        for (int z = z0; z <= z1; z++) {
+            for (int x = x0; x <= x1; x++) {
+                setRawDm(g, x, z, R16HeightTileLayer.NODATA);
+            }
+        }
+    }
+
+    private static void fillLandBox(SyntheticGrid g, int x0, int x1, int z0, int z1, double metres) {
+        for (int z = z0; z <= z1; z++) {
+            for (int x = x0; x <= x1; x++) {
+                g.setHeightMetres(x, z, metres);
+            }
+        }
+    }
+
+    private static void setRawDm(SyntheticGrid g, int wx, int wz, short raw) {
+        int gx = wx - g.minX;
+        int gz = wz - g.minZ;
+        if (gx >= 0 && gx < g.width && gz >= 0 && gz < g.depth) {
+            g.heightDm[gz * g.width + gx] = raw;
+        }
+    }
+}

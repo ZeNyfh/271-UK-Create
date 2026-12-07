@@ -97,6 +97,24 @@ final class BenchmarkWorkloads {
         new NamedChunk("cave_heavy_west_highlands", "cave_heavy", -1125, -2188)
     );
 
+    /** WG3.3/WG3.4 river-mouth, estuary and coastline workload: 6x6 chunks around each diagnostic site. */
+    static final List<NamedChunk> ESTUARY_WORKLOAD = estuaryWorkload();
+
+    private static List<NamedChunk> estuaryWorkload() {
+        int[][] sites = {{-1895, -2623}, {2023, -5497}, {6252, 12318}, {-7748, 11206}, {14588, 3718}};
+        List<NamedChunk> chunks = new java.util.ArrayList<>();
+        for (int[] site : sites) {
+            int cx0 = Math.floorDiv(site[0], 16) - 3;
+            int cz0 = Math.floorDiv(site[1], 16) - 3;
+            for (int dz = 0; dz < 6; dz++) {
+                for (int dx = 0; dx < 6; dx++) {
+                    chunks.add(new NamedChunk("estuary_" + site[0] + "_" + site[1], "water_estuary", cx0 + dx, cz0 + dz));
+                }
+            }
+        }
+        return List.copyOf(chunks);
+    }
+
     record GeneratorRig(
         Registry<Biome> biomeRegistry,
         UkGeoVegetationBiomeSource biomeSource,

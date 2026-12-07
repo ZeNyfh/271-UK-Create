@@ -126,7 +126,9 @@ class BenchmarkFixtureTest {
         if (!overrideRoot.isEmpty()) {
             dataset = Path.of(overrideRoot);
             assertTrue(Files.isDirectory(dataset), "ukgeo.benchmarkDataRoot missing: " + dataset);
-            workload = BenchmarkWorkloads.GB_WORKLOAD;
+            workload = "estuary".equals(System.getProperty("ukgeo.benchmarkWorkload"))
+                ? BenchmarkWorkloads.ESTUARY_WORKLOAD
+                : BenchmarkWorkloads.GB_WORKLOAD;
             datasetLabel = dataset.toString();
         } else {
             dataset = BenchmarkWorkloads.buildSyntheticFullStackDataset(temp.resolve("bench_synthetic_uk_data"));
@@ -146,7 +148,8 @@ class BenchmarkFixtureTest {
         // Warmup pass
         runBenchmarkPass("warmup", dataset, workload, true);
         // Three scored cold-cache passes (fresh GeneratorRig per pass)
-        for (int r = 1; r <= 3; r++) {
+        int coldRepeats = Integer.getInteger("ukgeo.benchmarkColdRepeats", 3);
+        for (int r = 1; r <= coldRepeats; r++) {
             runBenchmarkPass("cold-rig-repeat-" + r, dataset, workload, true);
         }
         // Three scored warm-cache passes (single reused GeneratorRig, reset metrics between passes)

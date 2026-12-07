@@ -60,8 +60,9 @@ class RiverOceanNodataRegressionTest {
                 assertEquals(R16HeightTileLayer.HeightSampleState.NODATA, c.hState);
                 assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, c.fieldKind, "Expected KIND_OCEAN in NODATA at z=" + z);
                 assertFalse(c.hasHeightData, "Ocean NODATA column must have hasHeightData=false");
-                assertFalse(c.rs.hasWater(), "Ocean NODATA column must not use river DEM carving");
-                assertEquals(c.origTop, c.terrainTop, "Ocean floor must remain owned by ocean terrain system");
+                // WG3.3: the river raster continues over ocean, so the channel may only cut below the ocean floor.
+                assertTrue(c.terrainTop <= c.origTop, "Channel over ocean must never raise the ocean floor at z=" + z);
+                assertTrue(c.terrainTop < 62, "Channel centreline over ocean keeps its bowl depth at z=" + z + ", top=" + c.terrainTop);
                 assertEquals(64, c.plannedWaterY, "Ocean column must fill to seaLevel=64");
             }
         }
@@ -205,7 +206,7 @@ class RiverOceanNodataRegressionTest {
             if (z >= 52 && z <= 75) {
                 assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, c.fieldKind);
                 assertFalse(c.hasHeightData);
-                assertEquals(c.origTop, c.terrainTop);
+                assertTrue(c.terrainTop <= c.origTop, "Channel over NODATA inlet must not raise the ocean floor at z=" + z);
             } else {
                 assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_RIVER, c.fieldKind);
                 assertTrue(c.hasHeightData);
@@ -369,10 +370,15 @@ class RiverOceanNodataRegressionTest {
             assertEquals(64, ChunkTerrainPlanner.plannedWaterSurfaceY(col, 64), "Continuous Y=64 water at (x=" + x + ", z=12318)");
             assertTrue(col.terrainTop() <= col.originalSurfaceY(), "No raised bed at (x=" + x + ", z=12318)");
         }
+        int prevTop = Integer.MIN_VALUE;
         for (int x = 6279; x <= 6289; x++) {
             ChunkTerrainPlanner.ColumnPlan col = RiverOceanNodataDiagnosticsTest.sampleCol(rig, planMap, x, 12277);
             assertEquals(64, ChunkTerrainPlanner.plannedWaterSurfaceY(col, 64), "Former perched Y=65 sill at (" + x + ", 12277) must be Y=64");
-            assertEquals(62, col.terrainTop(), "Seamless Y=62 floor across intertidal/ocean seam at (" + x + ", 12277)");
+            assertTrue(col.terrainTop() <= 62, "No perched sill across intertidal/ocean seam at (" + x + ", 12277), got " + col.terrainTop());
+            if (prevTop != Integer.MIN_VALUE) {
+                assertTrue(Math.abs(col.terrainTop() - prevTop) <= 1, "Seamless channel floor across intertidal/ocean seam at (" + x + ", 12277)");
+            }
+            prevTop = col.terrainTop();
         }
     }
 

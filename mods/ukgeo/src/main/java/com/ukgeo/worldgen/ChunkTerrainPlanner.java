@@ -213,7 +213,7 @@ final class ChunkTerrainPlanner {
         boolean steep = isSteep(surfaceGrid, gridSize, localX + BORDER, localZ + BORDER);
         boolean coastalBeach = isCoastalBeach(surfaceGrid, gridSize, localX + BORDER, localZ + BORDER, generator.seaLevel());
         int vegetationClass = hasHeightData ? generator.sampleVegetationClass(data, worldX, worldZ) : 0;
-        UkGeoChunkGenerator.RiverShape river = hasHeightData
+        UkGeoChunkGenerator.RiverShape river = hasHeightData || generator.mayCarryOceanChannel(data, heightWindow, worldX, worldZ)
             ? generator.computeSurfaceWaterShape(data, heightWindow, worldX, worldZ, surfaceY, minBuildY, vegetationClass, waterShapeCache)
             : UkGeoChunkGenerator.RiverShape.none(surfaceY);
         int terrainTop = river.terrainSurfaceY();
