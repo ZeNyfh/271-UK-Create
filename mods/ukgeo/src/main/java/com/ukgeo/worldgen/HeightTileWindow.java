@@ -16,13 +16,41 @@ final class HeightTileWindow {
     private final int sizeX;
     private final int sizeZ;
     private final short[] samples;
+    private final int manifestMinX;
+    private final int manifestMaxX;
+    private final int manifestMinZ;
+    private final int manifestMaxZ;
+    private final int tileSize;
+    private final int windowMinTileX;
+    private final int windowMinTileZ;
+    private final int windowTilesW;
+    private final byte[] windowTileStates;
+    private final boolean allTilesValidData;
     private volatile byte anyLandState;
     private volatile ShoreWaterBox shoreWaterBox;
 
     private record ShoreWaterBox(int minX, int maxX, int minZ, int maxZ, boolean hasWater) {
     }
 
-    private HeightTileWindow(int originBlockX, int originBlockZ, int centerMinX, int centerMinZ, int sizeX, int sizeZ, short[] samples) {
+    private HeightTileWindow(
+        int originBlockX,
+        int originBlockZ,
+        int centerMinX,
+        int centerMinZ,
+        int sizeX,
+        int sizeZ,
+        short[] samples,
+        int manifestMinX,
+        int manifestMaxX,
+        int manifestMinZ,
+        int manifestMaxZ,
+        int tileSize,
+        int windowMinTileX,
+        int windowMinTileZ,
+        int windowTilesW,
+        byte[] windowTileStates,
+        boolean allTilesValidData
+    ) {
         this.originBlockX = originBlockX;
         this.originBlockZ = originBlockZ;
         this.centerMinX = centerMinX;
@@ -30,6 +58,16 @@ final class HeightTileWindow {
         this.sizeX = sizeX;
         this.sizeZ = sizeZ;
         this.samples = samples;
+        this.manifestMinX = manifestMinX;
+        this.manifestMaxX = manifestMaxX;
+        this.manifestMinZ = manifestMinZ;
+        this.manifestMaxZ = manifestMaxZ;
+        this.tileSize = tileSize;
+        this.windowMinTileX = windowMinTileX;
+        this.windowMinTileZ = windowMinTileZ;
+        this.windowTilesW = windowTilesW;
+        this.windowTileStates = windowTileStates;
+        this.allTilesValidData = allTilesValidData;
     }
 
     static HeightTileWindow forChunk(R16HeightTileLayer layer, TileManifest manifest, int chunkMinX, int chunkMinZ, int margin) throws IOException {
@@ -43,41 +81,94 @@ final class HeightTileWindow {
         java.util.Arrays.fill(samples, NODATA);
 
         int tileSize = manifest.tileSize;
-        int minTileX = Math.max(0, floorDiv(minBlockX - manifest.minecraftMinX, tileSize));
-        int maxTileX = Math.min(manifest.tilesX() - 1, floorDiv(maxBlockX - manifest.minecraftMinX, tileSize));
-        int minTileZ = Math.max(0, floorDiv(minBlockZ - manifest.minecraftMinZ, tileSize));
-        int maxTileZ = Math.min(manifest.tilesZ() - 1, floorDiv(maxBlockZ - manifest.minecraftMinZ, tileSize));
+        int rawMinTileX = floorDiv(minBlockX - manifest.minecraftMinX, tileSize);
+        int rawMaxTileX = floorDiv(maxBlockX - manifest.minecraftMinX, tileSize);
+        int rawMinTileZ = floorDiv(minBlockZ - manifest.minecraftMinZ, tileSize);
+        int rawMaxTileZ = floorDiv(maxBlockZ - manifest.minecraftMinZ, tileSize);
+        int tilesW = Math.max(1, rawMaxTileX - rawMinTileX + 1);
+        int tilesH = Math.max(1, rawMaxTileZ - rawMinTileZ + 1);
+        byte[] tileStates = new byte[tilesW * tilesH];
+        boolean allValid = true;
 
-        if (minTileX <= maxTileX && minTileZ <= maxTileZ) {
-            for (int tileZ = minTileZ; tileZ <= maxTileZ; tileZ++) {
-                int tileWorldMinZ = manifest.minecraftMinZ + tileZ * tileSize;
-                int tileWorldMaxZ = tileWorldMinZ + tileSize - 1;
-                int copyMinZ = Math.max(minBlockZ, tileWorldMinZ);
-                int copyMaxZ = Math.min(maxBlockZ, Math.min(tileWorldMaxZ, manifest.minecraftMinZ + manifest.paddedDepth - 1));
+        for (int tileZ = rawMinTileZ; tileZ <= rawMaxTileZ; tileZ++) {
+            int tzIdx = tileZ - rawMinTileZ;
+            boolean validTileZ = tileZ >= 0 && tileZ < manifest.tilesZ();
+            int tileWorldMinZ = manifest.minecraftMinZ + tileZ * tileSize;
+            int tileWorldMaxZ = tileWorldMinZ + tileSize - 1;
+            int copyMinZ = Math.max(minBlockZ, tileWorldMinZ);
+            int copyMaxZ = Math.min(maxBlockZ, Math.min(tileWorldMaxZ, manifest.minecraftMaxZ));
+            for (int tileX = rawMinTileX; tileX <= rawMaxTileX; tileX++) {
+                int txIdx = tileX - rawMinTileX;
+                if (!validTileZ || tileX < 0 || tileX >= manifest.tilesX()) {
+                    tileStates[tzIdx * tilesW + txIdx] = R16HeightTileLayer.TILE_MISSING;
+                    allValid = false;
+                    continue;
+                }
+                R16HeightTileLayer.LoadedTile loaded = layer.readLoadedTile(new TileCoord(tileX, tileZ));
+                byte ts = loaded.tileState();
+                tileStates[tzIdx * tilesW + txIdx] = ts;
+                if (ts != R16HeightTileLayer.TILE_VALID_DATA) {
+                    allValid = false;
+                    continue;
+                }
                 if (copyMinZ > copyMaxZ) {
                     continue;
                 }
-                for (int tileX = minTileX; tileX <= maxTileX; tileX++) {
-                    int tileWorldMinX = manifest.minecraftMinX + tileX * tileSize;
-                    int tileWorldMaxX = tileWorldMinX + tileSize - 1;
-                    int copyMinX = Math.max(minBlockX, tileWorldMinX);
-                    int copyMaxX = Math.min(maxBlockX, Math.min(tileWorldMaxX, manifest.minecraftMinX + manifest.paddedWidth - 1));
-                    if (copyMinX > copyMaxX) {
-                        continue;
-                    }
-                    short[] tile = layer.readTile(new TileCoord(tileX, tileZ));
-                    int length = copyMaxX - copyMinX + 1;
-                    int srcX = copyMinX - tileWorldMinX;
-                    int dstX = copyMinX - minBlockX;
-                    for (int worldZ = copyMinZ; worldZ <= copyMaxZ; worldZ++) {
-                        int srcZ = worldZ - tileWorldMinZ;
-                        int dstZ = worldZ - minBlockZ;
-                        System.arraycopy(tile, srcZ * tileSize + srcX, samples, dstZ * sizeX + dstX, length);
-                    }
+                int tileWorldMinX = manifest.minecraftMinX + tileX * tileSize;
+                int tileWorldMaxX = tileWorldMinX + tileSize - 1;
+                int copyMinX = Math.max(minBlockX, tileWorldMinX);
+                int copyMaxX = Math.min(maxBlockX, Math.min(tileWorldMaxX, manifest.minecraftMaxZ >= manifest.minecraftMinZ ? manifest.minecraftMaxX : tileWorldMaxX));
+                if (copyMinX > copyMaxX) {
+                    continue;
+                }
+                short[] tile = loaded.samples();
+                int length = copyMaxX - copyMinX + 1;
+                int srcX = copyMinX - tileWorldMinX;
+                int dstX = copyMinX - minBlockX;
+                for (int worldZ = copyMinZ; worldZ <= copyMaxZ; worldZ++) {
+                    int srcZ = worldZ - tileWorldMinZ;
+                    int dstZ = worldZ - minBlockZ;
+                    System.arraycopy(tile, srcZ * tileSize + srcX, samples, dstZ * sizeX + dstX, length);
                 }
             }
         }
-        return new HeightTileWindow(minBlockX, minBlockZ, chunkMinX, chunkMinZ, sizeX, sizeZ, samples);
+        return new HeightTileWindow(
+            minBlockX, minBlockZ, chunkMinX, chunkMinZ, sizeX, sizeZ, samples,
+            manifest.minecraftMinX, manifest.minecraftMaxX, manifest.minecraftMinZ, manifest.minecraftMaxZ,
+            tileSize, rawMinTileX, rawMinTileZ, tilesW, tileStates, allValid
+        );
+    }
+
+    R16HeightTileLayer.HeightSampleState sampleState(int worldX, int worldZ) {
+        if (worldX < manifestMinX || worldX > manifestMaxX || worldZ < manifestMinZ || worldZ > manifestMaxZ) {
+            return R16HeightTileLayer.HeightSampleState.OUT_OF_BOUNDS;
+        }
+        int localX = worldX - originBlockX;
+        int localZ = worldZ - originBlockZ;
+        if (localX < 0 || localZ < 0 || localX >= sizeX || localZ >= sizeZ) {
+            return R16HeightTileLayer.HeightSampleState.OUT_OF_BOUNDS;
+        }
+        if (!allTilesValidData) {
+            int tx = floorDiv(worldX - manifestMinX, tileSize) - windowMinTileX;
+            int tz = floorDiv(worldZ - manifestMinZ, tileSize) - windowMinTileZ;
+            byte ts = windowTileStates[tz * windowTilesW + tx];
+            if (ts == R16HeightTileLayer.TILE_MISSING) {
+                return R16HeightTileLayer.HeightSampleState.MISSING_REGION;
+            }
+            if (ts == R16HeightTileLayer.TILE_EMPTY) {
+                return R16HeightTileLayer.HeightSampleState.EMPTY_TILE;
+            }
+            if (ts == R16HeightTileLayer.TILE_CORRUPT) {
+                return R16HeightTileLayer.HeightSampleState.CORRUPT;
+            }
+        }
+        short raw = samples[localZ * sizeX + localX];
+        if (raw == NODATA) {
+            return R16HeightTileLayer.HeightSampleState.NODATA;
+        }
+        return raw < 0
+            ? R16HeightTileLayer.HeightSampleState.NEGATIVE_BATHY
+            : R16HeightTileLayer.HeightSampleState.VALID;
     }
 
     boolean containsAnyLand() {
@@ -147,6 +238,9 @@ final class HeightTileWindow {
     }
 
     OptionalInt decimetres(int worldX, int worldZ) {
+        if (worldX < manifestMinX || worldX > manifestMaxX || worldZ < manifestMinZ || worldZ > manifestMaxZ) {
+            return OptionalInt.empty();
+        }
         int localX = worldX - originBlockX;
         int localZ = worldZ - originBlockZ;
         if (localX < 0 || localZ < 0 || localX >= sizeX || localZ >= sizeZ) {
@@ -157,6 +251,9 @@ final class HeightTileWindow {
     }
 
     int decimetresOrNodata(int worldX, int worldZ) {
+        if (worldX < manifestMinX || worldX > manifestMaxX || worldZ < manifestMinZ || worldZ > manifestMaxZ) {
+            return NODATA;
+        }
         int localX = worldX - originBlockX;
         int localZ = worldZ - originBlockZ;
         if (localX < 0 || localZ < 0 || localX >= sizeX || localZ >= sizeZ) {
@@ -179,9 +276,5 @@ final class HeightTileWindow {
             result--;
         }
         return result;
-    }
-
-    private static int floorMod(int a, int b) {
-        return a - floorDiv(a, b) * b;
     }
 }
