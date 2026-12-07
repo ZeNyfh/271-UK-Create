@@ -91,18 +91,8 @@ final class VanillaCaveSampler {
 
     static SeedBoundCaveRouter getOrCompileRouter(NoiseGeneratorSettings settings, long seed, RandomState liveRandomState) {
         NoiseGeneratorSettings effectiveSettings = settings != null ? settings : BuiltInWorldgenLookup.overworldSettings();
-        if (liveRandomState != null) {
-            // Key by live RandomState identity when provided so datapack-customised noises are honoured.
-            RouterCacheKey liveKey = new RouterCacheKey(effectiveSettings, seed, liveRandomState);
-            SeedBoundCaveRouter existing = ROUTER_CACHE.get(liveKey);
-            if (existing != null) {
-                return existing;
-            }
-            if (ROUTER_CACHE.size() > 32) {
-                ROUTER_CACHE.clear();
-            }
-            return ROUTER_CACHE.computeIfAbsent(liveKey, k -> compileRouter(effectiveSettings, liveRandomState));
-        }
+        // liveRandomState is deliberately unused: servers build it from NoiseGeneratorSettings.dummy() for non-noise
+        // generators, so its all-zero router would silently disable aquifer barrier/floodedness/spread noise.
         RouterCacheKey seedKey = new RouterCacheKey(effectiveSettings, seed, null);
         SeedBoundCaveRouter existing = ROUTER_CACHE.get(seedKey);
         if (existing != null) {
@@ -111,10 +101,18 @@ final class VanillaCaveSampler {
         if (ROUTER_CACHE.size() > 32) {
             ROUTER_CACHE.clear();
         }
-        return ROUTER_CACHE.computeIfAbsent(seedKey, k -> {
-            RandomState created = RandomState.create(effectiveSettings, BuiltInWorldgenLookup.noises(), seed);
-            return compileRouter(effectiveSettings, created);
-        });
+        return ROUTER_CACHE.computeIfAbsent(seedKey, k -> compileSeedBoundRouter(effectiveSettings, seed));
+    }
+
+    private static SeedBoundCaveRouter compileSeedBoundRouter(NoiseGeneratorSettings settings, long seed) {
+        SeedBoundCaveRouter router = compileRouter(settings, RandomState.create(settings, BuiltInWorldgenLookup.noises(), seed));
+        NoiseGeneratorSettings canonical = BuiltInWorldgenLookup.overworldSettings();
+        if (!router.slopedCheeseReplaced && settings != canonical) {
+            // Datapack-registry settings hold noise Holder.References that never equal the built-in lookup's, so the
+            // structural sloped_cheese match fails and caves would carve against vanilla terrain height.
+            router = compileRouter(canonical, RandomState.create(canonical, BuiltInWorldgenLookup.noises(), seed));
+        }
+        return router;
     }
 
     private static SeedBoundCaveRouter compileRouter(NoiseGeneratorSettings settings, RandomState randomState) {
