@@ -494,7 +494,7 @@ final class ChunkTerrainPlanner {
                 int minStrayY;
                 if (dryLand) {
                     minStrayY = preserveUndergroundAquifers
-                        ? Math.max(minBuildY, column.terrainTop() - 5)
+                        ? Math.max(minBuildY, Math.max(seaLevelY + 1, column.terrainTop() - 5))
                         : minBuildY;
                 } else {
                     minStrayY = Math.max(minBuildY, plannedSurface + 1);

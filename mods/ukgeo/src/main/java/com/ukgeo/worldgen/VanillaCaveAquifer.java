@@ -58,6 +58,7 @@ final class VanillaCaveAquifer {
     private final DensityFunction depth;
     private final PositionalRandomFactory aquiferRandom;
     private final int seaLevelY;
+    private final int globalWaterLevel;
     private final int globalLavaLevel;
     private final SurfaceHeightLookup surfaceLookup;
 
@@ -113,6 +114,9 @@ final class VanillaCaveAquifer {
         this.depth = nr.depth();
         this.aquiferRandom = router.randomState.aquiferRandom();
         this.seaLevelY = seaLevelY;
+        // UKGeo seaLevelY is the inclusive top water block Y (e.g. 64), whereas vanilla FluidStatus.at(y)
+        // fills y < fluidLevel exclusively. Using seaLevelY + 1 aligns sea-level cave water exactly with UKGeo oceans.
+        this.globalWaterLevel = seaLevelY + 1;
         this.globalLavaLevel = Math.min(-54, seaLevelY);
         this.surfaceLookup = surfaceLookup;
 
@@ -424,7 +428,7 @@ final class VanillaCaveAquifer {
 
     private long computeFluidMeta(int x, int y, int z) {
         boolean globalLava = y < globalLavaLevel;
-        int globalLevel = globalLava ? globalLavaLevel : seaLevelY;
+        int globalLevel = globalLava ? globalLavaLevel : globalWaterLevel;
 
         int minSurfaceY = Integer.MAX_VALUE;
         int yPlus12 = y + 12;
@@ -442,13 +446,14 @@ final class VanillaCaveAquifer {
             }
             boolean nearTop = yPlus12 > k1;
             if (nearTop || isCenter) {
-                boolean globalFluidPresentAtK1 = k1 < seaLevelY;
-                if (globalFluidPresentAtK1) {
+                boolean k1Lava = k1 < globalLavaLevel;
+                int k1GlobalLevel = k1Lava ? globalLavaLevel : globalWaterLevel;
+                if (k1 < k1GlobalLevel) {
                     if (isCenter) {
                         centerSubmerged = true;
                     }
                     if (nearTop) {
-                        return packMeta(seaLevelY, false);
+                        return packMeta(k1GlobalLevel, k1Lava);
                     }
                 }
             }
@@ -457,7 +462,7 @@ final class VanillaCaveAquifer {
             }
         }
 
-        // Additional tight UKGeo valley probe so narrow gorges/hillsides (< 16 blocks) never leak water above ground.
+        // Additional tight UKGeo valley probe so narrow gorges/hillsides (< 16 blocks) never leak perched d0>0 water above ground.
         int minNearSurfaceY = minSurfaceY;
         for (int[] off : LOCAL_VALLEY_OFFSETS_BLOCKS) {
             int sy = cachedSurfaceY(x + off[0], z + off[1]);
@@ -469,12 +474,20 @@ final class VanillaCaveAquifer {
             ? Math.min(minSurfaceY, minNearSurfaceY - 4)
             : minSurfaceY;
 
-        int surfaceLevel = computeSurfaceLevel(x, y, z, globalLevel, effectiveMaxSurface, centerSubmerged);
+        int surfaceLevel = computeSurfaceLevel(x, y, z, globalLevel, minSurfaceY, effectiveMaxSurface, centerSubmerged);
         boolean isLava = computeIsLava(x, y, z, globalLava, surfaceLevel);
         return packMeta(surfaceLevel, isLava);
     }
 
-    private int computeSurfaceLevel(int x, int y, int z, int globalFluidLevel, int maxSurfaceLevel, boolean fluidPresent) {
+    private int computeSurfaceLevel(
+        int x,
+        int y,
+        int z,
+        int globalFluidLevel,
+        int vanillaMaxSurfaceLevel,
+        int perchedMaxSurfaceLevel,
+        boolean fluidPresent
+    ) {
         double d0;
         double d1;
         if (cachedErosion(x, y, z) < -0.225F && computeDepth(x, y, z) > 0.9F) {
@@ -482,7 +495,7 @@ final class VanillaCaveAquifer {
             d1 = -1.0;
         } else {
             this.pointCtx.set(x, y, z);
-            int depthBelowCap = maxSurfaceLevel + 8 - y;
+            int depthBelowCap = vanillaMaxSurfaceLevel + 8 - y;
             double d2 = fluidPresent ? Mth.clampedMap((double) depthBelowCap, 0.0, 64.0, 1.0, 0.0) : 0.0;
             double floodedness = Mth.clamp(this.fluidLevelFloodednessNoise.compute(this.pointCtx), -1.0, 1.0);
             double d4 = Mth.map(d2, 1.0, 0.0, -0.3, 0.8);
@@ -492,12 +505,66 @@ final class VanillaCaveAquifer {
         }
 
         if (d1 > 0.0) {
-            return fluidPresent ? globalFluidLevel : Math.min(globalFluidLevel, maxSurfaceLevel);
+            // Match vanilla Aquifer.NoiseBasedAquifer: d1 > 0 selects the global fluid level (sea level / lava level).
+            // Clamping to maxSurfaceLevel here previously depressed coastal cliff aquifers down to adjacent ocean-floor Y.
+            return globalFluidLevel;
         } else if (d0 > 0.0) {
-            return computeRandomizedFluidSurfaceLevel(x, y, z, maxSurfaceLevel);
+            return computeRandomizedFluidSurfaceLevel(x, y, z, perchedMaxSurfaceLevel);
         } else {
             return DimensionType.WAY_BELOW_MIN_Y;
         }
+    }
+
+    record AquiferProbe(BlockState state, boolean barrierSealed, int nearestExclusiveFluidLevel, boolean nearestIsLava) {
+        int inclusiveFluidSurfaceY() {
+            return nearestExclusiveFluidLevel == DimensionType.WAY_BELOW_MIN_Y
+                ? DimensionType.WAY_BELOW_MIN_Y
+                : nearestExclusiveFluidLevel - 1;
+        }
+    }
+
+    /** Diagnostic/test-only probe returning both block decision and nearest aquifer cell metadata. */
+    AquiferProbe probeDecisionForTest(int wx, int wy, int wz, double substance) {
+        BlockState state = computeSubstance(wx, wy, wz, substance);
+        boolean sealed = wasSealedByBarrier();
+        if (wy < globalLavaLevel) {
+            return new AquiferProbe(state, false, globalLavaLevel, true);
+        }
+        int gx0 = (wx - 5) >> 4;
+        int gy0 = Math.floorDiv(wy + 1, Y_SPACING);
+        int gz0 = (wz - 5) >> 4;
+        int bestDist = Integer.MAX_VALUE;
+        int bestIdx = 0;
+        for (int dx = 0; dx <= 1; dx++) {
+            int gx = gx0 + dx;
+            int ix = gx - this.minGridX;
+            for (int dy = -1; dy <= 1; dy++) {
+                int gy = gy0 + dy;
+                int iyBase = (gy - this.minGridY) * this.gridSizeZ;
+                for (int dz = 0; dz <= 1; dz++) {
+                    int gz = gz0 + dz;
+                    int idx = (iyBase + (gz - this.minGridZ)) * this.gridSizeX + ix;
+                    int cx = this.centerX[idx];
+                    if (cx == Integer.MAX_VALUE) {
+                        RandomSource rng = this.aquiferRandom.at(gx, gy, gz);
+                        cx = gx * X_SPACING + rng.nextInt(X_RANGE);
+                        this.centerX[idx] = cx;
+                        this.centerY[idx] = gy * Y_SPACING + rng.nextInt(Y_RANGE);
+                        this.centerZ[idx] = gz * Z_SPACING + rng.nextInt(Z_RANGE);
+                    }
+                    int ddx = cx - wx;
+                    int ddy = this.centerY[idx] - wy;
+                    int ddz = this.centerZ[idx] - wz;
+                    int dSq = ddx * ddx + ddy * ddy + ddz * ddz;
+                    if (bestDist >= dSq) {
+                        bestDist = dSq;
+                        bestIdx = idx;
+                    }
+                }
+            }
+        }
+        long meta1 = getAquiferMetaByIndex(bestIdx);
+        return new AquiferProbe(state, sealed, metaLevel(meta1), metaIsLava(meta1));
     }
 
     /**

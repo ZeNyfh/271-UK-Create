@@ -8013,10 +8013,122 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         return out;
     }
 
+    private static final int[] OCEAN_PRELIM_RING_RADII = {12, 24, 36, 48, 64, 80, 96};
+
     /**
-     * Fast O(1) approximate terrain elevation lookup for {@link VanillaCaveAquifer} using already-cached
-     * height tiles (or exact {@link ChunkTerrainPlanner.Plan} columns inside the active chunk).
+     * World-coordinate-deterministic preliminary surface elevation for {@link VanillaCaveAquifer}.
+     *
+     * <p>Never consults chunk-local {@link ChunkTerrainPlanner.Plan} or active chunk bounds so every
+     * shared 16x12x16 aquifer cell resolves identical fluid metadata regardless of which chunk computes it.
      */
+    int aquiferPreliminarySurfaceY(
+        RuntimeData runtime,
+        VanillaCaveSampler.ChunkCaveScratch scratch,
+        int worldX,
+        int worldZ
+    ) {
+        if (runtime == null || runtime.height == null) {
+            return seaLevelY;
+        }
+        long datasetToken = (((long) System.identityHashCode(runtime)) << 32) | (seaLevelY & 0xFFFFFFFFL);
+        scratch.ensureWorldSurfToken(datasetToken);
+        long key = (((long) worldX) << 32) | (worldZ & 0xFFFFFFFFL);
+        int hash = worldX * 0x9E3779B9 ^ (worldZ * 0x85EBCA6B);
+        int slot = (hash ^ (hash >>> 16)) & VanillaCaveSampler.ChunkCaveScratch.WORLD_SURF_CACHE_MASK;
+        int epoch = scratch.worldSurfEpoch;
+        if (scratch.worldSurfEpochs[slot] == epoch && scratch.worldSurfKeys[slot] == key) {
+            return scratch.worldSurfVals[slot];
+        }
+
+        int resolved;
+        int dm = runtime.height.sampleDecimetresOrNodataFast(worldX, worldZ, scratch);
+        if (dm == R16HeightTileLayer.NODATA) {
+            R16HeightTileLayer.HeightSampleState state = runtime.height.sampleState(worldX, worldZ);
+            resolved = state.isRepresentedOcean()
+                ? deterministicOceanPrelimY(runtime, scratch, worldX, worldZ, epoch)
+                : seaLevelY;
+        } else if (dm <= 0) {
+            resolved = deterministicOceanPrelimY(runtime, scratch, worldX, worldZ, epoch);
+        } else {
+            double metres = dm / 10.0;
+            double highlandWeight = smoothstep((metres - highlandStartMetres) / (highlandFullMetres - highlandStartMetres));
+            double lowlandWeight = 1.0 - Math.clamp(metres / lowlandCeilingMetres, 0.0, 1.0);
+            double scale = lerp(heightScale + lowlandExtraScale * lowlandWeight, highlandScale, highlandWeight);
+            int surfY = seaLevelY + Math.round((float) (metres * scale));
+            if (runtime.vegetationLayer != null && runtime.vegetationLayer.sampleOrDefault(worldX, worldZ, 0) == 10) {
+                surfY -= SHALLOW_WATER_DEPTH;
+            } else if (runtime.riverStationsEnabled) {
+                boolean wetRiver = runtime.riverLayer != null
+                    ? runtime.riverLayer.sampleOrDefault(worldX, worldZ, 0) > 0
+                    : (runtime.riverDistanceLayer != null && runtime.riverDistanceLayer.sampleOrDefault(worldX, worldZ, 255) == 0);
+                if (wetRiver) {
+                    int rawWater = riverWaterYRaw(runtime, worldX, worldZ);
+                    if (rawWater != RiverStationColumn.WATER_NODATA) {
+                        surfY = Math.min(surfY, rawWater - SHALLOW_WATER_DEPTH);
+                    } else {
+                        surfY -= SHALLOW_WATER_DEPTH;
+                    }
+                }
+            }
+            resolved = surfY;
+        }
+
+        scratch.worldSurfKeys[slot] = key;
+        scratch.worldSurfVals[slot] = resolved;
+        scratch.worldSurfEpochs[slot] = epoch;
+        return resolved;
+    }
+
+    private int deterministicOceanPrelimY(
+        RuntimeData runtime,
+        VanillaCaveSampler.ChunkCaveScratch scratch,
+        int worldX,
+        int worldZ,
+        int epoch
+    ) {
+        int qx = (worldX & ~3) + 2;
+        int qz = (worldZ & ~3) + 2;
+        long qKey = (((long) qx) << 32) | (qz & 0xFFFFFFFFL);
+        int qHash = (qx >> 2) * 0x9E3779B9 ^ ((qz >> 2) * 0x85EBCA6B);
+        int qSlot = (qHash ^ (qHash >>> 16)) & VanillaCaveSampler.ChunkCaveScratch.OCEAN_FLOOR_CACHE_MASK;
+        if (scratch.oceanFloorEpochs[qSlot] == epoch && scratch.oceanFloorKeys[qSlot] == qKey) {
+            return scratch.oceanFloorVals[qSlot];
+        }
+
+        double foundDist = -1.0;
+        for (int r : OCEAN_PRELIM_RING_RADII) {
+            if (r > OCEAN_FLOOR_SLOPE_RADIUS) {
+                break;
+            }
+            int diag = (r * 181) >> 8; // ~ r * 0.70703125
+            if (runtime.height.sampleDecimetresOrNodataFast(qx + r, qz, scratch) > 0
+                || runtime.height.sampleDecimetresOrNodataFast(qx - r, qz, scratch) > 0
+                || runtime.height.sampleDecimetresOrNodataFast(qx, qz + r, scratch) > 0
+                || runtime.height.sampleDecimetresOrNodataFast(qx, qz - r, scratch) > 0
+                || runtime.height.sampleDecimetresOrNodataFast(qx + diag, qz + diag, scratch) > 0
+                || runtime.height.sampleDecimetresOrNodataFast(qx + diag, qz - diag, scratch) > 0
+                || runtime.height.sampleDecimetresOrNodataFast(qx - diag, qz + diag, scratch) > 0
+                || runtime.height.sampleDecimetresOrNodataFast(qx - diag, qz - diag, scratch) > 0) {
+                foundDist = r;
+                break;
+            }
+        }
+
+        double distFraction = foundDist < 0.0
+            ? 1.0
+            : Math.clamp(foundDist / Math.max(1.0, OCEAN_FLOOR_SLOPE_RADIUS), 0.0, 1.0);
+        double slopeWeight = Math.pow(smoothstep(distFraction), Math.max(0.2D, OCEAN_FLOOR_SLOPE_CURVE));
+        int approxFloorY = Math.round((float) lerp(seaLevelY - SHALLOW_WATER_DEPTH, oceanDeepFloorY(), slopeWeight));
+        // Keep nearshore ocean <= seaLevelY - 14 so all sea-band aquifer cells (cy >= seaLevelY - 17)
+        // satisfy nearTop (cy + 12 > surfY + 8) just like vanilla Overworld oceans.
+        int prelimY = Math.min(seaLevelY - 14, approxFloorY);
+
+        scratch.oceanFloorKeys[qSlot] = qKey;
+        scratch.oceanFloorVals[qSlot] = prelimY;
+        scratch.oceanFloorEpochs[qSlot] = epoch;
+        return prelimY;
+    }
+
     int fastApproximatePreliminarySurfaceY(
         RuntimeData runtime,
         ChunkTerrainPlanner.Plan plan,
@@ -8026,25 +8138,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         int worldX,
         int worldZ
     ) {
-        if (plan != null
-            && worldX >= chunkMinX && worldX < chunkMinX + 16
-            && worldZ >= chunkMinZ && worldZ < chunkMinZ + 16) {
-            int lx = worldX - chunkMinX;
-            int lz = worldZ - chunkMinZ;
-            return plan.columns()[(lz << 4) + lx].terrainTop();
-        }
-        if (runtime == null || runtime.height == null) {
-            return seaLevelY;
-        }
-        int dm = runtime.height.sampleDecimetresOrNodataFast(worldX, worldZ, scratch);
-        if (dm == R16HeightTileLayer.NODATA || dm <= 0) {
-            return seaLevelY - 12;
-        }
-        double metres = dm / 10.0;
-        double highlandWeight = smoothstep((metres - highlandStartMetres) / (highlandFullMetres - highlandStartMetres));
-        double lowlandWeight = 1.0 - Math.clamp(metres / lowlandCeilingMetres, 0.0, 1.0);
-        double scale = lerp(heightScale + lowlandExtraScale * lowlandWeight, highlandScale, highlandWeight);
-        return seaLevelY + Math.round((float) (metres * scale));
+        return aquiferPreliminarySurfaceY(runtime, scratch, worldX, worldZ);
     }
 
     private void applyVanillaNoiseCaves(
@@ -8079,6 +8173,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         VanillaCaveSampler.ChunkCaveScratch scratch = VanillaCaveSampler.threadScratch();
         int[] columnMaxCarveY = scratch.columnMaxCarveY;
         int[] columnDryGuardY = scratch.columnDryGuardY;
+        int[] columnOceanFloorGuardY = scratch.columnOceanFloorGuardY;
         int[] columnSurfaceTop = scratch.columnSurfaceTop;
         boolean[] columnSteep = scratch.columnSteep;
 
@@ -8096,17 +8191,28 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
 
             int maxColY;
             if (plannedWater != Integer.MIN_VALUE) {
-                // Authoritative UKGeo river/lake/sea protection: keep at least 6 solid blocks below the waterbed floor.
                 int floorY = col.terrainTop();
                 columnSurfaceTop[i] = floorY;
-                maxColY = Math.min(maxCaveY, floorY - 6);
+                boolean isSubmergedSea = plannedWater == planSeaLevel
+                    && (!col.river().hasWater() || col.originalSurfaceY() < planSeaLevel);
+                if (isSubmergedSea && floorY < planSeaLevel) {
+                    // Allow flooded sea-level caves (targetState == WATER) to join the ocean through the seabed,
+                    // while keeping the 6-block seabed intact over any dry/lava cavern.
+                    maxColY = Math.min(maxCaveY, floorY);
+                    columnOceanFloorGuardY[i] = floorY - WATERBED_PROTECTION_DEPTH;
+                } else {
+                    // Authoritative UKGeo river/lake protection: keep at least 6 solid blocks below the waterbed floor.
+                    maxColY = Math.min(maxCaveY, floorY - WATERBED_PROTECTION_DEPTH);
+                    columnOceanFloorGuardY[i] = Integer.MAX_VALUE;
+                }
                 columnDryGuardY[i] = Integer.MAX_VALUE;
                 columnSteep[i] = false;
             } else {
                 int surfTop = col != null ? Math.min(rawSolidTop, col.terrainTop()) : rawSolidTop;
                 columnSurfaceTop[i] = surfTop;
                 maxColY = Math.min(maxCaveY, surfTop);
-                columnDryGuardY[i] = surfTop - 6;
+                columnDryGuardY[i] = Math.max(planSeaLevel, surfTop - 6);
+                columnOceanFloorGuardY[i] = Integer.MAX_VALUE;
                 columnSteep[i] = col != null && col.steep();
             }
             columnMaxCarveY[i] = maxColY;
@@ -8158,9 +8264,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 for (int gx = 0; gx < gridCountX; gx++) {
                     int wx = chunkMinX + gx * cellWidth;
                     if (runtime != null && runtime.height != null) {
-                        cornerSurfaceY[gz * gridCountX + gx] = fastApproximatePreliminarySurfaceY(
-                            runtime, plan, scratch, chunkMinX, chunkMinZ, wx, wz
-                        );
+                        cornerSurfaceY[gz * gridCountX + gx] = aquiferPreliminarySurfaceY(runtime, scratch, wx, wz);
                     } else {
                         int lx = Math.min(15, gx * cellWidth);
                         int lz = Math.min(15, gz * cellWidth);
@@ -8233,7 +8337,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 router.minCaveY,
                 router.maxCaveY - router.minCaveY + 1,
                 seaLevelY,
-                (wx, wz) -> fastApproximatePreliminarySurfaceY(runtime, plan, scratch, chunkMinX, chunkMinZ, wx, wz)
+                (wx, wz) -> aquiferPreliminarySurfaceY(runtime, scratch, wx, wz)
             )
             : null;
 
@@ -8398,6 +8502,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                                             : airState;
                                     }
 
+                                    if (blockY > columnOceanFloorGuardY[colIdx] && targetState != waterState) {
+                                        continue;
+                                    }
                                     if (blockY >= columnSurfaceTop[colIdx]) {
                                         chunk.setBlockState(cursor.set(localX, blockY, localZ), targetState, false);
                                     } else {
@@ -8538,6 +8645,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                                             : airState;
                                     }
 
+                                    if (blockY > columnOceanFloorGuardY[colIdx] && targetState != waterState) {
+                                        continue;
+                                    }
                                     if (blockY >= columnSurfaceTop[colIdx]) {
                                         chunk.setBlockState(cursor.set(localX, blockY, localZ), targetState, false);
                                     } else {
@@ -8618,6 +8728,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                                             : airState;
                                     }
 
+                                    if (blockY > columnOceanFloorGuardY[colIdx] && targetState != waterState) {
+                                        continue;
+                                    }
                                     if (blockY >= columnSurfaceTop[colIdx]) {
                                         chunk.setBlockState(cursor.set(localX, blockY, localZ), targetState, false);
                                     } else {

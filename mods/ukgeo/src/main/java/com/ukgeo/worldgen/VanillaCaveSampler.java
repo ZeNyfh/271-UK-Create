@@ -1064,8 +1064,23 @@ final class VanillaCaveSampler {
         int[] cornerSurfaceScratch = new int[25];
         int[] columnMaxCarveY = new int[256];
         int[] columnDryGuardY = new int[256];
+        int[] columnOceanFloorGuardY = new int[256];
         int[] columnSurfaceTop = new int[256];
         boolean[] columnSteep = new boolean[256];
+
+        // Bounded world-coordinate-deterministic preliminary surface & ocean-floor caches (zero per-block allocation).
+        static final int WORLD_SURF_CACHE_SIZE = 4096;
+        static final int WORLD_SURF_CACHE_MASK = WORLD_SURF_CACHE_SIZE - 1;
+        static final int OCEAN_FLOOR_CACHE_SIZE = 1024;
+        static final int OCEAN_FLOOR_CACHE_MASK = OCEAN_FLOOR_CACHE_SIZE - 1;
+        long worldSurfDatasetToken = Long.MIN_VALUE;
+        int worldSurfEpoch = 1;
+        final long[] worldSurfKeys = new long[WORLD_SURF_CACHE_SIZE];
+        final int[] worldSurfEpochs = new int[WORLD_SURF_CACHE_SIZE];
+        final int[] worldSurfVals = new int[WORLD_SURF_CACHE_SIZE];
+        final long[] oceanFloorKeys = new long[OCEAN_FLOOR_CACHE_SIZE];
+        final int[] oceanFloorEpochs = new int[OCEAN_FLOOR_CACHE_SIZE];
+        final int[] oceanFloorVals = new int[OCEAN_FLOOR_CACHE_SIZE];
 
         // Reusable aquifer Voronoi grid & 2D surface/erosion stamp caches (populated per chunk in VanillaCaveAquifer).
         static final int AQUIFER_SURF_SPAN_X = 160;
@@ -1141,6 +1156,18 @@ final class VanillaCaveSampler {
             this.heightTileX[slot] = tx;
             this.heightTileZ[slot] = tz;
             this.heightTileArr[slot] = arr;
+        }
+
+        void ensureWorldSurfToken(long datasetToken) {
+            if (this.worldSurfDatasetToken != datasetToken) {
+                this.worldSurfDatasetToken = datasetToken;
+                int next = ++this.worldSurfEpoch;
+                if (next <= 0) {
+                    java.util.Arrays.fill(this.worldSurfEpochs, 0);
+                    java.util.Arrays.fill(this.oceanFloorEpochs, 0);
+                    this.worldSurfEpoch = 1;
+                }
+            }
         }
 
         void clearHeightTileRefs() {
