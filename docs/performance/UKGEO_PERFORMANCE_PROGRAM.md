@@ -11,7 +11,7 @@
 **Last audit basis:** UKGeo performance audit supplied on 2026-12-06.  
 **Audit source revision:** `6623d9191996bee7b89d8d4f28798d90fb731d4f` (`main` at the time of the audit).  
 **Runtime examined by audit:** dedicated server, Minecraft 1.21.1, NeoForge 21.1.234, UKGeo 2.11.4.  
-**Current programme state:** P0–P5 and WG1 as before, plus owner-authorised **WG2 vanilla 1.21.1 Caves & Cliffs** (`47fb8ef6b2`…`f34020e4f5` + `d2389191821d`) replacing the hand-written cheese/spaghetti approximation with registry-backed Overworld density + aquifers composed onto UKGeo heightmaps (default `noiseCaveMode=vanilla`, `-64..319` within world `-128..639`); synthetic warm/concurrent retain ≥90% of same-session `LEGACY` throughput after FastKernel + aquifer/interp opts, while GB tall-terrain warm remains below the 90% goal (~67% same-session) because vanilla cavities carve ~2× more blocks and `grid+interp` stay heavier than LEGACY FBM — `LEGACY` remains selectable; live-server GB river repacking (`P4.1`–`P4.2`), live flight readiness/backpressure (`P5.2`/`P5.4`), and `R1` remain `Blocked` offline; `P6`/`P7` remain `Deferred`.
+**Current programme state:** P0–P5 and WG1 as before, plus owner-authorised **WG2 vanilla 1.21.1 Caves & Cliffs** (`47fb8ef6b2`…`f34020e4f5` + `d2389191821d`) replacing the hand-written cheese/spaghetti approximation with registry-backed Overworld density + aquifers composed onto UKGeo heightmaps (default `noiseCaveMode=vanilla`, `-64..319` within world `-128..639`); synthetic warm/concurrent retain ≥90% of same-session `LEGACY` throughput after FastKernel + aquifer/interp opts, while GB tall-terrain warm remains below the 90% goal (~67% same-session on peak-heavy 13-chunk workload; 103.4% on 12-chunk coastal/estuary/highland mix) because vanilla cavities carve ~2× more blocks on mountain peaks — `LEGACY` remains selectable; plus owner-authorised **WG3.1 (`ec6b4e782b`)** unifying represented ocean (`NODATA`, `NEGATIVE_BATHY`, `dm == 0`) inside `CombinedWaterField` / `HeightTileWindow` to eliminate tidal river-mouth bank lips & sea-level steps and **WG3.2 (`70fd3ce039`)** aligning coastal cave/aquifer boundaries with deterministic world-coordinate surface lookup, inclusive `seaLevelY` aquifer parity, `d1 > 0` water-table preservation, and submerged seabed roof vs water-mouth guards; live-server GB river repacking (`P4.1`–`P4.2`), live flight readiness/backpressure (`P5.2`/`P5.4`), and `R1` remain `Blocked` offline; `P6`/`P7` remain `Deferred`.
 
 ### 0.1 Overall progress
 
@@ -28,6 +28,8 @@
 | R1 — Aircraft rubberbanding diagnosis | Not started (Blocked offline) | Not run (`Blocked` offline) | Not tested | Must compare pre-generated and first-visit routes on live server/aircraft harness |
 | WG1 — Authorised river bowl profiles & river/lake water union | Implemented | Passing | Not tested | `1a22c9acbc` + `99198ee9c6`: rounded bowl + S-curve banks (`BANK_CARVE_TALUS=0.5`), fixed pre-buffered `halfWidth`, chunk-amortised `(River ∪ Lake)` 2-pass EDT; 10/16 non-river/lake-rim parity chunks bit-identical, 6 river/lake-rim hashes refreshed; warm 6w serial `146.75 -> 201.03 c/s` (+37.0%), 6w concurrent `286.30 -> 440.07 c/s` (+53.7%) |
 | WG2 — Authorised vanilla 1.21.1 Caves & Cliffs on UKGeo terrain | Implemented | Passing | Not tested | Commits `47fb8ef6b2`, `b0134392b0`, `c335f3dee7`, `f34020e4f5`, `d2389191821d`: selectable `vanilla|legacy|both|off`; FastKernel 0.0-ULP Overworld sampler; aquifers with waterbed/cliff guards; synthetic warm/concurrent ≥90% of `LEGACY` (pair2 `219.80/210.83` = 104%, `475.10/491.73` = 97%); GB warm ~67% / concurrent ~54–72% of `LEGACY` (documented shortfall; `LEGACY` retained); Human verification Not tested |
+| WG3.1 — River/Ocean NODATA & negative-bathymetry mouth unification | Implemented | Passing | Not tested | `ec6b4e782b` (`fix(ukgeo): classify represented ocean in CombinedWaterField and unify river mouths (WG3.1)`): `HeightSampleState` (`NODATA`/`NEGATIVE_BATHY` vs `OUT_OF_BOUNDS`/`MISSING_REGION`/`EMPTY_TILE`/`CORRUPT`); `CombinedWaterField.KIND_OCEAN`; split Pass 4a/4b EDTs; ocean-mouth `seaLevelY` blend; 0/66,049 inland diff at `(-1895,-2623)`, all raised tidal river beds & false lips eliminated at `(2023,-5497)` and `(6252,12318)`; river-planning warm throughput `+5.4%` (`-0.5%` concurrent) |
+| WG3.2 — Coastal cave & aquifer sea-level/seabed boundary alignment | Implemented | Passing | Not tested | `70fd3ce039` (`fix(ukgeo): unify coastal cave and aquifer boundaries with deterministic surface lookup (WG3.2)`): pure world-coordinate `aquiferPreliminarySurfaceY` + primitive caches (`0` chunk/tile seam mismatches); `globalWaterLevel = seaLevelY + 1` inclusive; vanilla `d1 > 0` water-table fix; `columnDryGuardY = max(seaLevelY, surfTop - 6)` + submerged ocean water-mouth pass-through keeping 6-block dry/lava seabed roof; 96.65–100.00% vanilla 1.21.1 aquifer agreement across 10 coastal fixtures; synthetic warm `+32.5%` / concurrent `+38.5%` |
 
 ### 0.2 Status vocabulary — do not collapse the verification columns
 
@@ -1220,6 +1222,69 @@ GB shortfall drivers (detailed metrics): vanilla `gridMs+interpMs` much greater 
 - `f34020e4f5` oracle/diagnostics suite
 - `d2389191821d` FastKernel / aquifer / lazy-noodle perf
 
+---
+
+## 9c. WG3.1 — River/Ocean NODATA & Tidal Mouth Unification
+
+**Implementation:** `Implemented` | **AI verification:** `Passing` | **Human verification:** `Not tested`  
+**Commit:** `ec6b4e782b` (`fix(ukgeo): classify represented ocean in CombinedWaterField and unify river mouths (WG3.1)`)  
+**Files changed:** `R16HeightTileLayer.java`, `HeightTileWindow.java`, `UkGeoChunkGenerator.java`, `RiverOceanNodataRegressionTest.java`
+
+### Root causes confirmed on active GB dataset (`/tmp/ukgeo_wg3_overlay`)
+
+1. `R16HeightTileLayer.sampleDm` collapsed sentinel `NODATA` (`-32768`), negative bathymetry (`raw < 0`, e.g. `-110..-1 dm`), out-of-bounds, missing-region, empty-tile, and corrupt-tile states into `0`.
+2. `CombinedWaterField.build` classified non-river/non-lake `dm == 0` / `NODATA` / `NEGATIVE_BATHY` cells as `KIND_DRY (0)`, seeding `shoreOrBankDist = 1.0` inside estuaries and oceans, raising wet `dm == 0` tidal river beds above `originalSurfaceY`, pulling coastal river/lake mouths to `Y = 65` beside `Y = 64` sea water, and carving/raising coastal shorelines where `shoreSurfaceY` already owns the profile.
+3. Site `(-1895, -2623)` was verified to be a pure inland control (`66,049 / 66,049 VALID`, `rawDm = 1029..2321`, `originalSurfaceY = 92..128`), confirming upland bank containment was unaffected by `NODATA`.
+
+### Solution & invariants
+
+- Added explicit `R16HeightTileLayer.HeightSampleState` (`VALID`, `NODATA`, `NEGATIVE_BATHY`, `OUT_OF_BOUNDS`, `MISSING_REGION`, `EMPTY_TILE`, `CORRUPT`) propagated through `TileCache.LoadedTile` and `HeightTileWindow` (`allTilesValidData` fast path preserved). Only `NODATA`, `NEGATIVE_BATHY`, and `VALID` `dm == 0` classify as represented ocean (`KIND_OCEAN = 4`, `water = seaLevelY`); `OUT_OF_BOUNDS`, `MISSING_REGION`, `EMPTY_TILE`, and `CORRUPT` remain `KIND_DRY` (`HeightStateClassifier` distinctions preserved).
+- Split Pass 4 EDT into Pass 4a (`SEED_DRY`: internal water depth/bowl distance across `River ∪ Lake ∪ Ocean`) and Pass 4b (`SEED_SHAPED_WATER`: external bank conform seeded only by river/lake, excluding `KIND_OCEAN` so coastal cliffs/beaches stay owned by `shoreSurfaceY`).
+- Bridged `1..3`-block coastal river-to-ocean raster gaps, blended ocean-connected river/lake mouths smoothly to `seaLevelY` (`OCEAN_MOUTH_BLEND_RADIUS = 15.0`), kept `KIND_OCEAN -> RiverShape.none(originalSurfaceY)` so `waterFloorY` owns ocean bathymetry, and clamped wet ocean-mouth beds `<= originalSurfaceY`.
+
+### AI verification & benchmarks
+
+- Diagnostics (`radius=128`, `66,049` cols/site, saved under `/tmp/wg3_diag/{before,after}`):
+  - `(-1895, -2623)` inland control: `0 / 66,049` columns changed (100% bit-identical).
+  - `(2023, -5497)` tidal estuary (`8,540 NEGATIVE_BATHY`): `wet_raised_bed: 168 -> 0`, `wet_touching_ocean_waterY_ne_64: 115 -> 0`.
+  - `(6252, 12318)` broad estuary + `veg=10` lake (`9,296 NEGATIVE_BATHY`, `6,119 NODATA`): `wet_raised_bed: 39 -> 0`, `wet_touching_ocean_waterY_ne_64: 706 -> 0`, `false_ocean_lip: 1054 -> 0`.
+- Automated tests: `./gradlew test --tests com.ukgeo.worldgen.RiverOceanNodataRegressionTest` (10 tests: synthetic `NODATA`/`NEGATIVE_BATHY`/`dm==0`/estuary-island/coastal-lake/river-channel/chunk-tile-seam/`OUT_OF_BOUNDS`-`MISSING`-`CORRUPT` + real GB assertions) + full `./gradlew check`.
+- Isolated river/terrain planning benchmark (`BenchmarkFixtureTest`, `noiseCaveMode=off`, Temurin 21.0.11, `planThreads=6`):
+  - Synthetic 16-chunk warm-cache: `181.29 c/s` mean (`187.81` peak, `avgPlan=1.78ms`, `avgWater=0.88ms`) -> `198.02 c/s` (`+5.4%` vs baseline peak, `avgPlan=1.45ms`, `avgWater=0.80ms`, `alloc=1359.1 KB/chunk`).
+  - Synthetic 16-chunk warm-concurrent: `236.14 c/s` mean -> `234.93 c/s` mean (`-0.5%`, peak `242.23 c/s`).
+  - Real GB 12-chunk warm (`OFF`): `196.22 c/s` -> `237.53 c/s` steady warm (`avgWater=0.35..0.50ms`).
+
+---
+
+## 9d. WG3.2 — Coastal Cave & Aquifer Boundary Alignment
+
+**Implementation:** `Implemented` | **AI verification:** `Passing` | **Human verification:** `Not tested`  
+**Commit:** `70fd3ce039` (`fix(ukgeo): unify coastal cave and aquifer boundaries with deterministic surface lookup (WG3.2)`)  
+**Files changed:** `VanillaCaveSampler.java`, `VanillaCaveAquifer.java`, `UkGeoChunkGenerator.java`, `ChunkTerrainPlanner.java`, `CoastalCaveAquiferRegressionTest.java`, `synthetic_parity_baseline.txt`
+
+### Root causes reproduced against Minecraft 1.21.1 `Aquifer.NoiseBasedAquifer`
+
+1. **Chunk-origin-dependent `fastApproximatePreliminarySurfaceY` + nearshore/offshore ocean mismatch:** Read `plan.columns()` inside `[chunkMinX..chunkMinX+15, chunkMinZ..chunkMinZ+15]` and raw DEM / hardcoded `seaLevelY - 12` (`52`) outside, producing `16` `BARRIER` vs `AIR` seam mismatches across `chunks (0,0) vs (1,0)`, failing `globalFluidPresentAtK1` (`k1 = surfY + 8 >= 64`) on shallow nearshore bathymetry (`57..62`), and masking deep offshore caves (`waterFloorY` down to `-36`).
+2. **1-block sea-level off-by-one:** UKGeo fills oceans inclusively to `y == seaLevelY` (`64`), while `VanillaCaveAquifer` filled `y < seaLevelY` (`<= 63`), leaving a 1-block `64 -> 63` waterfall step at every sea-level cave mouth.
+3. **`d1 > 0` coastal water-table depression:** Vanilla `Aquifer.java` returns `fluidStatus.fluidLevel` whenever `d1 > 0.0`, whereas `VanillaCaveAquifer` clamped `!fluidPresent` to `maxSurfaceLevel` (`52` near sea cells), depressing coastal cliff aquifers 12 blocks below sea level (`LOCAL_VALLEY_OFFSETS_BLOCKS` is only needed on `d0 > 0` perched hillside aquifers).
+4. **Below-sea-level dry guard & submerged seabed slab:** `columnDryGuardY = surfTop - 6` and `stripStrayCaveWaterAfterCarving` (`terrainTop - 5`) forced dry `AIR` down to `Y = 59..63` on `Y = 64..69` cliff toes/beaches between flooded cliff caves and open sea, while unconditional `maxColY = floorY - 6` on sea columns left a 6-block horizontal floating stone slab (`Y = 57..62`) across submerged cliff cave mouths.
+
+### Solution & invariants
+
+- Replaced `fastApproximatePreliminarySurfaceY` with pure world-coordinate-deterministic `aquiferPreliminarySurfaceY` backed by zero-allocation primitive caches (`worldSurfKeys` 4096-slot + `oceanFloorKeys` 1024-slot) on `ChunkCaveScratch`: represented ocean uses `Math.min(seaLevelY - 14, approxOceanFloorY)` (`globalFluidPresentAtK1` holds nearshore and deep offshore floors track `waterFloorY`), non-ocean `OUT_OF_BOUNDS`/`MISSING_REGION`/`EMPTY_TILE`/`CORRUPT` return `seaLevelY`, and inland river/lake depressions apply deterministically without consulting `ChunkTerrainPlan`.
+- Aligned `VanillaCaveAquifer` `globalWaterLevel = seaLevelY + 1` (`65` exclusive -> `WATER` at `y <= 64`), restored vanilla `if (d1 > 0.0) return globalFluidLevel;`, and kept `LOCAL_VALLEY_OFFSETS_BLOCKS` on `d0 > 0` perched aquifers so hillside/mountain dry caves never leak fluid above `seaLevelY`.
+- Clamped dry-column guards at sea level (`columnDryGuardY = Math.max(seaLevelY, surfTop - 6)`, `stripStrayCaveWaterAfterCarving` `minStrayY = Math.max(seaLevelY + 1, terrainTop - 5)`), preserving the full 6-block dry hillside/cliff-face guard above sea level while letting aquifers connect cleanly at `y <= seaLevelY`.
+- On submerged sea columns, allowed `WATER` cave states up to `floorY` (with `enforceWaterColumns` placing coherent `GRAVEL` on `solidContact`) while retaining `columnOceanFloorGuardY = floorY - 6` against `AIR`/`LAVA` so dry/lava sub-seabed caves never drain the ocean, and keeping unconditional `floorY - 6` under all inland rivers and lakes.
+
+### AI verification & benchmarks
+
+- `CoastalCaveAquiferRegressionTest` (10 coastal fixtures + controlled vanilla 1.21.1 `Aquifer.NoiseBasedAquifer` reference, slices & 6-category aquifer decision maps saved to `/tmp/wg3_cave_diag/after_report.txt`): `96.65%`–`100.00%` agreement across all 10 scenarios, `0` chunk/tile seam mismatches, bit-identical forward vs reverse chunk generation order.
+- Parity (`BenchmarkFixtureTest`): `15 / 16` synthetic chunks 100% bit-identical; only `offshore_ocean` changed by 6 blocks (`fluidBound: 1300 -> 1294`); `synthetic_parity_legacy_baseline.txt` 100% untouched; all `172` tests across `36` classes pass (`./gradlew check build`).
+- Cave/aquifer benchmark (`noiseCaveMode=vanilla`, Temurin 21.0.11, `planThreads=6`):
+  - Synthetic 16-chunk warm-cache: `142.79 c/s` mean (`avgNoiseCave=2.07ms`, `alloc=1272.2 KB/chunk`) -> `189.15 c/s` mean (**`+32.5%`**, `avgNoiseCave=1.73ms` = **`-16.4%`**, `alloc=1258.5 KB/chunk`).
+  - Synthetic 16-chunk warm-concurrent: `165.10 c/s` mean (`avgNoiseCave=1.91ms`, `alloc=1137.1 KB/chunk`) -> `228.72 c/s` mean (**`+38.5%`**, `avgNoiseCave=1.68ms` = **`-12.0%`**, `alloc=1121.9 KB/chunk`).
+  - Real GB 12-chunk coastal/estuary/highland warm: `VANILLA` `167.42 c/s` median vs `LEGACY` `161.99 c/s` median (**`103.4%`**).
+
 ## 10. P6 — Conditional offline/derived GIS fields
 
 **Priority:** Deferred until profiling proves runtime searches remain important after P1/P2.  
@@ -1494,6 +1559,8 @@ The AI agent maintains the code and automated-test state. A human must perform a
 | R1 rubberbanding diagnosis | — | — | — | Not tested | — |
 | WG1 river bowls & river/lake intersections | — | — | `99198ee9c6` | Not tested | Inspect disposable GB world at `(-732,-188)`, `(-195,333)`, `(668,-240)`, `(283,158)`, `(285,52..74)`, `(-375,450)` |
 | WG2 vanilla Caves & Cliffs (cheese/spaghetti/noodle/aquifers/lava, rivers/lakes intact, no peak scalping) | — | — | d2389191821d | Not tested | Fresh disposable world: dry hills, tall peaks (`Y>240`), river/lake floors, coast, cliffs; confirm entrances/noodles/pillars/lava lakes; no surface fluid leaks; compare `-Dukgeo.noiseCaveMode=legacy` |
+| WG3.1 river/ocean NODATA & estuary mouths | — | — | `ec6b4e782b` | Not tested | Fresh disposable GB world: inspect `(2023, -5497)` tidal estuary, `(6252, 12318)` broad estuary + coastal lake, and `(-1895, -2623)` inland river control; confirm flat `Y=64` river-to-sea mouth transitions, no raised estuary sandbars/lips, and intact coastal beaches/cliffs |
+| WG3.2 coastal cave & aquifer boundaries | — | — | `70fd3ce039` | Not tested | Fresh disposable GB world along steep sea cliffs, beaches, estuaries, and nearshore/deep ocean floors: confirm flooded sea caves meet ocean smoothly at `Y=64` with no dry air trench or 1-block waterfall step, dry/lava caves under seabed keep solid 6-block roofs, and dry cliff faces above `Y=64` have no fluid leaks |
 
 The AI agent may fill the revision and attach test instructions/results, but must leave the human tester/result fields unchanged until the human supplies the outcome.
 
@@ -1521,6 +1588,8 @@ Append newest entries at the top. Every code commit for this programme should ha
 
 | Date | Commit | Work item | Summary | AI verification | Human verification |
 |---|---|---|---|---|---|
+| 2026-12-07 | `70fd3ce039` | WG3.2 (Coastal cave/aquifer boundaries) | Replaced chunk-dependent `fastApproximatePreliminarySurfaceY` with pure world-coordinate `aquiferPreliminarySurfaceY` + primitive caches (`0` chunk/tile seam mismatches); aligned `VanillaCaveAquifer` `globalWaterLevel = seaLevelY + 1` inclusive and vanilla `d1 > 0` water-table rule while keeping `LOCAL_VALLEY_OFFSETS_BLOCKS` on `d0 > 0` perched hillside aquifers; clamped dry guards at `seaLevelY` and allowed flooded sea caves to open through `waterFloorY` while keeping 6-block dry/lava seabed and river/lake bed roofs; refreshed `offshore_ocean` hash in `synthetic_parity_baseline.txt` (15/16 synthetic chunks bit-identical); lifted synthetic warm `+32.5%` and concurrent `+38.5%`. | Passing (172 tests: `CoastalCaveAquiferRegressionTest`, `VanillaCaveSamplerTest`, `VanillaCaveIntegrationAndDiagnosticsTest`, `BenchmarkFixtureTest`, `check`/`build`) | Not tested |
+| 2026-12-07 | `ec6b4e782b` | WG3.1 (River/ocean NODATA & mouths) | Added `R16HeightTileLayer.HeightSampleState` (`VALID`, `NODATA`, `NEGATIVE_BATHY`, `OUT_OF_BOUNDS`, `MISSING_REGION`, `EMPTY_TILE`, `CORRUPT`) propagated through `TileCache` and `HeightTileWindow`; classified represented ocean (`NODATA`, `NEGATIVE_BATHY`, non-river/lake `dm==0`) as `CombinedWaterField.KIND_OCEAN` while keeping missing/OOB/corrupt states `KIND_DRY`; split Pass 4a internal depth EDT from Pass 4b river/lake bank conform (`shoreSurfaceY` preserved on coasts), bridged `1..3`-block mouth gaps, and blended ocean-connected mouths to `seaLevelY`; `0/66,049` inland diff at `(-1895,-2623)` and `0` raised estuary beds / false ocean lips at `(2023,-5497)` and `(6252,12318)`. | Passing (`RiverOceanNodataRegressionTest`, `RiverProfileAndLakeIntersectionTest`, `BenchmarkFixtureTest`, `check`/`build`) | Not tested |
 | 2026-12-06 | `47fb8ef6b2`…`f34020e4f5`, `d2389191821d` | WG2 (Owner-authorised vanilla caves) | Replaced hand-written noise caves with Minecraft 1.21.1 Overworld Caves & Cliffs density + aquifers on UKGeo heightmaps (default `vanilla`); FastKernel 0.0-ULP sampler, lazy noodle interp, stamp-cached aquifers, height-tile ref cache; synthetic warm/concurrent ≥90% of `LEGACY` (104%/97%); GB warm/concurrent below 90% (~67%/54%, documented; `LEGACY` retained); terrain/water integrity + diagnostic slices; JAR built, not deployed. | Passing (`VanillaCaveSamplerTest`, `VanillaCaveIntegrationAndDiagnosticsTest`, `BenchmarkFixtureTest` parity, `check`/`build`) | Not tested |
 | 2026-12-06 | `1a22c9acbc`, `99198ee9c6` | WG1 (Owner-authorised worldgen fix) | Replaced vertical-rim semicircle `bowlDepth01` and `1.0` linear bank talus with smooth rounded-bowl polynomial + shoreline slope cap and `0.5`-talus S-curve bank (`RiverChannelForm`, `RiverBankFit`), stopped double-counting `halfWidth` on pre-buffered GIS `water/rivers` / `river_distance`, made `isRiverArtifactFreshwater` origin-invariant on the coarse vegetation grid, and unified `(River ∪ Lake)` wet bathymetry, mouth elevation blending, `1..3`-block seam bridging, and external shoreline shaping via chunk-amortised 2-pass parabola-envelope EDT (`CombinedWaterField`); refreshed 6 river/lake-rim hashes in `synthetic_parity_baseline.txt` (10/16 non-water-rim chunks 100% bit-identical); lifted 6w warm serial `146.75 -> 201.03 c/s` (+37.0%, `-37.9%` alloc) and 6w concurrent `286.30 -> 440.07 c/s` (+53.7%, `-44.2%` alloc). | Passing (149 tests: `RiverProfileAndLakeIntersectionTest`, `RiverLakeProfileDiagnosticsTest`, `BenchmarkFixtureTest`, `WaterPlanningFastPathTest`, `check`, `detailedPerfMetrics=true/false`) | Not tested |
 | 2026-12-06 | `03c14cac2a` | P5.3, P5.5, P5.6 | Completed 2/4/6/8-worker P5.3 synthetic sweep (retaining existing default pending live server FULL/MSPT telemetry), replaced `PlayerList`-order ticket truncation in `TravelChunkPrefetch` with deterministic UUID-sorted tick-rotated urgency-round-robin `selectFairCorridors` + `ticketsAlreadyLoaded`/`ticketsPendingGen` counters, and replaced spatial-radius `trimChunkPlanMap` (`putAndTrimChunkPlanMap` + `AtomicInteger`-bounded `O(1)` deque tracking) in `UkGeoChunkGenerator` with FIFO insertion-order `ConcurrentLinkedDeque` eviction + bounded dead-head reaping; added `TravelChunkPrefetchAndPlanMapTest`. | Passing (`TravelChunkPrefetchAndPlanMapTest`, `BenchmarkFixtureTest`, `check`, `detailedPerfMetrics=false`) | Not tested |
