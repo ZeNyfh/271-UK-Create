@@ -220,7 +220,8 @@ class BeachFixtureTest {
                 if (z < 48) {
                     ocean(g, x, z);
                 } else {
-                    g.setHeightMetres(x, z, 1.0);
+                    // Must emerge above sea under production heightScale (WG3.8 effective dry-land).
+                    g.setHeightMetres(x, z, 2.0);
                 }
             }
         }
@@ -238,7 +239,8 @@ class BeachFixtureTest {
                 if (z < 48) {
                     ocean(g, x, z);
                 } else {
-                    g.setHeightMetres(x, z, 0.6 + 1.5 * (z - 48));
+                    // Shoreline must emerge (WG3.8); then rise inland so width stays <= flat.
+                    g.setHeightMetres(x, z, 2.0 + 1.5 * (z - 48));
                 }
             }
         }
@@ -451,7 +453,8 @@ class BeachFixtureTest {
                 if (z < 48) {
                     ocean(g, x, z);
                 } else {
-                    g.setHeightMetres(x, z, 0.6);
+                    // Match flatTerrain: emergent dry land under production heightScale (WG3.8).
+                    g.setHeightMetres(x, z, 2.0);
                 }
             }
         }

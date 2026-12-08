@@ -331,7 +331,72 @@ class RiverOceanNodataRegressionTest {
     }
 
     @Test
+    void zeroDemAndNonEmergentRiverOverlapClassifyAsOceanNotRiver() throws Exception {
+        // WG3.8: river reaches over dm==0 or positive non-emergent DEM must be KIND_OCEAN
+        // (open-ocean floor), not KIND_RIVER carve — same effective dry-land predicate as EDT.
+        SyntheticGrid g = new SyntheticGrid(0, 0, 128, 128, 64, 4);
+        g.fillHeightMetres(20.0);
+        // Zero-DEM corridor around x=64 (VALID dm=0, not NODATA / NEGATIVE_BATHY).
+        for (int z = 40; z <= 88; z++) {
+            for (int x = 56; x <= 72; x++) {
+                setRawDm(g, x, z, (short) 0);
+            }
+        }
+        // Positive non-emergent corridor around x=44 (dm=3; with default heightScale fails emerge).
+        for (int z = 40; z <= 88; z++) {
+            for (int x = 36; x <= 52; x++) {
+                setRawDm(g, x, z, (short) 3);
+            }
+        }
+        fillOceanNodata(g, 0, 127, 104, 127);
+        fillLandBox(g, 0, 12, 116, 127, 16.0);
+        fillLandBox(g, 115, 127, 116, 127, 16.0);
+        g.stampStraightRiverZ(64, 16, 96, 3, 3, 301, 64);
+        g.stampStraightRiverZ(44, 16, 96, 3, 3, 302, 64);
+
+        DryLandSeedPolicy policy = new DryLandSeedPolicy(
+            BenchmarkWorkloads.HEIGHT_SCALE,
+            BenchmarkWorkloads.LOWLAND_EXTRA_SCALE,
+            BenchmarkWorkloads.LOWLAND_CEILING_METRES
+        );
+        assertFalse(policy.emergesAboveSea(0), "dm=0 must not emerge");
+        assertFalse(policy.emergesAboveSea(3), "dm=3 must not emerge under test heightScale");
+        assertTrue(policy.emergesAboveSea(200), "20m land must emerge");
+
+        Harness h = new Harness(g.writeTo(temp.resolve("wg38_non_emergent_river")));
+
+        Col zeroRiver = h.col(64, 64);
+        assertEquals(R16HeightTileLayer.HeightSampleState.VALID, zeroRiver.hState);
+        assertEquals(0, h.rig.runtimeData().height().sampleDecimetresOrNodata(64, 64));
+        assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, zeroRiver.fieldKind,
+            "zero DEM + river reach must classify as KIND_OCEAN, not KIND_RIVER");
+        assertEquals(zeroRiver.origTop, zeroRiver.terrainTop,
+            "zero DEM ocean∪river must keep open-ocean floor (no river carve)");
+        assertEquals(64, zeroRiver.plannedWaterY);
+
+        Col microRiver = h.col(44, 64);
+        assertEquals(R16HeightTileLayer.HeightSampleState.VALID, microRiver.hState);
+        assertEquals(3, h.rig.runtimeData().height().sampleDecimetresOrNodata(44, 64));
+        assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, microRiver.fieldKind,
+            "positive non-emergent DEM + river reach must classify as KIND_OCEAN");
+        assertEquals(microRiver.origTop, microRiver.terrainTop,
+            "non-emergent ocean∪river must keep open-ocean floor (no river carve)");
+        assertEquals(64, microRiver.plannedWaterY);
+        assertTrue(microRiver.origTop < 64,
+            "computeSurfaceY must use ocean floor for non-emergent DEM, not raw near-sea surface; got " + microRiver.origTop);
+
+        // Emergent inland river control still KIND_RIVER.
+        Col landRiver = h.col(64, 24);
+        assertEquals(R16HeightTileLayer.HeightSampleState.VALID, landRiver.hState);
+        assertTrue(h.rig.runtimeData().height().sampleDecimetresOrNodata(64, 24) > 0);
+        assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_RIVER, landRiver.fieldKind,
+            "emergent dry-land river must remain KIND_RIVER");
+        assertTrue(landRiver.terrainTop <= 62, "inland river bowl still carved, top=" + landRiver.terrainTop);
+    }
+
+    @Test
     void realGbDiagnosticSitesRegressionWhenDatasetAvailable() throws Exception {
+
         Path overlay = resolveGbOverlayIfPresent();
         assumeTrue(overlay != null, "Real GB dataset not present locally; skipping real-GB regression check");
 

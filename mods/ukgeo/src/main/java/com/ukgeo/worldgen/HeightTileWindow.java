@@ -398,6 +398,30 @@ final class HeightTileWindow {
     }
 
     /**
+     * Same dry-land seed predicate as the EDT path, using cached emerge flags when
+     * {@code (worldX, worldZ)} and its 4-neighbours sit inside this window.
+     */
+    boolean isDryLandSeedAt(int worldX, int worldZ) {
+        int localX = worldX - originBlockX;
+        int localZ = worldZ - originBlockZ;
+        if (localX < 0 || localZ < 0 || localX >= sizeX || localZ >= sizeZ) {
+            return false;
+        }
+        // Neighbourhood / islet rule needs adjacent samples; fall back to raw sample path at the rim.
+        if (localX == 0 || localZ == 0 || localX + 1 >= sizeX || localZ + 1 >= sizeZ) {
+            return isDryLandSeedSample(
+                landSeedPolicy,
+                decimetresOrNodata(worldX, worldZ),
+                localX > 0 ? decimetresOrNodata(worldX - 1, worldZ) : NODATA,
+                localX + 1 < sizeX ? decimetresOrNodata(worldX + 1, worldZ) : NODATA,
+                localZ > 0 ? decimetresOrNodata(worldX, worldZ - 1) : NODATA,
+                localZ + 1 < sizeZ ? decimetresOrNodata(worldX, worldZ + 1) : NODATA
+            );
+        }
+        return isDryLandSeed(localZ * sizeX + localX, ensureEmergentSamples());
+    }
+
+    /**
      * Null-window / fallback dry-land seed check using the same emerge + neighbourhood / islet
      * rules as the window EDT path. NODATA and non-positive bathymetry never seed.
      */

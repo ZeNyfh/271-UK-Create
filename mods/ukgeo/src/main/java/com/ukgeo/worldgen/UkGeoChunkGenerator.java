@@ -2826,6 +2826,20 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                         }
                     }
 
+                    // WG3.8: non-emergent DEM (dm<=0, micro-heights that fail DryLandSeedPolicy, islets)
+                    // is represented ocean for classification — before river, so river∪zero/micro DEM
+                    // cannot become KIND_RIVER and escape WG3.7's ocean-floor no-carve path.
+                    if (!generator.isEffectiveDryLand(heightWindow, data, wx, wz)) {
+                        kind70[idx] = KIND_OCEAN;
+                        water70[idx] = (short) generator.seaLevelY;
+                        hasAnyOcean = true;
+                        if (isOceanChannelCell(generator, data, wx, wz, helperCache)) {
+                            channel70[idx] = true;
+                            hasAnyOceanChannel = true;
+                        }
+                        continue;
+                    }
+
                     if (data != null && data.riverStationsEnabled) {
                         int reachId = generator.riverReachIdAt(data, wx, wz);
                         if (reachId != 0) {
@@ -2843,16 +2857,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                                 kind70[idx] = KIND_RIVER;
                                 water70[idx] = (short) rawWater;
                                 hasAnyRiver = true;
-                                continue;
                             }
                         }
-                    }
-
-                    if (dm == 0) {
-                        // DEM 0.0m outside rivers/lakes is shaped by waterFloorY and flooded to seaLevelY.
-                        kind70[idx] = KIND_OCEAN;
-                        water70[idx] = (short) generator.seaLevelY;
-                        hasAnyOcean = true;
                     }
                 }
             }
@@ -5102,7 +5108,10 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     int computeSurfaceY(RuntimeData data, HeightTileWindow heightWindow, int x, int z, WaterShapeCache cache) {
         // Structure/base-height queries have no chunk window; use the cached dataset then.
         int decimetres = sampleDecimetresOrNodata(heightWindow, x, z);
-        if (decimetres == HeightTileWindow.NODATA) {
+        // WG3.8: NODATA and non-emergent VALID DEM share the open-ocean floor path (same effective
+        // dry-land predicate as CombinedWaterField / land EDT). Positive micro-heights that fail
+        // DryLandSeedPolicy must not keep rawSurfaceY at/near sea level.
+        if (decimetres == HeightTileWindow.NODATA || !isEffectiveDryLand(heightWindow, data, x, z)) {
             return waterFloorY(data, heightWindow, x, z, oceanDeepFloorY(), cache);
         }
         int rawSurfaceY = rawSurfaceY(heightWindow, x, z, decimetres);
@@ -5387,15 +5396,48 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         return new DryLandSeedPolicy(heightScale, lowlandExtraScale, lowlandCeilingMetres);
     }
 
+    /**
+     * Shared effective dry-land predicate used by CombinedWaterField Pass 1, ocean-floor EDT seeds,
+     * and {@link #computeSurfaceY}. Matches HeightTileWindow EDT / {@link HeightTileWindow#isDryLandSeedSample}
+     * (emerge-above-sea after lowland scaling + 4-neighbour / ≥2-block islet rule).
+     */
+    boolean isEffectiveDryLand(HeightTileWindow heightWindow, RuntimeData data, int x, int z) {
+        if (heightWindow != null && heightWindow.coversBox(x - 1, z - 1, x + 1, z + 1)) {
+            return heightWindow.isDryLandSeedAt(x, z);
+        }
+        DryLandSeedPolicy policy = heightWindow != null ? heightWindow.landSeedPolicy() : dryLandSeedPolicy();
+        return isDryLandSeedAt(heightWindow, data, policy, x, z);
+    }
+
     private boolean isDryLandSeedAt(HeightTileWindow heightWindow, DryLandSeedPolicy policy, int wx, int wz) {
+        return isDryLandSeedAt(heightWindow, null, policy, wx, wz);
+    }
+
+    private boolean isDryLandSeedAt(
+        HeightTileWindow heightWindow,
+        RuntimeData data,
+        DryLandSeedPolicy policy,
+        int wx,
+        int wz
+    ) {
         return HeightTileWindow.isDryLandSeedSample(
             policy,
-            sampleDecimetresOrNodata(heightWindow, wx, wz),
-            sampleDecimetresOrNodata(heightWindow, wx - 1, wz),
-            sampleDecimetresOrNodata(heightWindow, wx + 1, wz),
-            sampleDecimetresOrNodata(heightWindow, wx, wz - 1),
-            sampleDecimetresOrNodata(heightWindow, wx, wz + 1)
+            sampleDecimetresForDryLand(heightWindow, data, wx, wz),
+            sampleDecimetresForDryLand(heightWindow, data, wx - 1, wz),
+            sampleDecimetresForDryLand(heightWindow, data, wx + 1, wz),
+            sampleDecimetresForDryLand(heightWindow, data, wx, wz - 1),
+            sampleDecimetresForDryLand(heightWindow, data, wx, wz + 1)
         );
+    }
+
+    private int sampleDecimetresForDryLand(HeightTileWindow heightWindow, RuntimeData data, int x, int z) {
+        if (heightWindow != null && heightWindow.coversBox(x, z, x, z)) {
+            return heightWindow.decimetresOrNodata(x, z);
+        }
+        if (data != null && data.height != null) {
+            return data.height.sampleDecimetresOrNodata(x, z);
+        }
+        return sampleDecimetresOrNodata(heightWindow, x, z);
     }
 
     private int sampleDecimetresOrNodata(HeightTileWindow heightWindow, int x, int z) {
