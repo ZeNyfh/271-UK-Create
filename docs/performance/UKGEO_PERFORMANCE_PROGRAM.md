@@ -1399,7 +1399,7 @@ GB shortfall drivers (detailed metrics): vanilla `gridMs+interpMs` much greater 
 
 **Implementation:** `Implemented` | **AI verification:** `Passing` | **Human verification:** `Not tested`  
 **Commit:** `ce0fbcfd7f` (+ follow-up `e9687405cf` beach/steep + solid ocean-channel bed)  
-**Build:** Pending (deploy build)  
+**Build:** Succeeded (WG3.6 deploy + WG3.7 clean rebuild/deploy)  
 **Human visual verification:** Pending  
 **Files changed:** `DryLandSeedPolicy.java`, `HeightTileWindow.java`, `UkGeoChunkGenerator.java`, `ChunkTerrainPlanner.java`, `OceanFloorMicroHeightRegressionTest.java`, parity baselines, `UKGEO_PERFORMANCE_PROGRAM.md`
 
