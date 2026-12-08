@@ -16,9 +16,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * WG3.3: river channel geometry (bowl cross-section, centre depth, width) must survive where the
- * river raster overlaps represented ocean (in-bounds NODATA / negative bathymetry), while the water
- * surface still meets sea level and the open ocean floor stays owned by the ocean terrain system.
+ * WG3.7 (supersedes WG3.3 bed carving): where river raster overlaps represented ocean, river ∪ ocean
+ * is one water body for the floor — ocean columns keep {@code waterFloorY} (no separate river trench).
+ * Inland bowls, sea-level water-plane blending, and open ocean outside the overlap are preserved.
  */
 class RiverChannelOceanRegressionTest {
     private static final int SEA = 64;
@@ -66,16 +66,17 @@ class RiverChannelOceanRegressionTest {
 
         int inland = centreDepth(h, true, 36, 64);
         int justBefore = centreDepth(h, true, 62, 64);
-        int justAfter = centreDepth(h, true, 67, 64);
-        int further = centreDepth(h, true, 80, 64);
         assertTrue(inland >= 3, "Inland reference channel must have a real bowl, depth=" + inland);
         assertTrue(justBefore >= inland - 1, "Channel must not shoal before the coast: inland=" + inland + " before=" + justBefore);
-        assertTrue(justAfter >= inland - 1, "Channel must keep most of its depth just after NODATA: inland=" + inland + " after=" + justAfter);
-        assertTrue(further >= inland - 1, "Channel over ocean keeps its bowl: inland=" + inland + " further=" + further);
-        for (int z : new int[]{36, 62, 67, 80, 96}) {
-            assertBowl(h, true, z, 64, 5, "into-nodata z=" + z);
+        assertBowl(h, true, 36, 64, 5, "into-nodata inland");
+        assertBowl(h, true, 62, 64, 5, "into-nodata before-coast");
+        for (int z : new int[]{67, 80, 96}) {
+            Col c = h.col(64, z);
+            assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, c.fieldKind(), "Expected KIND_OCEAN over NODATA at z=" + z);
+            assertEquals(c.origTop(), c.terrainTop(), "Ocean∪river must not carve a trench at z=" + z);
+            assertEquals(SEA, c.plannedWaterY(), "Ocean water plane at z=" + z);
         }
-        assertCentreline(h, true, 64, 30, 112, "into-nodata");
+        assertCentreline(h, true, 64, 30, 62, "into-nodata inland");
     }
 
     @Test
@@ -95,11 +96,15 @@ class RiverChannelOceanRegressionTest {
         assertEquals(R16HeightTileLayer.HeightSampleState.NEGATIVE_BATHY, h.col(64, 72).hState());
         assertEquals(R16HeightTileLayer.HeightSampleState.NODATA, h.col(64, 100).hState());
         int inland = centreDepth(h, true, 36, 64);
+        assertTrue(inland >= 3, "Inland reference must keep a bowl, depth=" + inland);
+        assertBowl(h, true, 36, 64, 5, "neg-bathy inland");
         for (int z : new int[]{68, 76, 88, 100}) {
-            assertBowl(h, true, z, 64, 5, "neg-bathy z=" + z);
-            assertTrue(centreDepth(h, true, z, 64) >= inland - 1, "Negative bathymetry must not shoal the channel at z=" + z);
+            Col c = h.col(64, z);
+            assertTrue(c.fieldKind() == UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, "Ocean kind at z=" + z);
+            assertEquals(c.origTop(), c.terrainTop(), "Neg-bathy∪river must keep ocean floor at z=" + z);
+            assertEquals(SEA, c.plannedWaterY());
         }
-        assertCentreline(h, true, 64, 30, 116, "neg-bathy");
+        assertCentreline(h, true, 64, 30, 62, "neg-bathy inland");
     }
 
     @Test
@@ -111,14 +116,15 @@ class RiverChannelOceanRegressionTest {
         g.stampStraightRiverZ(64, 4, 80, 5, 4, 204, SEA);
         keepTilesValid(g);
         Harness h = new Harness(g.writeTo(temp.resolve("extended")));
-        for (int z : new int[]{56, 64, 72}) {
-            assertBowl(h, true, z, 64, 5, "extended z=" + z);
-        }
-        assertCentreline(h, true, 64, 24, 90, "extended");
-        for (int z = 92; z <= 110; z++) {
+        assertBowl(h, true, 24, 64, 5, "extended inland");
+        // Ocean starts at z=48; river stamp ends ~80. Overlap must not trench; past the raster stays ocean floor.
+        for (int z = 56; z <= 110; z++) {
             Col c = h.col(64, z);
-            assertEquals(c.origTop(), c.terrainTop(), "Open ocean past the channel end keeps the ocean floor at z=" + z);
+            if (c.fieldKind() == UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN) {
+                assertEquals(c.origTop(), c.terrainTop(), "Open ocean / ocean∪river floor at z=" + z);
+            }
         }
+        assertCentreline(h, true, 64, 24, 46, "extended inland");
     }
 
     @Test
@@ -136,30 +142,25 @@ class RiverChannelOceanRegressionTest {
         g.stampLineRiver(16, 16, 104, 104, 5, 4, 205, SEA);
         keepTilesValid(g);
         Harness h = new Harness(g.writeTo(temp.resolve("angled")));
-        int inland = h.col(40, 40).origTop() - 0;
         int inlandDepth = SEA - h.col(40, 40).terrainTop();
-        assertTrue(inlandDepth >= 3, "Inland diagonal reference must be a real channel, depth=" + inlandDepth + " orig=" + inland);
+        assertTrue(inlandDepth >= 3, "Inland diagonal reference must be a real channel, depth=" + inlandDepth);
         for (int i = 44; i <= 96; i++) {
             Col c = h.col(i, i);
             assertEquals(SEA, c.plannedWaterY(), "Continuous water on diagonal at " + i);
-            assertTrue(SEA - c.terrainTop() >= inlandDepth - 1, "Diagonal centre keeps depth at " + i + ": top=" + c.terrainTop());
             assertTrue(c.terrainTop() <= c.origTop(), "No raised bed on diagonal at " + i);
-        }
-        for (int centre : new int[]{56, 66, 76}) {
-            int prev = Integer.MIN_VALUE;
-            int edgeTop = h.col(centre - 3, centre + 3).terrainTop();
-            Col centreCol = h.col(centre, centre);
-            if (centreCol.terrainTop() < centreCol.origTop() || centreCol.hState() == R16HeightTileLayer.HeightSampleState.VALID) {
-                assertTrue(centreCol.terrainTop() < edgeTop, "Diagonal cross-section centre deeper than edge at " + centre);
-            }
-            for (int k = -3; k <= 0; k++) {
-                Col c = h.col(centre + k, centre - k);
-                if (prev != Integer.MIN_VALUE && (c.terrainTop() < c.origTop() || c.hState() == R16HeightTileLayer.HeightSampleState.VALID)) {
-                    assertTrue(c.terrainTop() <= prev, "No raised underwater bank across diagonal at " + centre + " k=" + k);
-                }
-                prev = c.terrainTop();
+            if (c.hState() == R16HeightTileLayer.HeightSampleState.VALID
+                && c.fieldKind() == UkGeoChunkGenerator.CombinedWaterField.KIND_RIVER) {
+                assertTrue(SEA - c.terrainTop() >= inlandDepth - 1, "Inland diagonal keeps bowl at " + i);
+            } else if (c.fieldKind() == UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN) {
+                assertEquals(c.origTop(), c.terrainTop(), "Ocean∪river diagonal keeps ocean floor at " + i);
             }
         }
+        // Inland cross-section only (still on VALID land).
+        int centre = 56;
+        int edgeTop = h.col(centre - 3, centre + 3).terrainTop();
+        Col centreCol = h.col(centre, centre);
+        assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_RIVER, centreCol.fieldKind());
+        assertTrue(centreCol.terrainTop() < edgeTop, "Inland diagonal centre deeper than edge at " + centre);
     }
 
     @Test
@@ -174,11 +175,16 @@ class RiverChannelOceanRegressionTest {
         Harness h = new Harness(g.writeTo(temp.resolve("broad")));
         int inland = centreDepth(h, true, 40, 64);
         assertTrue(inland >= 5, "Broad estuary must be deep inland, depth=" + inland);
-        for (int z : new int[]{40, 60, 68, 80}) {
-            assertBowl(h, true, z, 64, 14, "broad z=" + z);
-            assertTrue(centreDepth(h, true, z, 64) >= inland - 1, "Broad estuary keeps depth at z=" + z);
+        for (int z : new int[]{40, 60}) {
+            assertBowl(h, true, z, 64, 14, "broad inland z=" + z);
+            assertTrue(centreDepth(h, true, z, 64) >= inland - 1, "Broad estuary keeps inland depth at z=" + z);
         }
-        assertCentreline(h, true, 64, 30, 108, "broad");
+        for (int z : new int[]{68, 80}) {
+            Col c = h.col(64, z);
+            assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, c.fieldKind());
+            assertEquals(c.origTop(), c.terrainTop(), "Broad estuary ocean∪river keeps ocean floor at z=" + z);
+        }
+        assertCentreline(h, true, 64, 30, 62, "broad inland");
     }
 
     @Test
@@ -193,10 +199,14 @@ class RiverChannelOceanRegressionTest {
         for (int z = 40; z <= 84; z++) {
             Col c = h.col(64, z);
             assertEquals(SEA, c.plannedWaterY(), "Narrow mouth water continuous at z=" + z);
-            assertTrue(c.terrainTop() <= 62, "Narrow mouth has no shoal or dry gap at z=" + z + ", top=" + c.terrainTop());
-            assertTrue(c.terrainTop() <= c.origTop() || c.hState() == R16HeightTileLayer.HeightSampleState.VALID, "No raised bed at z=" + z);
+            assertTrue(c.terrainTop() < SEA, "Narrow mouth has no dry gap at z=" + z + ", top=" + c.terrainTop());
+            if (c.fieldKind() == UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN) {
+                assertEquals(c.origTop(), c.terrainTop(), "Narrow mouth ocean∪river keeps ocean floor at z=" + z);
+            } else {
+                assertTrue(c.terrainTop() <= 62, "Narrow inland mouth must not shoal at z=" + z + ", top=" + c.terrainTop());
+            }
         }
-        assertCentreline(h, true, 64, 40, 100, "narrow");
+        assertCentreline(h, true, 64, 40, 62, "narrow inland");
     }
 
     @Test
@@ -209,12 +219,13 @@ class RiverChannelOceanRegressionTest {
         keepTilesValid(g);
         Harness h = new Harness(g.writeTo(temp.resolve("parallel")));
         for (int x : new int[]{40, 56, 72}) {
-            assertBowl(h, false, x, 64, 5, "parallel x=" + x);
-        }
-        for (int x = 24; x <= 104; x++) {
+            // Landward half (VALID river) keeps a bowl; seaward half is open ocean floor (union).
             Col landward = h.col(x, 62);
             Col seaward = h.col(x, 66);
-            assertTrue(Math.abs(landward.terrainTop() - seaward.terrainTop()) <= 1, "Channel straddling the shoreline must be symmetric at x=" + x);
+            assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_RIVER, landward.fieldKind());
+            assertTrue(landward.plannedWaterY() - landward.terrainTop() >= 2, "Landward parallel river keeps depth at x=" + x);
+            assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, seaward.fieldKind());
+            assertEquals(seaward.origTop(), seaward.terrainTop(), "Seaward parallel ocean∪river keeps ocean floor at x=" + x);
         }
     }
 
@@ -247,10 +258,16 @@ class RiverChannelOceanRegressionTest {
                 assertEquals(cf.plannedWaterY(), cr.plannedWaterY(), "Chunk-order water mismatch at (" + x + "," + z + ")");
             }
         }
-        for (int x : new int[]{56, 63, 64, 65, 80, 127, 128}) {
-            assertBowl(forward, false, x, 64, 6, "seam x=" + x);
+        for (int x : new int[]{56, 63}) {
+            assertBowl(forward, false, x, 64, 6, "seam inland x=" + x);
         }
-        assertCentreline(forward, false, 64, 24, 150, "seam");
+        for (int x : new int[]{65, 80, 127, 128}) {
+            Col c = forward.col(x, 64);
+            if (c.fieldKind() == UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN) {
+                assertEquals(c.origTop(), c.terrainTop(), "Seam ocean∪river keeps ocean floor at x=" + x);
+            }
+        }
+        assertCentreline(forward, false, 64, 24, 62, "seam inland");
     }
 
     @Test
@@ -268,10 +285,14 @@ class RiverChannelOceanRegressionTest {
                 Col c = h.col(64, z);
                 assertTrue(Math.abs(c.plannedWaterY() - prevW) <= 1, "Water meets sea level smoothly at z=" + z + " baked=" + baked);
                 prevW = c.plannedWaterY();
-                assertTrue(c.plannedWaterY() - c.terrainTop() >= 3, "Centre keeps bowl depth through the mouth at z=" + z + " baked=" + baked);
+                if (c.fieldKind() == UkGeoChunkGenerator.CombinedWaterField.KIND_RIVER) {
+                    assertTrue(c.plannedWaterY() - c.terrainTop() >= 3, "Inland centre keeps bowl at z=" + z + " baked=" + baked);
+                } else if (c.fieldKind() == UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN) {
+                    assertEquals(c.origTop(), c.terrainTop(), "Ocean∪river keeps ocean floor at z=" + z + " baked=" + baked);
+                }
             }
             assertEquals(SEA, h.col(64, 80).plannedWaterY());
-            assertCentreline(h, true, 64, 40, 104, "baked=" + baked);
+            assertCentreline(h, true, 64, 40, 70, "baked=" + baked);
         }
     }
 

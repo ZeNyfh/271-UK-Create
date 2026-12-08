@@ -1044,20 +1044,13 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         RiverShape shape;
 
         if (kind == CombinedWaterField.KIND_OCEAN) {
-            shape = field.isOceanChannel(localIdx)
-                ? oceanChannelShape(data, field, localIdx, x, z, originalSurfaceY, minBuildY, cache)
-                : null;
-            if (shape != null) {
-                if (stats != null) {
-                    stats.waterBranchRiverCount++;
-                    stats.waterBranchRiverNanos += Math.max(0L, System.nanoTime() - startNanos);
-                }
-            } else {
-                shape = RiverShape.none(originalSurfaceY);
-                if (stats != null) {
-                    stats.waterBranchOtherCount++;
-                    stats.waterBranchOtherNanos += Math.max(0L, System.nanoTime() - startNanos);
-                }
+            // WG3.7: river ∪ represented ocean is one water body for the floor. Overlapping river
+            // raster must not carve a separate channel bowl into open ocean (chopped underwater
+            // fingers). Keep the open-ocean seabed; inland KIND_RIVER bowls stay below.
+            shape = RiverShape.none(originalSurfaceY);
+            if (stats != null) {
+                stats.waterBranchOtherCount++;
+                stats.waterBranchOtherNanos += Math.max(0L, System.nanoTime() - startNanos);
             }
         } else if (kind == CombinedWaterField.KIND_LAKE) {
             int waterSurface = field.waterY(localIdx);
@@ -1198,7 +1191,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
 
     /**
      * Represented ocean (in-bounds NODATA or negative bathymetry) that a river reach overlaps.
-     * Such columns have no land height but may still carry the river channel's geometry.
+     * Still consulted so ocean∪river columns enter the combined water field for shoreline /
+     * mouth blending; WG3.7 no longer carves a separate river bed under those columns.
      */
     boolean mayCarryOceanChannel(RuntimeData data, HeightTileWindow heightWindow, int x, int z) {
         if (data == null || !data.riverStationsEnabled) {
@@ -1209,47 +1203,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     }
 
     /**
-     * River channel carried over represented ocean: the surface stays at the ocean water level,
-     * the bed follows the river's own bowl and is only ever cut below the existing ocean floor.
-     */
-    private RiverShape oceanChannelShape(
-        RuntimeData data,
-        CombinedWaterField field,
-        int localIdx,
-        int x,
-        int z,
-        int oceanFloorY,
-        int minBuildY,
-        WaterShapeCache cache
-    ) {
-        int waterY = field.waterY(localIdx);
-        int depth = channelBowlDepth(data, field, localIdx, x, z, cache);
-        float mouthWeight = field.lakeMouthWeight(localIdx);
-        if (mouthWeight > 0.0f) {
-            depth = RiverLakeTransition.blendDepth(depth, LakeBathymetry.depthBlocks(field.channelEdgeDistance(localIdx), x, z), mouthWeight);
-        }
-        int bed = Math.min(RiverWaterPlane.bedUnderPlane(waterY, depth, minBuildY), oceanFloorY);
-        bed = mergeBedIntoOpenOcean(field, localIdx, bed);
-        if (bed >= oceanFloorY) {
-            return null;
-        }
-        // Sand bed matches open-ocean seabed; oceanChannel flag drives columnStateFor / smoothing skips.
-        // Never use AIR here — enforceWaterColumns places floorMaterial as a solid contact block.
-        return new RiverShape(true, true, bed, waterY, Blocks.SAND.defaultBlockState(), false, true);
-    }
-
-    /** River bowl depth from the river-only channel-edge distance. */
-    private int channelBowlDepth(RuntimeData data, CombinedWaterField field, int localIdx, int x, int z, WaterShapeCache cache) {
-        double edgeDistance = Math.max(0.5, field.channelEdgeDistance(localIdx) - 0.5);
-        int halfWidth = resolveLocalRiverHalfWidth(data, x, z, cache);
-        int order = resolveLocalRiverOrder(data, x, z, halfWidth, cache);
-        int maxDepth = riverMaxDepth(0.0, order, halfWidth);
-        return RiverWaterPlane.smoothBowlDepth(edgeDistance, halfWidth, maxDepth);
-    }
-
-    /**
-     * Where the channel edge is open (non-channel) ocean, keep the bed at or below the
-     * shallowest ocean floor there so the channel opens into the sea without a sill.
+     * Where an inland river/lake bed's channel-edge seed is open (non-channel) ocean, keep the
+     * bed at or below the shallowest ocean floor there so the landward channel opens into the
+     * sea without a sill. Does not carve ocean columns (those stay on {@code waterFloorY}).
      */
     private int mergeBedIntoOpenOcean(CombinedWaterField field, int localIdx, int bed) {
         if (!field.channelEdgeIsOcean(localIdx)) {
@@ -3138,9 +3094,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 }
             }
 
-            // Pass 4c: River-only channel-edge distance. Water connectivity above still treats every
-            // represented ocean cell as wet; channel depth instead measures to dry land or to ocean the
-            // river raster does not cover, so channels keep their bowl where they overlap ocean.
+            // Pass 4c: River-only channel-edge distance for inland KIND_RIVER / lake bowls.
+            // Ocean-channel cells remap to KIND_RIVER so landward bowls do not shoal at the coast;
+            // WG3.7 no longer carves those ocean columns — their floor stays open-ocean waterFloorY.
             boolean[] outOceanChannel = null;
             float[] outEdgeDist = null;
             boolean[] outEdgeIsOcean = null;

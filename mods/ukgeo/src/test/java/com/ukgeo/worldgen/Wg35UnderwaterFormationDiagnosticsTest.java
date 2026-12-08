@@ -54,10 +54,6 @@ class Wg35UnderwaterFormationDiagnosticsTest {
         edgeDist.setAccessible(true);
         Method edgeIsOcean = UkGeoChunkGenerator.CombinedWaterField.class.getDeclaredMethod("channelEdgeIsOcean", int.class);
         edgeIsOcean.setAccessible(true);
-        Method bowlDepth = UkGeoChunkGenerator.class.getDeclaredMethod(
-            "channelBowlDepth", UkGeoChunkGenerator.RuntimeData.class, UkGeoChunkGenerator.CombinedWaterField.class, int.class, int.class, int.class,
-            UkGeoChunkGenerator.WaterShapeCache.class);
-        bowlDepth.setAccessible(true);
         Method mergeBed = UkGeoChunkGenerator.class.getDeclaredMethod(
             "mergeBedIntoOpenOcean", UkGeoChunkGenerator.CombinedWaterField.class, int.class, int.class);
         mergeBed.setAccessible(true);
@@ -65,10 +61,6 @@ class Wg35UnderwaterFormationDiagnosticsTest {
             "resolveLocalRiverHalfWidth", UkGeoChunkGenerator.RuntimeData.class, int.class, int.class,
             UkGeoChunkGenerator.WaterShapeCache.class);
         resolveHw.setAccessible(true);
-        Method resolveOrder = UkGeoChunkGenerator.class.getDeclaredMethod(
-            "resolveLocalRiverOrder", UkGeoChunkGenerator.RuntimeData.class, int.class, int.class, int.class,
-            UkGeoChunkGenerator.WaterShapeCache.class);
-        resolveOrder.setAccessible(true);
         Method isBaseWet = UkGeoChunkGenerator.CombinedWaterField.class.getDeclaredMethod(
             "isBaseWetRiverCell", UkGeoChunkGenerator.class, UkGeoChunkGenerator.RuntimeData.class, int.class, int.class,
             UkGeoChunkGenerator.WaterShapeCache.class);
@@ -95,7 +87,7 @@ class Wg35UnderwaterFormationDiagnosticsTest {
             csv.add("x,z,heightState,rawDm,oceanFloorY,landDist,slopeWeight,"
                 + "reachId,raster,halfWidthLayer,resolvedHw,riverDistCode,bakedWaterY,"
                 + "baseWet,oceanChannelCell,fieldKind,isOceanChannel,channelEdgeDist,channelEdgeIsOcean,"
-                + "bowlDepth,bedUnderPlane,bedAfterFloorClamp,bedAfterMerge,"
+                + "inlandBowlDepthOr0,bedUnderPlane,bedAfterFloorClamp,bedAfterMerge,"
                 + "finalTerrainTop,finalHasWater,finalWaterY,raisedAboveFloor,deltaFromFloor");
             int raised = 0, channel = 0, gaps = 0;
             int minFloor = Integer.MAX_VALUE, maxFloor = Integer.MIN_VALUE;
@@ -137,8 +129,13 @@ class Wg35UnderwaterFormationDiagnosticsTest {
                     int bedPlane = oceanFloorY;
                     int bedClamp = oceanFloorY;
                     int bedMerge = oceanFloorY;
-                    if (isCh || field.kind(li) == UkGeoChunkGenerator.CombinedWaterField.KIND_RIVER || field.kind(li) == UkGeoChunkGenerator.CombinedWaterField.KIND_BRIDGED_MOUTH) {
-                        bowl = (Integer) bowlDepth.invoke(gen, data, field, li, x, z, null);
+                    byte kind = field.kind(li);
+                    // WG3.7: ocean∪river columns keep oceanFloorY (no separate channel bowl).
+                    if (kind == UkGeoChunkGenerator.CombinedWaterField.KIND_RIVER
+                        || kind == UkGeoChunkGenerator.CombinedWaterField.KIND_BRIDGED_MOUTH) {
+                        double edgeDistance = Math.max(0.5, edge - 0.5);
+                        int halfWidth = Math.max(1, resolvedHw);
+                        bowl = RiverWaterPlane.smoothBowlDepth(edgeDistance, halfWidth, Math.max(2, Math.min(8, halfWidth)));
                         int waterY = field.waterY(li);
                         bedPlane = RiverWaterPlane.bedUnderPlane(waterY, bowl, minBuildY);
                         bedClamp = Math.min(bedPlane, oceanFloorY);
@@ -191,12 +188,8 @@ class Wg35UnderwaterFormationDiagnosticsTest {
                 boolean isCh = (Boolean) oceanChannel.invoke(field, li);
                 float edge = ((Number) edgeDist.invoke(field, li)).floatValue();
                 int floor = gen.computeSurfaceY(data, null, x, z);
+                // WG3.7: ocean-channel beds are no longer carved; bedMerge equals open-ocean floor.
                 int bedMerge = floor;
-                if (isCh) {
-                    int bowl = (Integer) bowlDepth.invoke(gen, data, field, li, x, z, null);
-                    int bedClamp = Math.min(RiverWaterPlane.bedUnderPlane(field.waterY(li), bowl, minBuildY), floor);
-                    bedMerge = (Integer) mergeBed.invoke(gen, field, li, bedClamp);
-                }
                 int raster = data.riverLayer() == null ? 0 : data.riverLayer().sampleOrDefault(x, z, 0);
                 int reachId = data.riverReachIdLayer() == null ? 0 : data.riverReachIdLayer().sampleOrDefault(x, z, 0);
                 summary.add(String.format(Locale.ROOT, "%d,%d,%d,%d,%d,%s,%d,%d,%.2f",

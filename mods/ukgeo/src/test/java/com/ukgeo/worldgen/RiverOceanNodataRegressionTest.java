@@ -60,9 +60,8 @@ class RiverOceanNodataRegressionTest {
                 assertEquals(R16HeightTileLayer.HeightSampleState.NODATA, c.hState);
                 assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, c.fieldKind, "Expected KIND_OCEAN in NODATA at z=" + z);
                 assertFalse(c.hasHeightData, "Ocean NODATA column must have hasHeightData=false");
-                // WG3.3: the river raster continues over ocean, so the channel may only cut below the ocean floor.
-                assertTrue(c.terrainTop <= c.origTop, "Channel over ocean must never raise the ocean floor at z=" + z);
-                assertTrue(c.terrainTop < 62, "Channel centreline over ocean keeps its bowl depth at z=" + z + ", top=" + c.terrainTop);
+                // WG3.7: river ∪ ocean share one floor — overlapping river must not trench the open-ocean seabed.
+                assertEquals(c.origTop, c.terrainTop, "Ocean∪river column must keep open-ocean floor at z=" + z);
                 assertEquals(64, c.plannedWaterY, "Ocean column must fill to seaLevel=64");
             }
         }
@@ -202,14 +201,14 @@ class RiverOceanNodataRegressionTest {
         for (int z = 40; z <= 88; z++) {
             Col c = h.col(64, z);
             assertEquals(64, c.plannedWaterY, "Continuous water across VALID->NODATA->VALID at z=" + z);
-            assertTrue(c.terrainTop <= 62, "No false bank lip at VALID/NODATA transitions at z=" + z + ", top=" + c.terrainTop);
             if (z >= 52 && z <= 75) {
                 assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, c.fieldKind);
                 assertFalse(c.hasHeightData);
-                assertTrue(c.terrainTop <= c.origTop, "Channel over NODATA inlet must not raise the ocean floor at z=" + z);
+                assertEquals(c.origTop, c.terrainTop, "Ocean∪river inlet must keep open-ocean floor at z=" + z);
             } else {
                 assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_RIVER, c.fieldKind);
                 assertTrue(c.hasHeightData);
+                assertTrue(c.terrainTop <= 62, "No false bank lip on inland river at z=" + z + ", top=" + c.terrainTop);
             }
         }
     }
@@ -371,14 +370,24 @@ class RiverOceanNodataRegressionTest {
             assertTrue(col.terrainTop() <= col.originalSurfaceY(), "No raised bed at (x=" + x + ", z=12318)");
         }
         int prevTop = Integer.MIN_VALUE;
+        byte prevKind = -1;
         for (int x = 6279; x <= 6289; x++) {
             ChunkTerrainPlanner.ColumnPlan col = RiverOceanNodataDiagnosticsTest.sampleCol(rig, planMap, x, 12277);
+            UkGeoChunkGenerator.CombinedWaterField field = rig.generator().debugCombinedWaterField(rig.runtimeData(), x, 12277);
+            byte kind = field.kind(field.localIndex(x, 12277));
             assertEquals(64, ChunkTerrainPlanner.plannedWaterSurfaceY(col, 64), "Former perched Y=65 sill at (" + x + ", 12277) must be Y=64");
             assertTrue(col.terrainTop() <= 62, "No perched sill across intertidal/ocean seam at (" + x + ", 12277), got " + col.terrainTop());
-            if (prevTop != Integer.MIN_VALUE) {
-                assertTrue(Math.abs(col.terrainTop() - prevTop) <= 1, "Seamless channel floor across intertidal/ocean seam at (" + x + ", 12277)");
+            assertTrue(col.terrainTop() <= col.originalSurfaceY(), "No raised bed at (" + x + ", 12277)");
+            if (kind == UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN) {
+                // WG3.7: ocean∪river keeps open-ocean floor (may step vs inland river bowl).
+                assertEquals(col.originalSurfaceY(), col.terrainTop(), "Ocean∪river seam keeps ocean floor at (" + x + ", 12277)");
+            }
+            if (prevTop != Integer.MIN_VALUE && prevKind == kind) {
+                assertTrue(Math.abs(col.terrainTop() - prevTop) <= 1,
+                    "Seamless floor within same water kind across intertidal/ocean seam at (" + x + ", 12277)");
             }
             prevTop = col.terrainTop();
+            prevKind = kind;
         }
     }
 
