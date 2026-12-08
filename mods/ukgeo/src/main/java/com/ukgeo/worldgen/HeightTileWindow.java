@@ -31,8 +31,11 @@ final class HeightTileWindow {
     private final boolean allTilesValidData;
     private volatile byte anyLandState;
     private volatile ShoreWaterBox shoreWaterBox;
-    /** Lazy Felzenszwalb Euclidean squared distance to nearest VALID land (dm > 0). */
+    /** Lazy Felzenszwalb Euclidean squared distance to nearest dry-land seed (emergent after scaling). */
     private volatile int[] landDistSq;
+    /** Cached emergesAboveSea classification for samples; rebuilt when landSeedPolicy changes. */
+    private volatile boolean[] emergentSamples;
+    private volatile DryLandSeedPolicy landSeedPolicy = new DryLandSeedPolicy(1.0, 0.0, 120.0);
 
     private record ShoreWaterBox(int minX, int maxX, int minZ, int maxZ, boolean hasWater) {
     }
@@ -176,16 +179,26 @@ final class HeightTileWindow {
             : R16HeightTileLayer.HeightSampleState.VALID;
     }
 
+    void setLandSeedPolicy(DryLandSeedPolicy policy) {
+        this.landSeedPolicy = policy == null ? new DryLandSeedPolicy(1.0, 0.0, 120.0) : policy;
+        landDistSq = null;
+        emergentSamples = null;
+        anyLandState = 0;
+    }
+
+    DryLandSeedPolicy landSeedPolicy() {
+        return landSeedPolicy;
+    }
+
     boolean containsAnyLand() {
         byte state = anyLandState;
         if (state != 0) {
             return state > 0;
         }
+        boolean[] emerges = ensureEmergentSamples();
         boolean found = false;
-        short[] s = samples;
-        for (int i = 0; i < s.length; i++) {
-            int v = R16HeightTileLayer.normalizeSample(s[i]);
-            if (v != NODATA && v > 0) {
+        for (int i = 0; i < emerges.length; i++) {
+            if (isDryLandSeed(i, emerges)) {
                 found = true;
                 break;
             }
@@ -268,9 +281,10 @@ final class HeightTileWindow {
     }
 
     /**
-     * Exact Euclidean distance in blocks to the nearest VALID land sample (dm > 0) within
-     * {@code maxRadius}, using a lazy amortized EDT over this window. Empty when no such land
-     * exists inside the radius (or the query falls outside the window).
+     * Exact Euclidean distance in blocks to the nearest dry-land seed (emerges above sea after
+     * scaling/rounding, with neighbourhood / islet support) within {@code maxRadius}, using a
+     * lazy amortized EDT over this window. Empty when no such land exists inside the radius
+     * (or the query falls outside the window).
      */
     OptionalDouble nearestLandBlocks(int worldX, int worldZ, int maxRadius) {
         double blocks = nearestLandBlocksOrNeg(worldX, worldZ, maxRadius);
@@ -314,11 +328,10 @@ final class HeightTileWindow {
 
     private int[] buildLandDistanceField() {
         int[] field = new int[sizeX * sizeZ];
-        short[] s = samples;
+        boolean[] emerges = ensureEmergentSamples();
         boolean anyLand = false;
         for (int i = 0; i < field.length; i++) {
-            int v = R16HeightTileLayer.normalizeSample(s[i]);
-            if (v != NODATA && v > 0) {
+            if (isDryLandSeed(i, emerges)) {
                 field[i] = 0;
                 anyLand = true;
             } else {
@@ -340,6 +353,72 @@ final class HeightTileWindow {
             squaredDistance1d(field, z * sizeX, 1, sizeX, line, envelope, zb);
         }
         return field;
+    }
+
+    private boolean[] ensureEmergentSamples() {
+        boolean[] emerges = emergentSamples;
+        if (emerges != null) {
+            return emerges;
+        }
+        emerges = markEmergentSamples();
+        emergentSamples = emerges;
+        return emerges;
+    }
+
+    private boolean[] markEmergentSamples() {
+        DryLandSeedPolicy policy = landSeedPolicy;
+        short[] s = samples;
+        boolean[] emerges = new boolean[s.length];
+        for (int i = 0; i < s.length; i++) {
+            emerges[i] = policy.emergesAboveSea(R16HeightTileLayer.normalizeSample(s[i]));
+        }
+        return emerges;
+    }
+
+    private boolean isDryLandSeed(int index, boolean[] emerges) {
+        if (!emerges[index]) {
+            return false;
+        }
+        int dm = R16HeightTileLayer.normalizeSample(samples[index]);
+        if (landSeedPolicy.blocksAboveSea(dm) >= 2) {
+            return true;
+        }
+        int x = index % sizeX;
+        int z = index / sizeX;
+        if (x > 0 && emerges[index - 1]) {
+            return true;
+        }
+        if (x + 1 < sizeX && emerges[index + 1]) {
+            return true;
+        }
+        if (z > 0 && emerges[index - sizeX]) {
+            return true;
+        }
+        return z + 1 < sizeZ && emerges[index + sizeX];
+    }
+
+    /**
+     * Null-window / fallback dry-land seed check using the same emerge + neighbourhood / islet
+     * rules as the window EDT path. NODATA and non-positive bathymetry never seed.
+     */
+    static boolean isDryLandSeedSample(
+        DryLandSeedPolicy policy,
+        int dm,
+        int nNegX,
+        int nPosX,
+        int nNegZ,
+        int nPosZ
+    ) {
+        if (policy == null || !policy.emergesAboveSea(dm)) {
+            return false;
+        }
+        if (policy.blocksAboveSea(dm) >= 2) {
+            return true;
+        }
+        return policy.emergesAboveSea(nNegX)
+            || policy.emergesAboveSea(nPosX)
+            || policy.emergesAboveSea(nNegZ)
+            || policy.emergesAboveSea(nPosZ);
     }
 
     /** Felzenszwalb lower-envelope pass over one row or column of squared distances, in place. */

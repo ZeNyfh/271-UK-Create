@@ -16,8 +16,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * WG3.5: isolated VALID micro-heights in NODATA ocean must not produce geometric floor towers
- * from stepped nearest-land sampling.
+ * WG3.5/WG3.6: isolated VALID micro-heights in NODATA ocean must not seed coastline distance
+ * (or create local shelves/towers). Ocean floor must follow the far real coastline; window EDT
+ * and null-window fallback must agree.
  */
 class OceanFloorMicroHeightRegressionTest {
     @TempDir
@@ -34,7 +35,7 @@ class OceanFloorMicroHeightRegressionTest {
 
     @Test
     void isolatedMicroHeightsDoNotCreateOceanFloorTowers() throws Exception {
-        // 128x128 tile of NODATA ocean with a few VALID dm=3..8 samples off the step-8 lattice,
+        // 128x128 tile of NODATA ocean with a few VALID dm=2..8 samples off the step-8 lattice,
         // plus a real coastline so open-ocean slope still has a far land target.
         SyntheticGrid g = new SyntheticGrid(0, 0, 128, 128, 64, 4);
         fillOceanNodata(g, 0, 127, 0, 127);
@@ -44,19 +45,42 @@ class OceanFloorMicroHeightRegressionTest {
             {61, 64}, {62, 65}, {63, 64}, {64, 66}, {65, 65}, {66, 64}, {67, 63}
         };
         short[] dms = {3, 5, 6, 8, 4, 2, 7};
+        java.util.Set<Long> microKeys = new java.util.HashSet<>();
         for (int i = 0; i < micros.length; i++) {
             setRawDm(g, micros[i][0], micros[i][1], dms[i]);
+            microKeys.add((((long) micros[i][0]) << 32) | (micros[i][1] & 0xffffffffL));
         }
         keepTilesValid(g);
         BenchmarkWorkloads.GeneratorRig rig = BenchmarkWorkloads.createRig(g.writeTo(temp.resolve("micro_ocean")));
         UkGeoChunkGenerator gen = rig.generator();
+        DryLandSeedPolicy policy = gen.dryLandSeedPolicy();
 
         Method nearestLand = UkGeoChunkGenerator.class.getDeclaredMethod(
             "nearestHeightLand", HeightTileWindow.class, int.class, int.class, int.class, int.class, boolean.class,
             UkGeoChunkGenerator.WaterShapeCache.class);
         nearestLand.setAccessible(true);
 
-        // Exact land distance (step=1) and production ocean-floor path must agree near micros.
+        // Isolated speckles must not be dry-land seeds (no neighbourhood / insufficient emergence).
+        for (int i = 0; i < micros.length; i++) {
+            assertFalse(
+                HeightTileWindow.isDryLandSeedSample(
+                    policy,
+                    dms[i],
+                    R16HeightTileLayer.NODATA,
+                    R16HeightTileLayer.NODATA,
+                    R16HeightTileLayer.NODATA,
+                    R16HeightTileLayer.NODATA
+                ),
+                "isolated micro dm=" + dms[i] + " at " + micros[i][0] + "," + micros[i][1] + " must not be a dry-land seed"
+            );
+        }
+        assertTrue(policy.emergesAboveSea(180), "18m coast must emerge above sea");
+        assertTrue(
+            HeightTileWindow.isDryLandSeedSample(policy, 180, 180, 180, 180, 180),
+            "coastline neighbourhood must remain a dry-land seed"
+        );
+
+        // Exact land distance (step=1) and production path must agree; distance tracks far coast, not micros.
         int towerLike = 0;
         int maxNeighborStep = 0;
         for (int z = 48; z <= 80; z++) {
@@ -68,7 +92,13 @@ class OceanFloorMicroHeightRegressionTest {
                 double dStepped = blocksOf(stepped.get());
                 assertEquals(dExact, dStepped, 1e-6,
                     "refined step-8 search must match step-1 at " + x + "," + z + " exact=" + dExact + " stepped=" + dStepped);
+                assertTrue(dExact > 40.0,
+                    "ocean near micros must follow far coastline, not local speckles; dist=" + dExact + " at " + x + "," + z);
 
+                // Smoothness is about NODATA ocean floor only — exclude micro cells themselves.
+                if (microKeys.contains((((long) x) << 32) | (z & 0xffffffffL))) {
+                    continue;
+                }
                 int floor = gen.computeSurfaceY(rig.runtimeData(), null, x, z);
                 for (int[] o : new int[][] {{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
                     int nx = x + o[0];
@@ -76,10 +106,12 @@ class OceanFloorMicroHeightRegressionTest {
                     if (nx < 48 || nx > 80 || nz < 48 || nz > 80) {
                         continue;
                     }
+                    if (microKeys.contains((((long) nx) << 32) | (nz & 0xffffffffL))) {
+                        continue;
+                    }
                     int nf = gen.computeSurfaceY(rig.runtimeData(), null, nx, nz);
                     int step = Math.abs(floor - nf);
                     maxNeighborStep = Math.max(maxNeighborStep, step);
-                    // A search miss previously created 30–40 block cliffs between adjacent ocean columns.
                     if (step >= 12) {
                         towerLike++;
                     }
@@ -89,16 +121,18 @@ class OceanFloorMicroHeightRegressionTest {
         assertEquals(0, towerLike, "no >=12-block ocean-floor cliffs between 4-neighbours; maxStep=" + maxNeighborStep);
         assertTrue(maxNeighborStep <= 6, "ocean floor should vary smoothly around micro-heights; maxStep=" + maxNeighborStep);
 
-        // Micro-height itself is land at sea-level-ish; adjacent ocean floor must sit near the shallow shelf,
-        // not plunge to the deep-ocean slope target as if the micro-height were invisible.
-        int microFloor = gen.computeSurfaceY(rig.runtimeData(), null, 64, 66);
+        // Mid-ocean columns around micros must sit on the deep far-coast slope (not a local micro shelf near sea level).
         int adjacentFloor = gen.computeSurfaceY(rig.runtimeData(), null, 64, 67);
-        assertTrue(Math.abs(microFloor - adjacentFloor) <= 6,
-            "adjacent ocean floor must follow micro-height; micro=" + microFloor + " adj=" + adjacentFloor);
+        int neighborFloor = gen.computeSurfaceY(rig.runtimeData(), null, 65, 67);
+        assertTrue(Math.abs(adjacentFloor - neighborFloor) <= 6,
+            "mid-ocean floor near micros must be locally smooth; a=" + adjacentFloor + " b=" + neighborFloor);
+        assertTrue(adjacentFloor < gen.seaLevel() - 20,
+            "mid-ocean floor must follow far coastline depth, not a micro shelf; floor=" + adjacentFloor);
 
-        // Production path: covering HeightTileWindow must use amortized EDT and match step-1 / floor smoothness.
+        // Window EDT must agree with null-window fallback and keep the same ocean-floor smoothness.
         HeightTileWindow hw = HeightTileWindow.forChunk(
             rig.runtimeData().height(), rig.runtimeData().manifest(), 48, 48, gen.sampleMargin());
+        hw.setLandSeedPolicy(gen.dryLandSeedPolicy());
         assertTrue(hw.coversBox(64 - 96, 66 - 96, 64 + 96, 66 + 96), "window must cover ocean-floor slope radius");
         int edtTowerLike = 0;
         int edtMaxStep = 0;
@@ -110,11 +144,17 @@ class OceanFloorMicroHeightRegressionTest {
                 assertEquals(blocksOf(exact.get()), blocksOf(viaEdt.get()), 1e-6,
                     "window EDT step-8 must match step-1 at " + x + "," + z);
 
+                if (microKeys.contains((((long) x) << 32) | (z & 0xffffffffL))) {
+                    continue;
+                }
                 int floor = gen.computeSurfaceY(rig.runtimeData(), hw, x, z);
                 for (int[] o : new int[][] {{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
                     int nx = x + o[0];
                     int nz = z + o[1];
                     if (nx < 48 || nx > 80 || nz < 48 || nz > 80) {
+                        continue;
+                    }
+                    if (microKeys.contains((((long) nx) << 32) | (nz & 0xffffffffL))) {
                         continue;
                     }
                     int nf = gen.computeSurfaceY(rig.runtimeData(), hw, nx, nz);

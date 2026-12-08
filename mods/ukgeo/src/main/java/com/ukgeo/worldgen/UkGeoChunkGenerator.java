@@ -1201,8 +1201,11 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
      * Such columns have no land height but may still carry the river channel's geometry.
      */
     boolean mayCarryOceanChannel(RuntimeData data, HeightTileWindow heightWindow, int x, int z) {
-        return riverReachIdAt(data, x, z) != 0
-            && CombinedWaterField.sampleHeightStateSafe(heightWindow, data, x, z).isRepresentedOcean();
+        if (data == null || !data.riverStationsEnabled) {
+            return false;
+        }
+        return CombinedWaterField.sampleHeightStateSafe(heightWindow, data, x, z).isRepresentedOcean()
+            && (riverReachIdAt(data, x, z) != 0 || riverLayerValue(data, x, z, null) > 0);
     }
 
     /**
@@ -1230,7 +1233,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         if (bed >= oceanFloorY) {
             return null;
         }
-        return new RiverShape(true, true, bed, waterY, Blocks.SAND.defaultBlockState());
+        // Floor material is a sentinel; columnStateFor treats oceanChannel like open-ocean seabed.
+        return new RiverShape(true, true, bed, waterY, Blocks.AIR.defaultBlockState(), false, true);
     }
 
     /** River bowl depth from the river-only channel-edge distance. */
@@ -3319,10 +3323,13 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             int wz,
             WaterShapeCache helperCache
         ) {
-            return data != null
-                && data.riverStationsEnabled
-                && generator.riverReachIdAt(data, wx, wz) != 0
-                && isBaseWetRiverCell(generator, data, wx, wz, helperCache);
+            if (data == null || !data.riverStationsEnabled) {
+                return false;
+            }
+            // Reach ID present: full wet-cell logic (incl. widen). Raster-only: exact positive cells only.
+            return generator.riverReachIdAt(data, wx, wz) != 0
+                ? isBaseWetRiverCell(generator, data, wx, wz, helperCache)
+                : generator.riverLayerValue(data, wx, wz, null) > 0;
         }
 
         private static void blendOceanConnectedWaterToSeaLevel(
@@ -5290,6 +5297,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             if (stats != null) {
                 stats.oceanSlopeRefines++;
             }
+            DryLandSeedPolicy landPolicy = heightWindow != null
+                ? heightWindow.landSeedPolicy()
+                : dryLandSeedPolicy();
             for (int shell = 0; shell <= radius; shell++) {
                 int shellSq = shell * shell;
                 for (int dz = -shell; dz <= shell; dz++) {
@@ -5302,8 +5312,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                             continue;
                         }
                         probes++;
-                        int sample = sampleDecimetresOrNodata(heightWindow, x + dx, z + dz);
-                        if (sample == R16HeightTileLayer.NODATA || sample <= 0) {
+                        if (!isDryLandSeedAt(heightWindow, landPolicy, x + dx, z + dz)) {
                             continue;
                         }
                         if ((double) distanceSquared < bestDistanceSquared) {
@@ -5328,6 +5337,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         }
 
         // Water path and land without refine: original stepped lattice (+ local box refine).
+        DryLandSeedPolicy landPolicy = water
+            ? null
+            : (heightWindow != null ? heightWindow.landSeedPolicy() : dryLandSeedPolicy());
         for (int dz = -radius; dz <= radius; dz += step) {
             for (int dx = -radius; dx <= radius; dx += step) {
                 int distanceSquared = dx * dx + dz * dz;
@@ -5336,7 +5348,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 }
                 probes++;
                 int sample = sampleDecimetresOrNodata(heightWindow, x + dx, z + dz);
-                boolean matches = water ? (sample == R16HeightTileLayer.NODATA || sample <= 0) : (sample != R16HeightTileLayer.NODATA && sample > 0);
+                boolean matches = water
+                    ? (sample == R16HeightTileLayer.NODATA || sample <= 0)
+                    : isDryLandSeedAt(heightWindow, landPolicy, x + dx, z + dz);
                 if (!matches) {
                     continue;
                 }
@@ -5384,7 +5398,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                     }
                     refineProbes++;
                     int sample = sampleDecimetresOrNodata(heightWindow, x + dx, z + dz);
-                    boolean matches = water ? (sample == R16HeightTileLayer.NODATA || sample <= 0) : (sample != R16HeightTileLayer.NODATA && sample > 0);
+                    boolean matches = water
+                        ? (sample == R16HeightTileLayer.NODATA || sample <= 0)
+                        : isDryLandSeedAt(heightWindow, landPolicy, x + dx, z + dz);
                     if (!matches) {
                         continue;
                     }
@@ -5408,6 +5424,21 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             cache.heightDistances.put(cacheKey, result);
         }
         return result;
+    }
+
+    DryLandSeedPolicy dryLandSeedPolicy() {
+        return new DryLandSeedPolicy(heightScale, lowlandExtraScale, lowlandCeilingMetres);
+    }
+
+    private boolean isDryLandSeedAt(HeightTileWindow heightWindow, DryLandSeedPolicy policy, int wx, int wz) {
+        return HeightTileWindow.isDryLandSeedSample(
+            policy,
+            sampleDecimetresOrNodata(heightWindow, wx, wz),
+            sampleDecimetresOrNodata(heightWindow, wx - 1, wz),
+            sampleDecimetresOrNodata(heightWindow, wx + 1, wz),
+            sampleDecimetresOrNodata(heightWindow, wx, wz - 1),
+            sampleDecimetresOrNodata(heightWindow, wx, wz + 1)
+        );
     }
 
     private int sampleDecimetresOrNodata(HeightTileWindow heightWindow, int x, int z) {
@@ -6008,6 +6039,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         }
         try {
             HeightTileWindow heightWindow = HeightTileWindow.forChunk(data.height(), data.manifest(), x, z, sampleMargin());
+            heightWindow.setLandSeedPolicy(dryLandSeedPolicy());
             int originalSurfaceY = computeSurfaceY(data, heightWindow, x, z);
             int vegetation = sampleVegetationClass(data, x, z);
             RiverShape shape = computeSurfaceWaterShape(data, heightWindow, x, z, originalSurfaceY, minY, vegetation);
@@ -8777,19 +8809,20 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         }
 
         double foundDist = -1.0;
+        DryLandSeedPolicy landPolicy = dryLandSeedPolicy();
         for (int r : OCEAN_PRELIM_RING_RADII) {
             if (r > OCEAN_FLOOR_SLOPE_RADIUS) {
                 break;
             }
             int diag = (r * 181) >> 8; // ~ r * 0.70703125
-            if (runtime.height.sampleDecimetresOrNodataFast(qx + r, qz, scratch) > 0
-                || runtime.height.sampleDecimetresOrNodataFast(qx - r, qz, scratch) > 0
-                || runtime.height.sampleDecimetresOrNodataFast(qx, qz + r, scratch) > 0
-                || runtime.height.sampleDecimetresOrNodataFast(qx, qz - r, scratch) > 0
-                || runtime.height.sampleDecimetresOrNodataFast(qx + diag, qz + diag, scratch) > 0
-                || runtime.height.sampleDecimetresOrNodataFast(qx + diag, qz - diag, scratch) > 0
-                || runtime.height.sampleDecimetresOrNodataFast(qx - diag, qz + diag, scratch) > 0
-                || runtime.height.sampleDecimetresOrNodataFast(qx - diag, qz - diag, scratch) > 0) {
+            if (landPolicy.emergesAboveSea(runtime.height.sampleDecimetresOrNodataFast(qx + r, qz, scratch))
+                || landPolicy.emergesAboveSea(runtime.height.sampleDecimetresOrNodataFast(qx - r, qz, scratch))
+                || landPolicy.emergesAboveSea(runtime.height.sampleDecimetresOrNodataFast(qx, qz + r, scratch))
+                || landPolicy.emergesAboveSea(runtime.height.sampleDecimetresOrNodataFast(qx, qz - r, scratch))
+                || landPolicy.emergesAboveSea(runtime.height.sampleDecimetresOrNodataFast(qx + diag, qz + diag, scratch))
+                || landPolicy.emergesAboveSea(runtime.height.sampleDecimetresOrNodataFast(qx + diag, qz - diag, scratch))
+                || landPolicy.emergesAboveSea(runtime.height.sampleDecimetresOrNodataFast(qx - diag, qz + diag, scratch))
+                || landPolicy.emergesAboveSea(runtime.height.sampleDecimetresOrNodataFast(qx - diag, qz - diag, scratch))) {
                 foundDist = r;
                 break;
             }
@@ -11258,18 +11291,23 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         int terrainSurfaceY,
         int waterSurfaceY,
         BlockState floorMaterial,
-        boolean lake
+        boolean lake,
+        boolean oceanChannel
     ) {
         public RiverShape(boolean hasWater, boolean influenced, int terrainSurfaceY, int waterSurfaceY, BlockState floorMaterial) {
-            this(hasWater, influenced, terrainSurfaceY, waterSurfaceY, floorMaterial, false);
+            this(hasWater, influenced, terrainSurfaceY, waterSurfaceY, floorMaterial, false, false);
+        }
+
+        public RiverShape(boolean hasWater, boolean influenced, int terrainSurfaceY, int waterSurfaceY, BlockState floorMaterial, boolean lake) {
+            this(hasWater, influenced, terrainSurfaceY, waterSurfaceY, floorMaterial, lake, false);
         }
 
         static RiverShape none(int surfaceY) {
-            return new RiverShape(false, false, surfaceY, surfaceY, Blocks.GRAVEL.defaultBlockState(), false);
+            return new RiverShape(false, false, surfaceY, surfaceY, Blocks.GRAVEL.defaultBlockState(), false, false);
         }
 
         static RiverShape lakeBody(int bedY, int waterY, BlockState floor) {
-            return new RiverShape(true, true, bedY, waterY, floor, true);
+            return new RiverShape(true, true, bedY, waterY, floor, true, false);
         }
     }
 
