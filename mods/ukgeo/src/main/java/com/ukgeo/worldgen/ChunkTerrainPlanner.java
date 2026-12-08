@@ -119,10 +119,11 @@ final class ChunkTerrainPlanner {
             waterStats.surfaceDespikeNanos += Math.max(0L, System.nanoTime() - despikeStartNanos);
         }
         boolean[] steepFlags = new boolean[CHUNK_SIZE * CHUNK_SIZE];
+        int seaLevelY = generator.seaLevel();
         for (int index = 0; index < steepFlags.length; index++) {
             int localZ = index / CHUNK_SIZE;
             int localX = index - localZ * CHUNK_SIZE;
-            steepFlags[index] = isSteep(surfaceGrid, gridSize, localX + BORDER, localZ + BORDER);
+            steepFlags[index] = isSteep(surfaceGrid, gridSize, localX + BORDER, localZ + BORDER, seaLevelY);
         }
         long beachStartNanos = detailed ? System.nanoTime() : 0L;
         int[] beachDepths = rawSurfaceGrid == null
@@ -375,8 +376,9 @@ final class ChunkTerrainPlanner {
                 BlockState floor = column.river().hasWater()
                     ? column.river().floorMaterial()
                     : Blocks.GRAVEL.defaultBlockState();
-                if (floor == null) {
-                    floor = Blocks.GRAVEL.defaultBlockState();
+                if (floor == null || floor.isAir()) {
+                    // Ocean-channel / open-ocean beds must stay solid; AIR would open a dry gap in the water column.
+                    floor = Blocks.SAND.defaultBlockState();
                 }
                 if (solidContact >= minBuildY) {
                     setBlock(chunk, cursor, localX, solidContact, localZ, floor);
@@ -2036,7 +2038,12 @@ final class ChunkTerrainPlanner {
         return false;
     }
 
-    private static boolean isSteep(int[] surfaceGrid, int gridSize, int gx, int gz) {
+    /**
+     * Subaerial relief only: underwater ocean-floor samples are ignored when the column itself is at
+     * or above sea level. Otherwise WG dry-land ocean seeding (deeper shelves where DEM does not
+     * emerge) would mark every normal beach as a cliff and suppress sand.
+     */
+    private static boolean isSteep(int[] surfaceGrid, int gridSize, int gx, int gz, int seaLevelY) {
         int center = surfaceGrid[gz * gridSize + gx];
         int max = center;
         int min = center;
@@ -2049,6 +2056,11 @@ final class ChunkTerrainPlanner {
                 continue;
             }
             int sample = surfaceGrid[nz * gridSize + nx];
+            // Flat coasts next to a deepened shelf are not land cliffs; beach rise limits still
+            // suppress sand on real elevated cliff tops.
+            if (center >= seaLevelY && sample < seaLevelY) {
+                continue;
+            }
             max = Math.max(max, sample);
             min = Math.min(min, sample);
         }

@@ -1233,8 +1233,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         if (bed >= oceanFloorY) {
             return null;
         }
-        // Floor material is a sentinel; columnStateFor treats oceanChannel like open-ocean seabed.
-        return new RiverShape(true, true, bed, waterY, Blocks.AIR.defaultBlockState(), false, true);
+        // Sand bed matches open-ocean seabed; oceanChannel flag drives columnStateFor / smoothing skips.
+        // Never use AIR here — enforceWaterColumns places floorMaterial as a solid contact block.
+        return new RiverShape(true, true, bed, waterY, Blocks.SAND.defaultBlockState(), false, true);
     }
 
     /** River bowl depth from the river-only channel-edge distance. */
