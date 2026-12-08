@@ -5260,12 +5260,74 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 return empty;
             }
         }
+
+        // WG3.5 production ocean-floor path: amortized exact land EDT when the window covers the search disk.
+        if (!water && refine && step > 1
+            && heightWindow != null
+            && heightWindow.coversBox(x - radius, z - radius, x + radius, z + radius)) {
+            if (stats != null) {
+                stats.oceanSlopeRefines++;
+            }
+            double landBlocks = heightWindow.nearestLandBlocksOrNeg(x, z, radius);
+            Optional<DistanceSample> result = landBlocks < 0.0
+                ? Optional.empty()
+                : Optional.of(new DistanceSample(landBlocks));
+            if (cacheKey != null) {
+                cache.heightDistances.put(cacheKey, result);
+            }
+            return result;
+        }
+
         double bestDistanceSquared = Double.POSITIVE_INFINITY;
         int bestDx = 0;
         int bestDz = 0;
         int radiusSquared = radius * radius;
         long probes = 0L;
 
+        // Land refine without a covering HeightTileWindow (unit tests / null-window callers):
+        // exact Chebyshev shells from the origin so step-8 refined matches step-1.
+        if (!water && refine && step > 1) {
+            if (stats != null) {
+                stats.oceanSlopeRefines++;
+            }
+            for (int shell = 0; shell <= radius; shell++) {
+                int shellSq = shell * shell;
+                for (int dz = -shell; dz <= shell; dz++) {
+                    for (int dx = -shell; dx <= shell; dx++) {
+                        if (shell > 0 && Math.max(Math.abs(dx), Math.abs(dz)) != shell) {
+                            continue;
+                        }
+                        int distanceSquared = dx * dx + dz * dz;
+                        if (distanceSquared > radiusSquared) {
+                            continue;
+                        }
+                        probes++;
+                        int sample = sampleDecimetresOrNodata(heightWindow, x + dx, z + dz);
+                        if (sample == R16HeightTileLayer.NODATA || sample <= 0) {
+                            continue;
+                        }
+                        if ((double) distanceSquared < bestDistanceSquared) {
+                            bestDistanceSquared = distanceSquared;
+                        }
+                    }
+                }
+                if (bestDistanceSquared <= (double) shellSq) {
+                    break;
+                }
+            }
+            if (stats != null) {
+                stats.oceanSlopeProbes += probes;
+            }
+            Optional<DistanceSample> result = Double.isInfinite(bestDistanceSquared)
+                ? Optional.empty()
+                : Optional.of(new DistanceSample(Math.sqrt(bestDistanceSquared)));
+            if (cacheKey != null) {
+                cache.heightDistances.put(cacheKey, result);
+            }
+            return result;
+        }
+
+        // Water path and land without refine: original stepped lattice (+ local box refine).
         for (int dz = -radius; dz <= radius; dz += step) {
             for (int dx = -radius; dx <= radius; dx += step) {
                 int distanceSquared = dx * dx + dz * dz;

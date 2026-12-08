@@ -1,6 +1,7 @@
 package com.ukgeo.worldgen;
 
 import java.io.IOException;
+import java.util.OptionalDouble;
 import java.util.OptionalInt;
 
 /**
@@ -8,6 +9,8 @@ import java.util.OptionalInt;
  */
 final class HeightTileWindow {
     static final short NODATA = R16HeightTileLayer.NODATA;
+    /** Squared-distance sentinel larger than any searchable ocean-floor radius squared. */
+    static final int INF_DIST_SQ = 1 << 28;
 
     private final int originBlockX;
     private final int originBlockZ;
@@ -28,6 +31,8 @@ final class HeightTileWindow {
     private final boolean allTilesValidData;
     private volatile byte anyLandState;
     private volatile ShoreWaterBox shoreWaterBox;
+    /** Lazy Felzenszwalb Euclidean squared distance to nearest VALID land (dm > 0). */
+    private volatile int[] landDistSq;
 
     private record ShoreWaterBox(int minX, int maxX, int minZ, int maxZ, boolean hasWater) {
     }
@@ -260,6 +265,147 @@ final class HeightTileWindow {
     boolean coversBox(int minX, int minZ, int maxX, int maxZ) {
         return minX >= originBlockX && maxX < originBlockX + sizeX
             && minZ >= originBlockZ && maxZ < originBlockZ + sizeZ;
+    }
+
+    /**
+     * Exact Euclidean distance in blocks to the nearest VALID land sample (dm > 0) within
+     * {@code maxRadius}, using a lazy amortized EDT over this window. Empty when no such land
+     * exists inside the radius (or the query falls outside the window).
+     */
+    OptionalDouble nearestLandBlocks(int worldX, int worldZ, int maxRadius) {
+        double blocks = nearestLandBlocksOrNeg(worldX, worldZ, maxRadius);
+        return blocks < 0.0 ? OptionalDouble.empty() : OptionalDouble.of(blocks);
+    }
+
+    /**
+     * @return Euclidean land distance in blocks, or {@code -1} when none exists within {@code maxRadius}.
+     */
+    double nearestLandBlocksOrNeg(int worldX, int worldZ, int maxRadius) {
+        int localX = worldX - originBlockX;
+        int localZ = worldZ - originBlockZ;
+        if (localX < 0 || localZ < 0 || localX >= sizeX || localZ >= sizeZ || maxRadius < 0) {
+            return -1.0;
+        }
+        int[] field = ensureLandDistanceField();
+        int distSq = field[localZ * sizeX + localX];
+        if (distSq >= INF_DIST_SQ) {
+            return -1.0;
+        }
+        long maxSq = (long) maxRadius * (long) maxRadius;
+        if (distSq > maxSq) {
+            return -1.0;
+        }
+        return Math.sqrt(distSq);
+    }
+
+    private int[] ensureLandDistanceField() {
+        int[] field = landDistSq;
+        if (field != null) {
+            return field;
+        }
+        field = buildLandDistanceField();
+        synchronized (this) {
+            if (landDistSq == null) {
+                landDistSq = field;
+            }
+            return landDistSq;
+        }
+    }
+
+    private int[] buildLandDistanceField() {
+        int[] field = new int[sizeX * sizeZ];
+        short[] s = samples;
+        boolean anyLand = false;
+        for (int i = 0; i < field.length; i++) {
+            int v = R16HeightTileLayer.normalizeSample(s[i]);
+            if (v != NODATA && v > 0) {
+                field[i] = 0;
+                anyLand = true;
+            } else {
+                field[i] = INF_DIST_SQ;
+            }
+        }
+        if (!anyLand) {
+            return field;
+        }
+        EdtScratch scratch = EDT_SCRATCH.get();
+        scratch.ensure(Math.max(sizeX, sizeZ));
+        int[] line = scratch.line;
+        int[] envelope = scratch.envelope;
+        double[] zb = scratch.zb;
+        for (int x = 0; x < sizeX; x++) {
+            squaredDistance1d(field, x, sizeX, sizeZ, line, envelope, zb);
+        }
+        for (int z = 0; z < sizeZ; z++) {
+            squaredDistance1d(field, z * sizeX, 1, sizeX, line, envelope, zb);
+        }
+        return field;
+    }
+
+    /** Felzenszwalb lower-envelope pass over one row or column of squared distances, in place. */
+    private static void squaredDistance1d(int[] f, int start, int stride, int n, int[] line, int[] v, double[] zb) {
+        boolean anyFinite = false;
+        boolean anyInf = false;
+        for (int i = 0; i < n; i++) {
+            int val = f[start + i * stride];
+            line[i] = val;
+            if (val >= INF_DIST_SQ) {
+                anyInf = true;
+            } else {
+                anyFinite = true;
+            }
+        }
+        // Uniform rows/columns are already exact squared distances.
+        if (!anyFinite || !anyInf) {
+            return;
+        }
+        int k = -1;
+        for (int q = 0; q < n; q++) {
+            if (line[q] >= INF_DIST_SQ) {
+                continue;
+            }
+            double sq = 0.0;
+            while (k >= 0) {
+                int p = v[k];
+                sq = ((line[q] + (double) q * q) - (line[p] + (double) p * p)) / (2.0 * (q - p));
+                if (sq > zb[k]) {
+                    break;
+                }
+                k--;
+            }
+            k++;
+            v[k] = q;
+            zb[k] = k == 0 ? Double.NEGATIVE_INFINITY : sq;
+            zb[k + 1] = Double.POSITIVE_INFINITY;
+        }
+        if (k < 0) {
+            return;
+        }
+        int j = 0;
+        for (int q = 0; q < n; q++) {
+            while (zb[j + 1] < q) {
+                j++;
+            }
+            int p = v[j];
+            long dq = q - p;
+            f[start + q * stride] = (int) Math.min(INF_DIST_SQ, dq * dq + line[p]);
+        }
+    }
+
+    private static final ThreadLocal<EdtScratch> EDT_SCRATCH = ThreadLocal.withInitial(EdtScratch::new);
+
+    private static final class EdtScratch {
+        int[] line = new int[256];
+        int[] envelope = new int[256];
+        double[] zb = new double[257];
+
+        void ensure(int n) {
+            if (line.length < n) {
+                line = new int[n];
+                envelope = new int[n];
+                zb = new double[n + 1];
+            }
+        }
     }
 
     OptionalInt decimetres(int worldX, int worldZ) {
