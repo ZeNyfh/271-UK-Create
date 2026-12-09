@@ -37,7 +37,7 @@
 | WG3.7 — River ∪ ocean as one floor body (no ocean-channel trenches) | Implemented | Passing | Not tested | `b652d9f362` (`fix(ukgeo): treat river∪ocean as one floor body (WG3.7)`): `KIND_OCEAN` columns always use open-ocean `waterFloorY` (no `oceanChannelShape` bed carve); Pass 4c still supports inland river bowls; removes chopped underwater river fingers into NODATA at estuary mouths e.g. `(14547,3754)` |
 | WG3.8 — Unify non-emergent DEM river overlaps as ocean | Implemented | Passing | Not tested | `f5ab11a43a` (`fix(ukgeo): unify non-emergent DEM river overlaps as ocean (WG3.8)`): shared `isEffectiveDryLand` (= EDT/`isDryLandSeedSample`); Pass 1 classifies non-emergent before river → `KIND_OCEAN` (+ channel flag only); `computeSurfaceY` uses `waterFloorY` for non-emergent; zero DEM / dm=3 river overlaps no longer `KIND_RIVER` |
 | WG4 — Real bathymetry and unified waterbody floor | Implemented | Passing | Not tested | `bc96678d8c` (preprocessing: `make-bathymetry-tiles`, EMODnet DTM 2024 + 100 HR DTMs, spatial LAT→ODN, `bathymetry/*.r16` + `bathymetry_source/*.u8` aligned to height tiles, manifest v2) + `505ac03e56` (runtime: `BathymetryLayer`; `waterFloorY` reads bathymetry first, legacy nearest-land/EDT search and 96-block margin bypassed when the layer is present; river mouths fade bed into seabed and water to sea level). Deployed with data layers; 5 Chunky sites regenerated. See §9k. |
-| WG4.1 — Preserve lowland river beds with bathymetry | Implemented | Passing | Not tested | `fix(ukgeo): preserve lowland river beds with bathymetry`: `BathymetryLayer` reads `bathymetry_source`; only HR / DTM surveyed / DTM interpolated (and fallback below datum) are seabed; non-emergent DEM under an active river off marine seabed is `KIND_RIVER` with a DEM `originalSurfaceY`; ocean-channel bowls follow channel geometry instead of fading out 16 blocks from dry land; preprocessing stops copying low ground into seabed. Runtime-only (existing data). See §9l. |
+| WG4.1 — Preserve lowland river beds with bathymetry | Implemented | Passing | Not tested | `a8914f0fdf` `fix(ukgeo): preserve lowland river beds with bathymetry`: `BathymetryLayer` reads `bathymetry_source`; only HR / DTM surveyed / DTM interpolated (and fallback below datum) are seabed; non-emergent DEM under an active river off marine seabed is `KIND_RIVER` with a DEM `originalSurfaceY`; ocean-channel bowls follow channel geometry instead of fading out 16 blocks from dry land; preprocessing stops copying low ground into seabed. Runtime-only (existing data); deployed + 5-site pregen 2026-12-09. See §9l. |
 
 ### 0.2 Status vocabulary — do not collapse the verification columns
 
@@ -1536,7 +1536,7 @@ Only where neither DTM nor HR nor valid low ground exists. Generated offline fro
 ## 9l. WG4.1 — Preserve Lowland River Beds With Bathymetry
 
 **Implementation:** `Implemented` | **AI verification:** `Passing` | **Human verification:** `Pending`  
-**Commit:** `fix(ukgeo): preserve lowland river beds with bathymetry`
+**Commit:** `a8914f0fdf` — `fix(ukgeo): preserve lowland river beds with bathymetry`
 
 ### Root causes
 
@@ -1559,6 +1559,13 @@ Only where neither DTM nor HR nor valid low ground exists. Generated offline fro
 - Java: `BathymetryLayerTest` (source sampling, marine gating per class, corrupt/missing/OOB, legacy no-source); `RiverOceanNodataRegressionTest` — WG3.8 `zeroDemAndNonEmergentRiverOverlapClassifyAsOceanNotRiver` rewritten as `nonEmergentDemUnderActiveRiverKeepsRiverBowl` (dm 0 / 3 + river → `KIND_RIVER`, `originalSurfaceY` 64, depth ≥ emergent inland bowl; zero DEM without river still ocean), new `heightLayerAndCoastalFillBathymetryDoNotFlattenLowlandRiver` and `marineDtmUnderRiverStaysOceanAndKeepsChannelAcrossWideEstuary` (shore distance ≥ 16, bowl ≥ 2 below DTM floor, off-channel seabed untouched, centreline step ≤ 2). `assertMouthBlendsIntoSeabed` now checks channel membership instead of `shoreDist ≥ 16`. `SyntheticGrid` can write bathymetry + source tiles. Full suite 219 tests, 0 failed, 1 skipped (optional dump); synthetic parity unchanged; real-GB regression (seam step ≤ 1 at `(6279..6289, 12277)`) passing.
 - Real GB `(6276..6292, 12277)`: height-layer cells `x 6282–6283` (dm 0/9) now `KIND_RIVER` at Y 55 instead of a `sea−1` floor; the estuary channel stays 5–9 blocks deep, 11–16 blocks from dry land, steps ≤ 1.
 - Python: `tests/test_bathymetry.py` + `test_low_ground_without_dtm_keeps_provenance_but_is_not_seabed` → 4 passed.
+
+### Deploy (2026-12-09)
+
+- Runtime-only `ukgeo-2.11.4.jar` (sha256 `92eab119…86aabc`) via `ONLY_UKGEO=1 DO_DATA=0 scripts/deploy-uk-create.sh server` after RCON `save-all flush` + `stop` (0 players). Previous JAR kept in `backups/ukgeo-jar-20261209T092926.145371866Z`.
+- World moved to `world.backup.20261209-092933-pre-wg41` (kept); play `server.properties` / `user_jvm_args.txt` saved with the same timestamp.
+- Pregen profile (`config/server/pregen/user_jvm_args.txt`, `max-tick-time=-1`, VD 6 / SD 4); Chunky radius 500 sequentially at `(14782,3472)`, `(14547,3754)`, `(6252,12318)`, `(2023,-5497)`, `(-1895,-2623)` → all 4225/4225 chunks. Log: `UKGeo bathymetry layer enabled schema=1 manifest_version=2`, no UKGeo exceptions or bathymetry warnings (cold-cache slow plan/fill WARNs only).
+- Play profile restored (`max-tick-time=300000`, VD 10 / SD 8, repo `config/server/user_jvm_args.txt`); server `Done`, RCON `list` 0/15, status ping 1.21.1 OK.
 
 **Human visual verification: Pending.**
 
@@ -1871,7 +1878,7 @@ Append newest entries at the top. Every code commit for this programme should ha
 
 | Date | Commit | Work item | Summary | AI verification | Human verification |
 |---|---|---|---|---|---|
-| 2026-12-09 | `fix(ukgeo): preserve lowland river beds with bathymetry` | WG4.1 (Lowland river beds with bathymetry) | Source-class-gated seabed (`isMarineFloorSample`); active rivers over non-emergent non-marine DEM stay `KIND_RIVER` with DEM surface; ocean-channel bowls follow channel geometry across wide estuaries; preprocessing stops copying low ground into seabed. Runtime-only. | Passing (219 Java tests, Python bathymetry tests) | Pending |
+| 2026-12-09 | `a8914f0fdf` | WG4.1 (Lowland river beds with bathymetry) | Source-class-gated seabed (`isMarineFloorSample`); active rivers over non-emergent non-marine DEM stay `KIND_RIVER` with DEM surface; ocean-channel bowls follow channel geometry across wide estuaries; preprocessing stops copying low ground into seabed. Runtime-only; deployed, fresh world pregen at 5 sites (r500). | Passing (219 Java tests, Python bathymetry tests) | Pending |
 | 2026-12-09 | `bc96678d8c`, `505ac03e56` | WG4 (Real bathymetry, unified waterbody floor) | EMODnet DTM 2024 + 100 HR DTMs with spatial LAT→ODN into `bathymetry/*.r16` (manifest v2, source layer); runtime seabed from `BathymetryLayer`, legacy distance seabed bypassed; river mouths blend into seabed. Deployed with data; world regenerated at 5 sites. | Passing (215 Java tests, Python bathymetry tests, validate-tiles, Chunky 5×4225 chunks) | Pending |
 | 2026-12-08 | `f5ab11a43a` | WG3.8 (Non-emergent DEM ∪ river → ocean) | Shared `isEffectiveDryLand`; Pass 1 classifies non-emergent before river as `KIND_OCEAN`; `computeSurfaceY` uses ocean floor for non-emergent; zero/micro DEM river overlaps no longer `KIND_RIVER` carve. | Passing (focused RiverOcean/OceanFloor/ShoreBeach/BeachFixture) | Not tested |
 | 2026-12-08 | `b652d9f362` | WG3.7 (River ∪ ocean one floor) | Stop carving ocean-channel river bowls into represented ocean; `KIND_OCEAN` always uses open-ocean `waterFloorY`; removes chopped estuary trench fingers while preserving inland bowls and WG3.1–3.6 invariants. | Passing (`RiverChannelOceanRegressionTest`, `RiverOceanNodataRegressionTest`, beach/ocean-floor/cave focused, `check`/`build`) | Not tested |
