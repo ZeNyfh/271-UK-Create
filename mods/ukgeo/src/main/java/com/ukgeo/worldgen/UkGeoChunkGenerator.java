@@ -220,8 +220,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     private static final int OCEAN_FLOOR_SLOPE_RADIUS = Integer.getInteger("ukgeo.oceanFloorSlopeRadius", 96);
     private static final int OCEAN_FLOOR_SLOPE_SAMPLE_STEP = Integer.getInteger("ukgeo.oceanFloorSlopeSampleStep", 8);
     static final int NO_BATHYMETRY = Integer.MIN_VALUE;
-    private static final double MOUTH_FADE_START_BLOCKS = 2.0;
-    private static final double MOUTH_FADE_END_BLOCKS = 16.0;
+    /** Ocean-channel bowl fades in from its edge over this fraction of the half-width, capped in blocks. */
+    private static final double MOUTH_CHANNEL_FADE_FRACTION = 0.5;
+    private static final double MOUTH_CHANNEL_FADE_MAX_BLOCKS = 3.0;
     private static final double OCEAN_FLOOR_SLOPE_CURVE = Double.parseDouble(System.getProperty("ukgeo.oceanFloorSlopeCurve", "1.0"));
     private static final double BACKGROUND_ORE_ATTEMPT_MULTIPLIER = 0.1;
     private static final double ORE_AREA_ATTEMPT_MULTIPLIER = 3.0;
@@ -945,17 +946,28 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         return Math.max(minY + 1, seaLevelY - Math.max(SHALLOW_WATER_DEPTH, OCEAN_DEEP_FLOOR_DEPTH));
     }
 
-    /** Seabed Y from the bathymetry layer, or {@link #NO_BATHYMETRY} when absent / no coverage here. */
+    /**
+     * Seabed Y from the bathymetry layer, or {@link #NO_BATHYMETRY} when absent, uncovered or not a
+     * marine source here (height-layer low ground / coastal fill are not seabed).
+     */
     int bathymetryFloorY(RuntimeData data, int x, int z) {
-        if (data == null || data.bathymetry() == null) {
+        if (!isMarineFloorAt(data, x, z)) {
             return NO_BATHYMETRY;
         }
-        int decimetres = data.bathymetry().sampleDecimetresOrNodata(x, z);
-        if (decimetres == BathymetryLayer.NODATA) {
-            return NO_BATHYMETRY;
-        }
-        return BathymetryLayer.floorY(decimetres, seaLevelY, minY, heightScale, lowlandExtraScale,
+        return BathymetryLayer.floorY(data.bathymetry().sampleDecimetresOrNodata(x, z), seaLevelY, minY, heightScale, lowlandExtraScale,
             Math.max(SHALLOW_WATER_DEPTH, OCEAN_DEEP_FLOOR_DEPTH));
+    }
+
+    boolean isMarineFloorAt(RuntimeData data, int x, int z) {
+        return data != null && data.bathymetry() != null && data.bathymetry().isMarineFloorSample(x, z);
+    }
+
+    /** Active river reach with a baked water plane over a wet channel cell (Pass 1 river evidence). */
+    boolean hasActiveRiverEvidence(RuntimeData data, int x, int z, WaterShapeCache cache) {
+        return data != null && data.riverStationsEnabled
+            && riverReachIdAt(data, x, z) != 0
+            && riverWaterYRaw(data, x, z) != RiverStationColumn.WATER_NODATA
+            && CombinedWaterField.isBaseWetRiverCell(this, data, x, z, cache);
     }
 
     private static final int BORDER_MARGIN_EXTRA = 4;
@@ -1066,8 +1078,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         RiverShape shape;
 
         if (kind == CombinedWaterField.KIND_OCEAN) {
-            // River ∪ ocean is one water body: the seabed is the bathymetry floor. Only next to the
-            // coast does a river channel overlapping the sea keep a bowl, faded into that floor.
+            // River ∪ ocean is one water body: the seabed is the marine floor, and a river channel
+            // overlapping the sea keeps its bowl wherever that is deeper than the floor.
             shape = field.isOceanChannel(localIdx)
                 ? oceanMouthShape(data, field, localIdx, x, z, originalSurfaceY, minBuildY, cache)
                 : null;
@@ -1229,9 +1241,11 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     }
 
     /**
-     * River mouth over represented ocean. Water stays at the ocean level; the river bowl is faded into
-     * the seabed from the coast to {@link #MOUTH_FADE_END_BLOCKS} offshore (distance to dry land), so the
-     * channel neither continues as an offshore trench nor ends against a sill. Never raises the seabed.
+     * River channel over ocean (mouths, wide estuaries). Water stays at the ocean level; the river bowl
+     * fades in from the channel edge (at most {@link #MOUTH_CHANNEL_FADE_MAX_BLOCKS}) and is kept for the
+     * whole channel, so wide estuaries far from dry land keep their bed. Where the seabed is
+     * deeper than the bowl the seabed wins, and outside the channel the floor is untouched. Never raises
+     * the seabed.
      */
     private RiverShape oceanMouthShape(
         RuntimeData data,
@@ -1243,14 +1257,10 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         int minBuildY,
         WaterShapeCache cache
     ) {
-        double fade = 1.0 - smoothstep((field.shoreOrBankDistance(localIdx) - MOUTH_FADE_START_BLOCKS)
-            / (MOUTH_FADE_END_BLOCKS - MOUTH_FADE_START_BLOCKS));
-        if (fade <= 0.0) {
-            return null;
-        }
         int waterY = field.waterY(localIdx);
         double edgeDistance = Math.max(0.5, field.channelEdgeDistance(localIdx) - 0.5);
         int halfWidth = resolveLocalRiverHalfWidth(data, x, z, cache);
+        double fade = smoothstep(edgeDistance / Math.clamp(halfWidth * MOUTH_CHANNEL_FADE_FRACTION, 1.0, MOUTH_CHANNEL_FADE_MAX_BLOCKS));
         int order = resolveLocalRiverOrder(data, x, z, halfWidth, cache);
         int depth = RiverWaterPlane.smoothBowlDepth(edgeDistance, halfWidth, riverMaxDepth(0.0, order, halfWidth));
         float mouthWeight = field.lakeMouthWeight(localIdx);
@@ -2891,9 +2901,12 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                     }
 
                     // WG3.8: non-emergent DEM (dm<=0, micro-heights that fail DryLandSeedPolicy, islets)
-                    // is represented ocean for classification — before river, so river∪zero/micro DEM
-                    // cannot become KIND_RIVER and escape WG3.7's ocean-floor no-carve path.
-                    if (!generator.isEffectiveDryLand(heightWindow, data, wx, wz)) {
+                    // is ocean unless an active river runs over it off the marine seabed (WG4.1: inland
+                    // tidal / lowland channels keep their bowl). Marine bathymetry stays ocean, and a
+                    // river there becomes an ocean channel. Emergent land never turns into ocean here.
+                    boolean activeRiver = generator.hasActiveRiverEvidence(data, wx, wz, helperCache);
+                    if (!generator.isEffectiveDryLand(heightWindow, data, wx, wz)
+                        && (!activeRiver || generator.isMarineFloorAt(data, wx, wz))) {
                         kind70[idx] = KIND_OCEAN;
                         water70[idx] = (short) generator.seaLevelY;
                         hasAnyOcean = true;
@@ -2904,25 +2917,19 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                         continue;
                     }
 
-                    if (data != null && data.riverStationsEnabled) {
-                        int reachId = generator.riverReachIdAt(data, wx, wz);
-                        if (reachId != 0) {
-                            int rawWater = generator.riverWaterYRaw(data, wx, wz);
-                            if (rawWater != RiverStationColumn.WATER_NODATA
-                                && isBaseWetRiverCell(generator, data, wx, wz, helperCache)) {
-                                // Highland canyon safeguard: check if surface >= MOUNTAIN_SURFACE_MIN rejects wet bed.
-                                if (dm >= 1350 || rawWater >= RiverBankFit.MOUNTAIN_SURFACE_MIN - 8) {
-                                    int surfY = generator.computeSurfaceY(data, heightWindow, wx, wz);
-                                    if (surfY >= RiverBankFit.MOUNTAIN_SURFACE_MIN
-                                        && RiverBankFit.capBedIncision(surfY, rawWater - 1) >= rawWater) {
-                                        continue;
-                                    }
-                                }
-                                kind70[idx] = KIND_RIVER;
-                                water70[idx] = (short) rawWater;
-                                hasAnyRiver = true;
+                    if (activeRiver) {
+                        int rawWater = generator.riverWaterYRaw(data, wx, wz);
+                        // Highland canyon safeguard: check if surface >= MOUNTAIN_SURFACE_MIN rejects wet bed.
+                        if (dm >= 1350 || rawWater >= RiverBankFit.MOUNTAIN_SURFACE_MIN - 8) {
+                            int surfY = generator.computeSurfaceY(data, heightWindow, wx, wz);
+                            if (surfY >= RiverBankFit.MOUNTAIN_SURFACE_MIN
+                                && RiverBankFit.capBedIncision(surfY, rawWater - 1) >= rawWater) {
+                                continue;
                             }
                         }
+                        kind70[idx] = KIND_RIVER;
+                        water70[idx] = (short) rawWater;
+                        hasAnyRiver = true;
                     }
                 }
             }
@@ -3525,7 +3532,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 : data.height.sampleDecimetresOrNodata(wx, wz);
         }
 
-        private static boolean isBaseWetRiverCell(
+        static boolean isBaseWetRiverCell(
             UkGeoChunkGenerator generator,
             RuntimeData data,
             int wx,
@@ -5175,7 +5182,15 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         // WG3.8: NODATA and non-emergent VALID DEM share the open-ocean floor path (same effective
         // dry-land predicate as CombinedWaterField / land EDT). Positive micro-heights that fail
         // DryLandSeedPolicy must not keep rawSurfaceY at/near sea level.
-        if (decimetres == HeightTileWindow.NODATA || !isEffectiveDryLand(heightWindow, data, x, z)) {
+        if (decimetres == HeightTileWindow.NODATA) {
+            return waterFloorY(data, heightWindow, x, z, oceanDeepFloorY(), cache);
+        }
+        if (!isEffectiveDryLand(heightWindow, data, x, z)) {
+            // WG4.1: an active river over non-emergent, non-marine DEM is KIND_RIVER in the combined
+            // water field; its original surface is the DEM so the river bowl carves below it.
+            if (decimetres >= 0 && hasActiveRiverEvidence(data, x, z, cache) && !isMarineFloorAt(data, x, z)) {
+                return rawSurfaceY(heightWindow, x, z, decimetres);
+            }
             return waterFloorY(data, heightWindow, x, z, oceanDeepFloorY(), cache);
         }
         int rawSurfaceY = rawSurfaceY(heightWindow, x, z, decimetres);

@@ -72,3 +72,34 @@ def test_datum_offset_is_spatial_and_matches_ports():
     assert abs(offset[0] + 6.0) < 0.05 and abs(offset[1] + 2.0) < 0.05
     assert -6.0 < offset[2] < -2.0
     assert nearest[0] < 1.0 and nearest[2] > 100_000
+
+
+def test_low_ground_without_dtm_keeps_provenance_but_is_not_seabed(tmp_path):
+    ctx, _ = _setup(tmp_path)
+    height = np.full((32, 32), HEIGHT_NODATA, dtype="<i2")
+    height[:, :6] = 300
+    height[:, 6:16] = 10  # sub-threshold valid DEM (tidal river / marsh)
+    for tz in range(2):
+        for tx in range(2):
+            write_r16_tile(tmp_path / "height" / f"{tx:03d}_{tz:03d}.r16", height[tz * 16 : (tz + 1) * 16, tx * 16 : (tx + 1) * 16], 16)
+    source = np.full((4, 4), b.SOURCE_DTM_SURVEYED, dtype=np.uint8)
+    source[:, 1] = b.SOURCE_HEIGHT_LAYER  # blocks 8..15 have no DTM coverage
+    source[:, 0] = b.SOURCE_COASTAL_FILL
+    np.save(tmp_path / "work" / "source.npy", source)
+    b._init_worker(ctx)
+    dm, src = b.build_tile(0, 0)
+    # Low ground under HEIGHT_LAYER: no seabed elevation, provenance retained.
+    assert (dm[:, 8:16] == HEIGHT_NODATA).all()
+    assert (src[:, 8:16] == b.SOURCE_HEIGHT_LAYER).all()
+    # Low valid height under a marine / coastal-fill coarse source stays in the domain.
+    assert (dm[:, 6:8] != HEIGHT_NODATA).all() and (src[:, 6:8] == b.SOURCE_COASTAL_FILL).all()
+    # Dry land stays outside the domain.
+    assert (dm[:, :6] == HEIGHT_NODATA).all() and (src[:, :6] == b.SOURCE_NONE).all()
+    # Open sea inside a low-ground coarse cell is gap-filled base field, i.e. fallback.
+    dm_e, src_e = b.build_tile(1, 0)
+    assert (dm_e != HEIGHT_NODATA).all() and (src_e == b.SOURCE_DTM_SURVEYED).all()
+    source[:, 2] = b.SOURCE_HEIGHT_LAYER
+    np.save(tmp_path / "work" / "source.npy", source)
+    b._init_worker(ctx)
+    dm_e, src_e = b.build_tile(1, 0)
+    assert (src_e[:, 0:8] == b.SOURCE_FALLBACK).all() and (dm_e[:, 0:8] != HEIGHT_NODATA).all()

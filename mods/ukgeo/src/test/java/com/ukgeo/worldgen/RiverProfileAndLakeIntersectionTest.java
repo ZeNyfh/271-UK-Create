@@ -574,6 +574,9 @@ class RiverProfileAndLakeIntersectionTest {
         final byte[] rivers, riverOrder, riverHw, riverDist, riverNearHw, azimuth;
         final int[] reachId;
         final short[] stationId, waterY;
+        /** Optional WG4 seabed layer (decimetres + source class); null until {@link #setBathymetry}. */
+        short[] bathymetryDm;
+        byte[] bathymetrySource;
 
         SyntheticGrid(int minX, int minZ, int width, int depth, int tileSize, int vegCellBlocks) {
             this.minX = minX;
@@ -611,6 +614,21 @@ class RiverProfileAndLakeIntersectionTest {
             int gz = wz - minZ;
             if (gx >= 0 && gx < width && gz >= 0 && gz < depth) {
                 heightDm[gz * width + gx] = (short) Math.round(metres * 10.0);
+            }
+        }
+
+        void setBathymetry(int x0, int x1, int z0, int z1, int decimetres, int sourceClass) {
+            if (bathymetryDm == null) {
+                bathymetryDm = new short[width * depth];
+                bathymetrySource = new byte[width * depth];
+                java.util.Arrays.fill(bathymetryDm, (short) BathymetryLayer.NODATA);
+            }
+            for (int z = Math.max(z0, minZ); z <= Math.min(z1, minZ + depth - 1); z++) {
+                for (int x = Math.max(x0, minX); x <= Math.min(x1, minX + width - 1); x++) {
+                    int idx = (z - minZ) * width + (x - minX);
+                    bathymetryDm[idx] = (short) decimetres;
+                    bathymetrySource[idx] = (byte) sourceClass;
+                }
             }
         }
 
@@ -741,6 +759,7 @@ class RiverProfileAndLakeIntersectionTest {
                     %s
                     "sea_level_y": 64
                   },
+                  %s
                   "vegetation": {
                     "path": "vegetation",
                     "extension": ".u8",
@@ -770,6 +789,8 @@ class RiverProfileAndLakeIntersectionTest {
                 tileSize, width, depth, width, depth,
                 minX, minZ, minX + width - 1, minZ + depth - 1,
                 useRegions ? "\"storage\": \"regions\", \"region_path\": \"height/regions\", \"region_extension\": \".r16rg\", \"region_tiles\": 2," : "",
+                bathymetryDm == null ? "" : "\"bathymetry\": {\"path\": \"bathymetry\", \"extension\": \".r16\", \"schema_version\": 1, "
+                    + "\"source_layer\": {\"path\": \"bathymetry_source\", \"extension\": \".u8\"}},",
                 vegCellBlocks
             );
             Files.writeString(root.resolve("manifest.json"), manifest, StandardCharsets.UTF_8);
@@ -792,6 +813,10 @@ class RiverProfileAndLakeIntersectionTest {
                     writeShortTile(root.resolve("water/river_station_id/" + stem + ".u16"), stationId, width, tx * tileSize, tz * tileSize, tileSize);
                     writeShortTile(root.resolve("water/river_water_y/" + stem + ".r16"), waterY, width, tx * tileSize, tz * tileSize, tileSize);
                     writeByteTile(root.resolve("water/river_flow_azimuth/" + stem + ".u8"), azimuth, width, tx * tileSize, tz * tileSize, tileSize);
+                    if (bathymetryDm != null) {
+                        writeShortTile(root.resolve("bathymetry/" + stem + ".r16"), bathymetryDm, width, tx * tileSize, tz * tileSize, tileSize);
+                        writeByteTile(root.resolve("bathymetry_source/" + stem + ".u8"), bathymetrySource, width, tx * tileSize, tz * tileSize, tileSize);
+                    }
                 }
             }
 

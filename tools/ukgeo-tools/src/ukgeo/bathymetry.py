@@ -66,14 +66,16 @@ SOURCE_DTM_INTERPOLATED = 3
 SOURCE_FALLBACK = 4
 SOURCE_COASTAL_FILL = 5
 SOURCE_HEIGHT_LAYER = 6
+# Coarse classes whose low (< DOMAIN_MAX_DECIMETRES) valid-height blocks join the seabed domain.
+DOMAIN_SOURCES = (SOURCE_HR_DTM, SOURCE_DTM_SURVEYED, SOURCE_DTM_INTERPOLATED, SOURCE_FALLBACK, SOURCE_COASTAL_FILL)
 SOURCE_CLASSES = {
-    str(SOURCE_NONE): {"name": "none", "note": "Outside the marine/low-lying domain (land) or no tile."},
+    str(SOURCE_NONE): {"name": "none", "note": "Outside the marine domain (land) or no tile."},
     str(SOURCE_HR_DTM): {"name": "emodnet_hr_dtm", "note": "EMODnet high-resolution DTM (feather weight >= 0.5)."},
     str(SOURCE_DTM_SURVEYED): {"name": "emodnet_dtm_surveyed", "note": "EMODnet DTM 2024 cell built from soundings / survey DTMs."},
     str(SOURCE_DTM_INTERPOLATED): {"name": "emodnet_dtm_interpolated", "note": "EMODnet DTM 2024 cell flagged interpolated; low-pass softened."},
     str(SOURCE_FALLBACK): {"name": "procedural_fallback", "note": "No DTM coverage: inpainted from neighbours, shelf and low-frequency detail fade in away from data."},
-    str(SOURCE_COASTAL_FILL): {"name": "coastal_fill", "note": "Coarse cell is OS/BGS land; seabed interpolated between the coastline elevation and adjacent data."},
-    str(SOURCE_HEIGHT_LAYER): {"name": "height_layer_low_ground", "note": "No DTM coverage; valid height-layer elevation below the dry-land threshold (tidal river, sub-ODN marsh) used as-is."},
+    str(SOURCE_COASTAL_FILL): {"name": "coastal_fill", "note": "Coarse cell is OS/BGS land; seabed interpolated between the coastline elevation and adjacent data. Not seabed at runtime."},
+    str(SOURCE_HEIGHT_LAYER): {"name": "height_layer_low_ground", "note": "Provenance only: no DTM coverage over valid height below the dry-land threshold (tidal river, sub-ODN marsh). Elevation is NODATA; the height layer owns these blocks."},
 }
 
 DTM_2024 = {
@@ -688,15 +690,15 @@ def _init_worker(ctx: dict[str, Any]) -> None:
 def build_tile(tile_x: int, tile_z: int) -> tuple[np.ndarray, np.ndarray] | None:
     ts = _CTX["tile_size"]
     height = read_layer_tile(Path(_CTX["root"]), _CTX["height_layer"], tile_x, tile_z, ts)
-    domain = (height == HEIGHT_NODATA) | (height < DOMAIN_MAX_DECIMETRES)
-    if not domain.any():
+    sea = height == HEIGHT_NODATA
+    low = ~sea & (height < DOMAIN_MAX_DECIMETRES)
+    if not (sea | low).any():
         return None
     bx0, bz0 = tile_x * ts, tile_z * ts
     rows_f = grid_coord(np.arange(bz0, bz0 + ts) + 0.5, COARSE_BLOCKS)
     cols_f = grid_coord(np.arange(bx0, bx0 + ts) + 0.5, COARSE_BLOCKS)
     value = bilinear_grid(_CTX["base"], rows_f, cols_f)
     source = nearest_grid(_CTX["source"], rows_f, cols_f).astype(np.uint8)
-    low_ground = domain & (height != HEIGHT_NODATA) & (source == SOURCE_HEIGHT_LAYER)
     for info, hr_value, hr_weight in _CTX["hr_arrays"]:
         x0, z0 = info["x0"], info["z0"]
         ix0, iz0 = max(bx0, x0), max(bz0, z0)
@@ -710,11 +712,16 @@ def build_tile(tile_x: int, tile_z: int) -> tuple[np.ndarray, np.ndarray] | None
         sl = (slice(iz0 - bz0, iz1 - bz0), slice(ix0 - bx0, ix1 - bx0))
         value[sl] += w * (v - value[sl])
         source[sl][w >= 0.5] = SOURCE_HR_DTM
-    value[low_ground] = height[low_ground] / 10.0
-    source[low_ground] = SOURCE_HEIGHT_LAYER
+    # Low valid height only becomes seabed under marine coverage; low ground without a DTM keeps
+    # its provenance class but no elevation, so runtime rivers there keep the height-layer bed.
+    low_ground = low & (source == SOURCE_HEIGHT_LAYER)
+    domain = sea | (low & np.isin(source, DOMAIN_SOURCES))
+    # Open sea inside a low-ground coarse cell only has the gap-filled base field.
+    source[sea & (source == SOURCE_HEIGHT_LAYER)] = SOURCE_FALLBACK
     dm = np.rint(value * 10.0).clip(-32767, 32767).astype("<i2")
     dm[~domain] = HEIGHT_NODATA
     source[~domain] = SOURCE_NONE
+    source[low_ground] = SOURCE_HEIGHT_LAYER
     return dm, source
 
 
@@ -847,14 +854,16 @@ def make_bathymetry_tiles(
         "scale_to_metres": 0.1,
         "nodata": int(HEIGHT_NODATA),
         "note": "Seabed elevation in the height layer's vertical reference. Valid only inside the "
-        "marine/low-lying domain; NODATA elsewhere. Aligned 1:1 with height tiles.",
+        "marine domain; NODATA elsewhere (including low ground without DTM coverage). Aligned 1:1 with height tiles.",
         "vertical_datum": {
             "reference": "Ordnance Datum Newlyn (GB); OD Belfast/Malin-equivalent (Ireland, Isle of Man local OD)",
             "same_as_layer": "height",
             "sea_level_y_represents": "common water datum (~mean sea level); Minecraft Y = height.sea_level_y",
         },
         "domain": {
-            "rule": f"height NODATA or height < {DOMAIN_MAX_DECIMETRES} dm; valid low height values are copied through where the DTM has no coverage",
+            "rule": f"height NODATA, or height < {DOMAIN_MAX_DECIMETRES} dm under a marine coarse source "
+            "(HR / surveyed / interpolated DTM, fallback, coastal fill); low ground without DTM coverage is "
+            "NODATA with source class height_layer_low_ground (provenance only)",
             "land_mask_rule": f"height >= {LAND_MIN_DECIMETRES} dm (coarse cell land fraction >= 0.5)",
         },
         **region_metadata("bathymetry", "int16_le", region_tiles=rt, missing_tile=HEIGHT_NODATA),
