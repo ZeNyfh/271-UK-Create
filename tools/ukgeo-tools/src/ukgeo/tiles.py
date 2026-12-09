@@ -374,6 +374,8 @@ def pack_manifest_regions(root: Path, manifest: dict[str, Any], *, region_tiles:
     for key in ("surface_geology", "vegetation", "biome_regions"):
         if key in manifest:
             pack_layer_regions(root, manifest[key], manifest, region_tiles=region_tiles, delete_raw=delete_raw)
+    for layer in bathymetry_layers(manifest):
+        pack_layer_regions(root, layer, manifest, region_tiles=region_tiles, delete_raw=delete_raw)
     rivers = manifest.get("rivers")
     if rivers:
         main = river_u8_layer(rivers)
@@ -416,11 +418,22 @@ def _copy_layer_region_metadata(layer: dict[str, Any], target: dict[str, Any], p
             target[f"{prefix}_{key}" if prefix else key] = layer[key]
 
 
+def bathymetry_layers(manifest: dict[str, Any]) -> list[dict[str, Any]]:
+    bathymetry = manifest.get("bathymetry")
+    if not bathymetry:
+        return []
+    layers = [bathymetry]
+    if "source_layer" in bathymetry:
+        layers.append(bathymetry["source_layer"])
+    return layers
+
+
 def iter_packable_layers(manifest: dict[str, Any]) -> Iterable[dict[str, Any]]:
     yield manifest["height"]
     for key in ("surface_geology", "vegetation", "biome_regions"):
         if key in manifest:
             yield manifest[key]
+    yield from bathymetry_layers(manifest)
     rivers = manifest.get("rivers")
     if rivers:
         yield {"path": rivers["path"], "extension": rivers.get("extension", u8_extension()), "dtype": "uint8"}

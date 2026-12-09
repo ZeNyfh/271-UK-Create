@@ -30,6 +30,11 @@ __pycache__/
 *.egg-info/
 dist/
 
+# Downloaded EMODnet bathymetry sources and preprocessing scratch (fetch-emodnet-bathymetry.sh)
+data/emodnet_dtm_2024/
+data/emodnet_hr_dtm/
+data/bathymetry_work/
+
 # Generated UKGeo runtime/debug outputs
 **/uk_world_data/*
 **/uk_world_data_gb/*

@@ -1,0 +1,64 @@
+# Chart Datum (approximately LAT) relative to Ordnance Datum at UK/Irish standard ports.
+# Source: National Tidal and Sea Level Facility, "Chart datum and ordnance datum"
+# https://ntslf.org/tides/datum (retrieved 2026-12-08). Values are CD minus OD in metres
+# (negative = chart datum below ordnance datum). Coordinates are approximate gauge/port positions.
+# common_offset_m converts the listed local OD into the UKGeo common water datum (ODN in GB; for
+# Ireland OD Dublin -> OD Belfast/Malin, i.e. OD Belfast = OD Dublin + 2.71 m, so -2.71 m).
+name,region,lat,lon,cd_minus_od_m,od_reference,common_offset_m
+Avonmouth,England south,51.511,-2.715,-6.50,ODN,0
+Bournemouth,England south,50.714,-1.875,-1.40,ODN,0
+Devonport,England south,50.368,-4.185,-3.22,ODN,0
+Dover,England south,51.114,1.323,-3.67,ODN,0
+Hinkley,England south,51.215,-3.134,-5.90,ODN,0
+Ilfracombe,England south,51.211,-4.112,-4.80,ODN,0
+Newhaven,England south,50.782,0.057,-3.52,ODN,0
+Newlyn,England south,50.103,-5.543,-3.05,ODN,0
+Portsmouth,England south,50.802,-1.111,-2.73,ODN,0
+St Marys,England south,49.918,-6.317,-2.91,local OD,0
+Southampton,England south,50.893,-1.396,-2.74,ODN,0
+Weymouth,England south,50.609,-2.448,-0.93,ODN,0
+Cromer,England east,52.934,1.302,-2.75,ODN,0
+Felixstowe,England east,51.958,1.348,-1.95,ODN,0
+Immingham,England east,53.630,-0.188,-3.90,ODN,0
+Lowestoft,England east,52.473,1.750,-1.50,ODN,0
+North Shields,England east,55.007,-1.440,-2.60,ODN,0
+Sheerness,England east,51.446,0.743,-2.90,ODN,0
+Whitby,England east,54.490,-0.615,-3.00,ODN,0
+Blackpool,England west,53.817,-3.056,-4.90,ODN,0
+Formby,England west,53.533,-3.100,-4.93,ODN,0
+Heysham,England west,54.032,-2.920,-4.90,ODN,0
+Hilbre Island,England west,53.383,-3.228,-4.93,ODN,0
+Liverpool,England west,53.450,-3.018,-4.93,ODN,0
+Southport,England west,53.650,-3.010,-4.90,ODN,0
+Workington,England west,54.651,-3.567,-4.20,ODN,0
+Barmouth,Wales,52.719,-4.045,-2.44,ODN,0
+Fishguard,Wales,52.014,-4.984,-2.44,ODN,0
+Holyhead,Wales,53.314,-4.620,-3.05,ODN,0
+Llandudno,Wales,53.332,-3.825,-3.85,ODN,0
+Milford Haven,Wales,51.707,-5.052,-3.71,ODN,0
+Mumbles,Wales,51.570,-3.975,-5.00,ODN,0
+Newport,Wales,51.550,-2.987,-5.81,ODN,0
+Aberdeen,Scotland,57.144,-2.080,-2.25,ODN,0
+Kinlochbervie,Scotland,58.457,-5.050,-2.50,ODN,0
+Leith,Scotland,55.990,-3.182,-2.90,ODN,0
+Lerwick,Scotland,60.154,-1.140,-1.22,local OD,0
+Millport,Scotland,55.750,-4.906,-1.62,ODN,0
+Moray Firth,Scotland,57.594,-4.002,-2.22,ODN,0
+Port Ellen,Scotland,55.627,-6.190,-0.19,ODN,0
+Portpatrick,Scotland,54.843,-5.120,-1.80,ODN,0
+Stornoway,Scotland,58.207,-6.389,-2.71,local OD,0
+Tobermory,Scotland,56.623,-6.064,-2.39,ODN,0
+Ullapool,Scotland,57.895,-5.158,-2.75,ODN,0
+Wick,Scotland,58.441,-3.086,-1.71,ODN,0
+Bangor NI,Northern Ireland,54.665,-5.669,-2.01,OD Belfast,0
+Belfast,Northern Ireland,54.600,-5.917,-2.01,OD Belfast,0
+Donaghadee,Northern Ireland,54.643,-5.533,-2.26,OD Belfast,0
+Londonderry,Northern Ireland,54.998,-7.317,-1.61,OD Belfast,0
+Portrush,Northern Ireland,55.207,-6.657,-1.24,OD Belfast,0
+Cobh,Ireland,51.850,-8.297,0.13,OD Dublin,-2.71
+Dublin,Ireland,53.346,-6.221,0.20,OD Dublin,-2.71
+Limerick,Ireland,52.664,-8.640,-0.46,OD Dublin,-2.71
+Rosslare,Ireland,52.255,-6.335,1.02,OD Dublin,-2.71
+Sligo,Ireland,54.304,-8.570,0.69,OD Dublin,-2.71
+Port Erin,Isle of Man,54.085,-4.768,-2.75,local OD,0
+St Helier,Channel Islands,49.183,-2.115,-5.88,local OD,0

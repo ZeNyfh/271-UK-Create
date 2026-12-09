@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 
 from .manifest import read_manifest, validate_manifest
-from .tiles import read_layer_tile, river_u8_layer
+from .tiles import bathymetry_layers, read_layer_tile, river_u8_layer
 
 
 def validate_tiles(root: Path) -> list[str]:
@@ -62,6 +62,8 @@ def validate_tiles(root: Path) -> list[str]:
     for layer in manifest.get("ore_layers", {}).values():
         errors.extend(_check_layer(root, layer, tiles_x, tiles_z, tile_size))
     for layer in manifest.get("animal_habitats", {}).get("entities", {}).values():
+        errors.extend(_check_layer(root, layer, tiles_x, tiles_z, tile_size))
+    for layer in bathymetry_layers(manifest):
         errors.extend(_check_layer(root, layer, tiles_x, tiles_z, tile_size))
     return errors
 

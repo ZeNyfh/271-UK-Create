@@ -9,6 +9,7 @@ from rich.console import Console
 from rich.table import Table
 
 from .asc import iter_nested_asc_headers
+from .bathymetry import make_bathymetry_tiles as make_bathymetry_tiles_impl
 from .animal_habitats import make_animal_habitat_tiles as make_animal_habitat_tiles_impl
 from .bgs import likely_geology_fields, resolve_gpkg
 from .coal import make_coal_resource_tiles as make_coal_resource_tiles_impl
@@ -345,6 +346,29 @@ def add_cop30_height_tiles(
         debug_land_mask_geotiff=debug_land_mask_geotiff,
         debug_written_geotiff=debug_written_geotiff,
         allow_empty=allow_empty,
+    )
+
+
+@app.command("make-bathymetry-tiles")
+def make_bathymetry_tiles(
+    dtm: list[Path] = typer.Option(..., "--dtm", help="EMODnet DTM 2024 NetCDF tile (repeatable)."),
+    manifest: Path = typer.Option(..., "--manifest"),
+    out: Path = typer.Option(..., "--out"),
+    datum_stations: Path = typer.Option(Path("examples/ntslf_chart_datum_offsets.csv"), "--datum-stations"),
+    hr_dir: Path | None = typer.Option(None, "--hr-dir", help="Directory of EMODnet HR DTM .emo.zip archives."),
+    work_dir: Path | None = typer.Option(None, "--work-dir"),
+    jobs: int = typer.Option(8, "--jobs"),
+    reuse_work: bool = typer.Option(False, "--reuse-work/--no-reuse-work", help="Reuse coarse field and HR resamples from --work-dir."),
+) -> None:
+    make_bathymetry_tiles_impl(
+        manifest_path=manifest,
+        out=out,
+        dtm_paths=dtm,
+        datum_stations=datum_stations,
+        hr_dir=hr_dir,
+        work_dir=work_dir,
+        jobs=jobs,
+        reuse_work=reuse_work,
     )
 
 

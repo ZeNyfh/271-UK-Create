@@ -22,6 +22,13 @@ rebuild:
   GOLD_OCCURRENCES: ../../data/bgs_gold_occurrences.geojson
   OSNI_DTM_ZIP: ../../data/osni_opendata_50m_dtm.zip
   COP30_ARCHIVE: ../../data/rasters_COP30.tar.gz
+  # WG4 seabed (fetch with fetch_emodnet_bathymetry.sh); set BATHYMETRY_ENABLED false to skip.
+  BATHYMETRY_ENABLED: true
+  BATHYMETRY_DTM_DIR: ../../data/emodnet_dtm_2024
+  BATHYMETRY_DTM_TILES: D3 D4 E3 E4
+  BATHYMETRY_HR_DIR: ../../data/emodnet_hr_dtm
+  BATHYMETRY_DATUM_STATIONS: examples/ntslf_chart_datum_offsets.csv
+  BATHYMETRY_JOBS: 6
   RIVERS_ZIP: ../../data/oprvrs_gpkg_gb_ie.zip
   LANDCOVER_ZIP: ../../data/FME_3564346A_1778997494261_5633.zip
   ANIMALS_SVG: ../../data/SVGS/Animals British Isles export.svg

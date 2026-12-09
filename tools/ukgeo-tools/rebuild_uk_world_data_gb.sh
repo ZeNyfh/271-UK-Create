@@ -161,6 +161,22 @@ else
     --protect-mainland-gb
 fi
 
+if [[ "$BATHYMETRY_ENABLED" == "true" ]]; then
+  bathymetry_args=(make-bathymetry-tiles
+    --manifest "$TMP_ROOT/manifest.json"
+    --out "$TMP_ROOT"
+    --datum-stations "$BATHYMETRY_DATUM_STATIONS"
+    --hr-dir "$BATHYMETRY_HR_DIR"
+    --work-dir "$TMP_ROOT.bathymetry-work"
+    --jobs "$BATHYMETRY_JOBS")
+  for tile in $BATHYMETRY_DTM_TILES; do
+    require_file "$BATHYMETRY_DTM_DIR/${tile}_2024.nc"
+    bathymetry_args+=(--dtm "$BATHYMETRY_DTM_DIR/${tile}_2024.nc")
+  done
+  "$UKGEO" "${bathymetry_args[@]}"
+  rm -rf "$TMP_ROOT.bathymetry-work"
+fi
+
 "$UKGEO" make-ore-tiles \
   --bgs "$BGS_GEOLOGY_ZIP" \
   --rules "$ORE_RULES" \
