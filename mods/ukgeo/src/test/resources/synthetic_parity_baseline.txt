@@ -6,7 +6,7 @@ river_missing_tile_fallback|[-2, -9] full=dfcd098fd68b plan=560c7f09e997 biome=0
 lake_core|[-8, 2] full=f3f8da0d3531 plan=ef117d67f32d biome=4eafafc2318a block=0f27e9f1fae5 air=146479 water=3072 lava=0 fluidBound=916
 lake_edge|[-6, 2] full=7b6ab17dab00 plan=008b1ad64109 biome=4eafafc2318a block=aaa7661ac310 air=147021 water=266 lava=0 fluidBound=147
 lake_artifact_corridor|[0, 7] full=4ec95273a58a plan=50e0a6fa9f7b biome=645c2dc271e3 block=ca2dac2c6a3f air=154037 water=384 lava=0 fluidBound=174
-coast_transition|[10, -4] full=b1e7e188c3b1 plan=dbeac746ac54 biome=984f4b8b782a block=6dd5a53657da air=146895 water=148 lava=0 fluidBound=47
+coast_transition|[10, -4] full=fed28af92c81 plan=7092f4db6df6 biome=984f4b8b782a block=f956040f47a0 air=146895 water=180 lava=0 fluidBound=79
 offshore_ocean|[12, -4] full=ac64408edbe1 plan=a14d508cccae biome=b8c41ad4d54b block=fd8717769332 air=147813 water=4944 lava=0 fluidBound=1374
 mountain_peak|[-12, -12] full=179f158bb247 plan=c0dcb024e652 biome=320dc155fe0d block=5aa95f9a3863 air=107427 water=27 lava=0 fluidBound=8
 woodland_edge|[-4, 8] full=fc3eef98c913 plan=a8e6b4703c24 biome=670d2b9de39a block=8da2adeba9c0 air=150705 water=0 lava=0 fluidBound=0

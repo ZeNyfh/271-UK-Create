@@ -73,8 +73,15 @@ class RiverChannelOceanRegressionTest {
         for (int z : new int[]{67, 80, 96}) {
             Col c = h.col(64, z);
             assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, c.fieldKind(), "Expected KIND_OCEAN over NODATA at z=" + z);
-            assertEquals(c.origTop(), c.terrainTop(), "Ocean∪river must not carve a trench at z=" + z);
+            RiverOceanNodataRegressionTest.assertMouthBlendsIntoSeabed(c, "Ocean∪river must not carve a trench at z=" + z);
             assertEquals(SEA, c.plannedWaterY(), "Ocean water plane at z=" + z);
+        }
+        // One waterbody through the mouth: the centreline bed neither ends abruptly nor rises as a ridge.
+        int previousTop = h.col(64, 56).terrainTop();
+        for (int z = 57; z <= 100; z++) {
+            int top = h.col(64, z).terrainTop();
+            assertTrue(Math.abs(top - previousTop) <= 2, "Mouth bed step at z=" + z + ": " + previousTop + " -> " + top);
+            previousTop = top;
         }
         assertCentreline(h, true, 64, 30, 62, "into-nodata inland");
     }
@@ -101,7 +108,7 @@ class RiverChannelOceanRegressionTest {
         for (int z : new int[]{68, 76, 88, 100}) {
             Col c = h.col(64, z);
             assertTrue(c.fieldKind() == UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, "Ocean kind at z=" + z);
-            assertEquals(c.origTop(), c.terrainTop(), "Neg-bathy∪river must keep ocean floor at z=" + z);
+            RiverOceanNodataRegressionTest.assertMouthBlendsIntoSeabed(c, "Neg-bathy∪river must keep ocean floor at z=" + z);
             assertEquals(SEA, c.plannedWaterY());
         }
         assertCentreline(h, true, 64, 30, 62, "neg-bathy inland");
@@ -121,7 +128,7 @@ class RiverChannelOceanRegressionTest {
         for (int z = 56; z <= 110; z++) {
             Col c = h.col(64, z);
             if (c.fieldKind() == UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN) {
-                assertEquals(c.origTop(), c.terrainTop(), "Open ocean / ocean∪river floor at z=" + z);
+                RiverOceanNodataRegressionTest.assertMouthBlendsIntoSeabed(c, "Open ocean / ocean∪river floor at z=" + z);
             }
         }
         assertCentreline(h, true, 64, 24, 46, "extended inland");
@@ -152,7 +159,7 @@ class RiverChannelOceanRegressionTest {
                 && c.fieldKind() == UkGeoChunkGenerator.CombinedWaterField.KIND_RIVER) {
                 assertTrue(SEA - c.terrainTop() >= inlandDepth - 1, "Inland diagonal keeps bowl at " + i);
             } else if (c.fieldKind() == UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN) {
-                assertEquals(c.origTop(), c.terrainTop(), "Ocean∪river diagonal keeps ocean floor at " + i);
+                RiverOceanNodataRegressionTest.assertMouthBlendsIntoSeabed(c, "Ocean∪river diagonal keeps ocean floor at " + i);
             }
         }
         // Inland cross-section only (still on VALID land).
@@ -182,7 +189,7 @@ class RiverChannelOceanRegressionTest {
         for (int z : new int[]{68, 80}) {
             Col c = h.col(64, z);
             assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, c.fieldKind());
-            assertEquals(c.origTop(), c.terrainTop(), "Broad estuary ocean∪river keeps ocean floor at z=" + z);
+            RiverOceanNodataRegressionTest.assertMouthBlendsIntoSeabed(c, "Broad estuary ocean∪river keeps ocean floor at z=" + z);
         }
         assertCentreline(h, true, 64, 30, 62, "broad inland");
     }
@@ -201,7 +208,7 @@ class RiverChannelOceanRegressionTest {
             assertEquals(SEA, c.plannedWaterY(), "Narrow mouth water continuous at z=" + z);
             assertTrue(c.terrainTop() < SEA, "Narrow mouth has no dry gap at z=" + z + ", top=" + c.terrainTop());
             if (c.fieldKind() == UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN) {
-                assertEquals(c.origTop(), c.terrainTop(), "Narrow mouth ocean∪river keeps ocean floor at z=" + z);
+                RiverOceanNodataRegressionTest.assertMouthBlendsIntoSeabed(c, "Narrow mouth ocean∪river keeps ocean floor at z=" + z);
             } else {
                 assertTrue(c.terrainTop() <= 62, "Narrow inland mouth must not shoal at z=" + z + ", top=" + c.terrainTop());
             }
@@ -225,7 +232,7 @@ class RiverChannelOceanRegressionTest {
             assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_RIVER, landward.fieldKind());
             assertTrue(landward.plannedWaterY() - landward.terrainTop() >= 2, "Landward parallel river keeps depth at x=" + x);
             assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, seaward.fieldKind());
-            assertEquals(seaward.origTop(), seaward.terrainTop(), "Seaward parallel ocean∪river keeps ocean floor at x=" + x);
+            RiverOceanNodataRegressionTest.assertMouthBlendsIntoSeabed(seaward, "Seaward parallel ocean∪river keeps ocean floor at x=" + x);
         }
     }
 
@@ -264,7 +271,7 @@ class RiverChannelOceanRegressionTest {
         for (int x : new int[]{65, 80, 127, 128}) {
             Col c = forward.col(x, 64);
             if (c.fieldKind() == UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN) {
-                assertEquals(c.origTop(), c.terrainTop(), "Seam ocean∪river keeps ocean floor at x=" + x);
+                RiverOceanNodataRegressionTest.assertMouthBlendsIntoSeabed(c, "Seam ocean∪river keeps ocean floor at x=" + x);
             }
         }
         assertCentreline(forward, false, 64, 24, 62, "seam inland");
@@ -288,7 +295,7 @@ class RiverChannelOceanRegressionTest {
                 if (c.fieldKind() == UkGeoChunkGenerator.CombinedWaterField.KIND_RIVER) {
                     assertTrue(c.plannedWaterY() - c.terrainTop() >= 3, "Inland centre keeps bowl at z=" + z + " baked=" + baked);
                 } else if (c.fieldKind() == UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN) {
-                    assertEquals(c.origTop(), c.terrainTop(), "Ocean∪river keeps ocean floor at z=" + z + " baked=" + baked);
+                    RiverOceanNodataRegressionTest.assertMouthBlendsIntoSeabed(c, "Ocean∪river keeps ocean floor at z=" + z + " baked=" + baked);
                 }
             }
             assertEquals(SEA, h.col(64, 80).plannedWaterY());

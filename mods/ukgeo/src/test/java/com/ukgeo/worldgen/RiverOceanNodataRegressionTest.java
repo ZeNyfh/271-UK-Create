@@ -61,7 +61,7 @@ class RiverOceanNodataRegressionTest {
                 assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, c.fieldKind, "Expected KIND_OCEAN in NODATA at z=" + z);
                 assertFalse(c.hasHeightData, "Ocean NODATA column must have hasHeightData=false");
                 // WG3.7: river ∪ ocean share one floor — overlapping river must not trench the open-ocean seabed.
-                assertEquals(c.origTop, c.terrainTop, "Ocean∪river column must keep open-ocean floor at z=" + z);
+                assertMouthBlendsIntoSeabed(c, "Ocean∪river column must keep open-ocean floor at z=" + z);
                 assertEquals(64, c.plannedWaterY, "Ocean column must fill to seaLevel=64");
             }
         }
@@ -204,7 +204,7 @@ class RiverOceanNodataRegressionTest {
             if (z >= 52 && z <= 75) {
                 assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, c.fieldKind);
                 assertFalse(c.hasHeightData);
-                assertEquals(c.origTop, c.terrainTop, "Ocean∪river inlet must keep open-ocean floor at z=" + z);
+                assertMouthBlendsIntoSeabed(c, "Ocean∪river inlet must keep open-ocean floor at z=" + z);
             } else {
                 assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_RIVER, c.fieldKind);
                 assertTrue(c.hasHeightData);
@@ -370,8 +370,7 @@ class RiverOceanNodataRegressionTest {
         assertEquals(0, h.rig.runtimeData().height().sampleDecimetresOrNodata(64, 64));
         assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, zeroRiver.fieldKind,
             "zero DEM + river reach must classify as KIND_OCEAN, not KIND_RIVER");
-        assertEquals(zeroRiver.origTop, zeroRiver.terrainTop,
-            "zero DEM ocean∪river must keep open-ocean floor (no river carve)");
+        assertMouthBlendsIntoSeabed(zeroRiver, "zero DEM ocean∪river must keep open-ocean floor (no river carve)");
         assertEquals(64, zeroRiver.plannedWaterY);
 
         Col microRiver = h.col(44, 64);
@@ -379,8 +378,7 @@ class RiverOceanNodataRegressionTest {
         assertEquals(3, h.rig.runtimeData().height().sampleDecimetresOrNodata(44, 64));
         assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, microRiver.fieldKind,
             "positive non-emergent DEM + river reach must classify as KIND_OCEAN");
-        assertEquals(microRiver.origTop, microRiver.terrainTop,
-            "non-emergent ocean∪river must keep open-ocean floor (no river carve)");
+        assertMouthBlendsIntoSeabed(microRiver, "non-emergent ocean∪river must keep open-ocean floor (no river carve)");
         assertEquals(64, microRiver.plannedWaterY);
         assertTrue(microRiver.origTop < 64,
             "computeSurfaceY must use ocean floor for non-emergent DEM, not raw near-sea surface; got " + microRiver.origTop);
@@ -443,11 +441,7 @@ class RiverOceanNodataRegressionTest {
             assertEquals(64, ChunkTerrainPlanner.plannedWaterSurfaceY(col, 64), "Former perched Y=65 sill at (" + x + ", 12277) must be Y=64");
             assertTrue(col.terrainTop() <= 62, "No perched sill across intertidal/ocean seam at (" + x + ", 12277), got " + col.terrainTop());
             assertTrue(col.terrainTop() <= col.originalSurfaceY(), "No raised bed at (" + x + ", 12277)");
-            if (kind == UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN) {
-                // WG3.7: ocean∪river keeps open-ocean floor (may step vs inland river bowl).
-                assertEquals(col.originalSurfaceY(), col.terrainTop(), "Ocean∪river seam keeps ocean floor at (" + x + ", 12277)");
-            }
-            if (prevTop != Integer.MIN_VALUE && prevKind == kind) {
+            if (prevTop != Integer.MIN_VALUE) {
                 assertTrue(Math.abs(col.terrainTop() - prevTop) <= 1,
                     "Seamless floor within same water kind across intertidal/ocean seam at (" + x + ", 12277)");
             }
@@ -506,6 +500,17 @@ class RiverOceanNodataRegressionTest {
         int gz = wz - g.minZ;
         if (gx >= 0 && gx < g.width && gz >= 0 && gz < g.depth) {
             g.heightDm[gz * g.width + gx] = raw;
+        }
+    }
+
+    /**
+     * WG4 river mouth over ocean: the channel bowl may only deepen the seabed, and only within the
+     * coastal fade band; further offshore the floor is the plain seabed (no offshore trench).
+     */
+    static void assertMouthBlendsIntoSeabed(Col c, String message) {
+        assertTrue(c.terrainTop() <= c.origTop(), message + ": seabed raised, top=" + c.terrainTop() + " floor=" + c.origTop());
+        if (c.shoreDist() >= 16.0f) {
+            assertEquals(c.origTop(), c.terrainTop(), message + ": channel continues as an offshore trench");
         }
     }
 

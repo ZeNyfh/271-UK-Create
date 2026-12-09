@@ -36,6 +36,11 @@ public final class TileManifest {
     public final String heightPath;
     public final String heightExtension;
     public final LayerStorage heightStorage;
+    public final int manifestVersion;
+    /** WG4 seabed layer; null for datasets without {@code bathymetry}. */
+    public final LayerStorage bathymetryStorage;
+    public final LayerStorage bathymetrySourceStorage;
+    public final int bathymetrySchemaVersion;
     public final Map<String, String> orePaths;
     public final Map<String, String> oreExtensions;
     public final Map<String, LayerStorage> u8Storages;
@@ -102,6 +107,21 @@ public final class TileManifest {
         this.heightPath = height.get("path").getAsString();
         this.heightExtension = extension(height, DEFAULT_HEIGHT_EXTENSION);
         this.heightStorage = LayerStorage.fromLayer(height, this.heightPath, this.heightExtension, ".r16rg", -32768);
+        this.manifestVersion = optionalInt(json, "manifest_version", 1);
+        JsonObject bathymetry = json.getAsJsonObject("bathymetry");
+        if (bathymetry != null) {
+            String bathymetryPath = bathymetry.get("path").getAsString();
+            this.bathymetryStorage = LayerStorage.fromLayer(bathymetry, bathymetryPath, extension(bathymetry, DEFAULT_HEIGHT_EXTENSION), ".r16rg", -32768);
+            this.bathymetrySchemaVersion = optionalInt(bathymetry, "schema_version", 1);
+            JsonObject source = bathymetry.getAsJsonObject("source_layer");
+            this.bathymetrySourceStorage = source == null
+                ? null
+                : LayerStorage.fromLayer(source, source.get("path").getAsString(), extension(source, DEFAULT_U8_EXTENSION), ".u8rg", 0);
+        } else {
+            this.bathymetryStorage = null;
+            this.bathymetrySourceStorage = null;
+            this.bathymetrySchemaVersion = 0;
+        }
         this.u8Storages = new LinkedHashMap<>();
         this.u16Storages = new LinkedHashMap<>();
         this.u32Storages = new LinkedHashMap<>();

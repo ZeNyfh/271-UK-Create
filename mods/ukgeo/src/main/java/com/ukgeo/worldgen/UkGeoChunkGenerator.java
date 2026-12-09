@@ -219,6 +219,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     // Gentler open-water shelf without the heavy per-column scan cost of the previous 128/4 setting.
     private static final int OCEAN_FLOOR_SLOPE_RADIUS = Integer.getInteger("ukgeo.oceanFloorSlopeRadius", 96);
     private static final int OCEAN_FLOOR_SLOPE_SAMPLE_STEP = Integer.getInteger("ukgeo.oceanFloorSlopeSampleStep", 8);
+    static final int NO_BATHYMETRY = Integer.MIN_VALUE;
+    private static final double MOUTH_FADE_START_BLOCKS = 2.0;
+    private static final double MOUTH_FADE_END_BLOCKS = 16.0;
     private static final double OCEAN_FLOOR_SLOPE_CURVE = Double.parseDouble(System.getProperty("ukgeo.oceanFloorSlopeCurve", "1.0"));
     private static final double BACKGROUND_ORE_ATTEMPT_MULTIPLIER = 0.1;
     private static final double ORE_AREA_ATTEMPT_MULTIPLIER = 3.0;
@@ -924,7 +927,13 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     }
 
     int sampleMargin() {
-        int waterMargin = Math.max(WATER_EDGE_SMOOTHING_RADIUS, OCEAN_FLOOR_SLOPE_RADIUS);
+        // With bathymetry the ocean floor needs no land search; the window only has to cover the
+        // combined water field halo plus shore smoothing.
+        RuntimeData data = runtimeData;
+        int oceanMargin = data != null && data.bathymetry() != null
+            ? CombinedWaterField.OUTER_HALO + WATER_EDGE_SMOOTHING_RADIUS
+            : OCEAN_FLOOR_SLOPE_RADIUS;
+        int waterMargin = Math.max(WATER_EDGE_SMOOTHING_RADIUS, oceanMargin);
         return Math.max(waterMargin, highlandSmoothingRadius) + riverWidenRadius + BORDER_MARGIN_EXTRA;
     }
 
@@ -934,6 +943,19 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
 
     int oceanDeepFloorY() {
         return Math.max(minY + 1, seaLevelY - Math.max(SHALLOW_WATER_DEPTH, OCEAN_DEEP_FLOOR_DEPTH));
+    }
+
+    /** Seabed Y from the bathymetry layer, or {@link #NO_BATHYMETRY} when absent / no coverage here. */
+    int bathymetryFloorY(RuntimeData data, int x, int z) {
+        if (data == null || data.bathymetry() == null) {
+            return NO_BATHYMETRY;
+        }
+        int decimetres = data.bathymetry().sampleDecimetresOrNodata(x, z);
+        if (decimetres == BathymetryLayer.NODATA) {
+            return NO_BATHYMETRY;
+        }
+        return BathymetryLayer.floorY(decimetres, seaLevelY, minY, heightScale, lowlandExtraScale,
+            Math.max(SHALLOW_WATER_DEPTH, OCEAN_DEEP_FLOOR_DEPTH));
     }
 
     private static final int BORDER_MARGIN_EXTRA = 4;
@@ -1044,10 +1066,14 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         RiverShape shape;
 
         if (kind == CombinedWaterField.KIND_OCEAN) {
-            // WG3.7: river ∪ represented ocean is one water body for the floor. Overlapping river
-            // raster must not carve a separate channel bowl into open ocean (chopped underwater
-            // fingers). Keep the open-ocean seabed; inland KIND_RIVER bowls stay below.
-            shape = RiverShape.none(originalSurfaceY);
+            // River ∪ ocean is one water body: the seabed is the bathymetry floor. Only next to the
+            // coast does a river channel overlapping the sea keep a bowl, faded into that floor.
+            shape = field.isOceanChannel(localIdx)
+                ? oceanMouthShape(data, field, localIdx, x, z, originalSurfaceY, minBuildY, cache)
+                : null;
+            if (shape == null) {
+                shape = RiverShape.none(originalSurfaceY);
+            }
             if (stats != null) {
                 stats.waterBranchOtherCount++;
                 stats.waterBranchOtherNanos += Math.max(0L, System.nanoTime() - startNanos);
@@ -1200,6 +1226,44 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         }
         return CombinedWaterField.sampleHeightStateSafe(heightWindow, data, x, z).isRepresentedOcean()
             && (riverReachIdAt(data, x, z) != 0 || riverLayerValue(data, x, z, null) > 0);
+    }
+
+    /**
+     * River mouth over represented ocean. Water stays at the ocean level; the river bowl is faded into
+     * the seabed from the coast to {@link #MOUTH_FADE_END_BLOCKS} offshore (distance to dry land), so the
+     * channel neither continues as an offshore trench nor ends against a sill. Never raises the seabed.
+     */
+    private RiverShape oceanMouthShape(
+        RuntimeData data,
+        CombinedWaterField field,
+        int localIdx,
+        int x,
+        int z,
+        int oceanFloorY,
+        int minBuildY,
+        WaterShapeCache cache
+    ) {
+        double fade = 1.0 - smoothstep((field.shoreOrBankDistance(localIdx) - MOUTH_FADE_START_BLOCKS)
+            / (MOUTH_FADE_END_BLOCKS - MOUTH_FADE_START_BLOCKS));
+        if (fade <= 0.0) {
+            return null;
+        }
+        int waterY = field.waterY(localIdx);
+        double edgeDistance = Math.max(0.5, field.channelEdgeDistance(localIdx) - 0.5);
+        int halfWidth = resolveLocalRiverHalfWidth(data, x, z, cache);
+        int order = resolveLocalRiverOrder(data, x, z, halfWidth, cache);
+        int depth = RiverWaterPlane.smoothBowlDepth(edgeDistance, halfWidth, riverMaxDepth(0.0, order, halfWidth));
+        float mouthWeight = field.lakeMouthWeight(localIdx);
+        if (mouthWeight > 0.0f) {
+            depth = RiverLakeTransition.blendDepth(depth, LakeBathymetry.depthBlocks(field.channelEdgeDistance(localIdx), x, z), mouthWeight);
+        }
+        int channelBed = Math.min(oceanFloorY, RiverWaterPlane.bedUnderPlane(waterY, depth, minBuildY));
+        int bed = Math.max(minBuildY + 1, (int) Math.round(lerp(oceanFloorY, channelBed, fade)));
+        if (bed >= oceanFloorY) {
+            return null;
+        }
+        // oceanChannel flag keeps planner river smoothing off these columns; never AIR (solid contact block).
+        return new RiverShape(true, true, bed, waterY, Blocks.SAND.defaultBlockState(), false, true);
     }
 
     /**
@@ -5158,6 +5222,11 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     }
 
     private int waterFloorY(RuntimeData data, HeightTileWindow heightWindow, int x, int z, int deepFloorY, WaterShapeCache cache) {
+        int bathymetryFloor = bathymetryFloorY(data, x, z);
+        if (bathymetryFloor != NO_BATHYMETRY) {
+            return bathymetryFloor;
+        }
+        // Legacy distance-shaped floor: datasets without bathymetry, or missing/corrupt bathymetry tiles.
         ChunkLifecycleMetrics.WaterPlanStats stats = activeWaterStats(cache);
         long startNanos = stats != null ? System.nanoTime() : 0L;
         int targetDeepFloorY = Math.min(deepFloorY, oceanDeepFloorY());
@@ -5724,7 +5793,13 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                     riverFlowAzimuthLayer = new U8OreTileLayer(manifest, "river_flow_azimuth", manifest.riverFlowAzimuthPath);
                     UkGeoMod.LOGGER.info("UKGeo river stations enabled schema={}", manifest.stationSchemaVersion);
                 }
-                RuntimeData loaded = new RuntimeData(manifest, new R16HeightTileLayer(manifest), surfaceLayer, vegetationLayer, biomeRegionLayer, riverLayer, riverOrderLayer, riverHalfWidthLayer, riverDistanceLayer, riverNearestHalfWidthLayer, riverReachIdLayer, riverStationIdLayer, riverWaterYLayer, riverFlowAzimuthLayer, riverStationsEnabled, layers, OreSettings.defaults());
+                BathymetryLayer bathymetryLayer = BathymetryLayer.open(manifest);
+                if (bathymetryLayer != null) {
+                    UkGeoMod.LOGGER.info("UKGeo bathymetry layer enabled schema={} manifest_version={}", manifest.bathymetrySchemaVersion, manifest.manifestVersion);
+                } else {
+                    UkGeoMod.LOGGER.warn("UKGeo manifest has no bathymetry layer; using legacy distance-shaped ocean floor");
+                }
+                RuntimeData loaded = new RuntimeData(manifest, new R16HeightTileLayer(manifest), surfaceLayer, vegetationLayer, biomeRegionLayer, riverLayer, riverOrderLayer, riverHalfWidthLayer, riverDistanceLayer, riverNearestHalfWidthLayer, riverReachIdLayer, riverStationIdLayer, riverWaterYLayer, riverFlowAzimuthLayer, riverStationsEnabled, layers, OreSettings.defaults(), bathymetryLayer);
                 lakeSurface = new LakeSurface(manifest.minecraftMinX, manifest.minecraftMinZ,
                     manifest.vegetationCellBlocks, manifest.width, manifest.depth, (x, z) -> {
                         if (!isLakeSourceCell(loaded, x, z, null)) {
@@ -8806,6 +8881,14 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         if (scratch.oceanFloorEpochs[qSlot] == epoch && scratch.oceanFloorKeys[qSlot] == qKey) {
             return scratch.oceanFloorVals[qSlot];
         }
+        int bathymetryFloor = bathymetryFloorY(runtime, qx, qz);
+        if (bathymetryFloor != NO_BATHYMETRY) {
+            int prelimY = Math.min(seaLevelY - 14, bathymetryFloor);
+            scratch.oceanFloorKeys[qSlot] = qKey;
+            scratch.oceanFloorVals[qSlot] = prelimY;
+            scratch.oceanFloorEpochs[qSlot] = epoch;
+            return prelimY;
+        }
 
         double foundDist = -1.0;
         DryLandSeedPolicy landPolicy = dryLandSeedPolicy();
@@ -11280,8 +11363,32 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         U8OreTileLayer riverFlowAzimuthLayer,
         boolean riverStationsEnabled,
         Map<String, U8OreTileLayer> oreLayers,
-        List<OreDefinition> ores
+        List<OreDefinition> ores,
+        BathymetryLayer bathymetry
     ) {
+        RuntimeData(
+            TileManifest manifest,
+            R16HeightTileLayer height,
+            U8OreTileLayer surfaceLayer,
+            U8OreTileLayer vegetationLayer,
+            U8OreTileLayer biomeRegionLayer,
+            U8OreTileLayer riverLayer,
+            U8OreTileLayer riverOrderLayer,
+            U8OreTileLayer riverHalfWidthLayer,
+            U8OreTileLayer riverDistanceLayer,
+            U8OreTileLayer riverNearestHalfWidthLayer,
+            U32TileLayer riverReachIdLayer,
+            U16TileLayer riverStationIdLayer,
+            R16IntTileLayer riverWaterYLayer,
+            U8OreTileLayer riverFlowAzimuthLayer,
+            boolean riverStationsEnabled,
+            Map<String, U8OreTileLayer> oreLayers,
+            List<OreDefinition> ores
+        ) {
+            this(manifest, height, surfaceLayer, vegetationLayer, biomeRegionLayer, riverLayer, riverOrderLayer, riverHalfWidthLayer,
+                riverDistanceLayer, riverNearestHalfWidthLayer, riverReachIdLayer, riverStationIdLayer, riverWaterYLayer,
+                riverFlowAzimuthLayer, riverStationsEnabled, oreLayers, ores, null);
+        }
     }
 
     public record RiverShape(
