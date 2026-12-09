@@ -11,7 +11,7 @@
 **Last audit basis:** UKGeo performance audit supplied on 2026-12-06.  
 **Audit source revision:** `6623d9191996bee7b89d8d4f28798d90fb731d4f` (`main` at the time of the audit).  
 **Runtime examined by audit:** dedicated server, Minecraft 1.21.1, NeoForge 21.1.234, UKGeo 2.11.4.  
-**Current programme state:** P0–P5 and WG1 as before, plus owner-authorised **WG2 vanilla 1.21.1 Caves & Cliffs** (`47fb8ef6b2`…`f34020e4f5` + `d2389191821d`) replacing the hand-written cheese/spaghetti approximation with registry-backed Overworld density + aquifers composed onto UKGeo heightmaps (default `noiseCaveMode=vanilla`, `-64..319` within world `-128..639`); synthetic warm/concurrent retain ≥90% of same-session `LEGACY` throughput after FastKernel + aquifer/interp opts, while GB tall-terrain warm remains below the 90% goal (~67% same-session on peak-heavy 13-chunk workload; 103.4% on 12-chunk coastal/estuary/highland mix) because vanilla cavities carve ~2× more blocks on mountain peaks — `LEGACY` remains selectable; plus owner-authorised **WG3.1 (`ec6b4e782b`)** unifying represented ocean (`NODATA`, `NEGATIVE_BATHY`, `dm == 0`) inside `CombinedWaterField` / `HeightTileWindow` to eliminate tidal river-mouth bank lips & sea-level steps and **WG3.2 (`70fd3ce039`)** aligning coastal cave/aquifer boundaries with deterministic world-coordinate surface lookup, inclusive `seaLevelY` aquifer parity, `d1 > 0` water-table preservation, and submerged seabed roof vs water-mouth guards, **WG3.3 (`2e5997bac3`)** keeping river channel bowls where reaches overlap represented ocean (river-only channel-edge EDT, no sills, no deeper open ocean), and **WG3.4 (`bf2ee8c018`)** natural variable-width shoreline beaches shared by chunk generation and LOD, plus **WG3.5 (`a619b44974`)** exact amortized land-distance for ocean-floor slope so NODATA micro-heights no longer form underwater towers/terraces (fair interleaved warm vs `ee46131961`: estuary `+10.5%`/`+20.2%`, synth `-3.8%`/`-0.1%`, GB `+14.2%`/`+2.1%`), **WG3.6 (`ce0fbcfd7f`)** dry-land seed classification (emerge-above-sea + neighbourhood/islet) plus ocean-channel floor/smoothing/mask consistency so sub-metre DEM speckles and reach-less river raster no longer fake coastline or sand-only channel beds, and **WG3.7 (`b652d9f362`)** treating river ∪ represented ocean as one floor body (no ocean-channel trench fingers into NODATA), plus **WG3.8 (`f5ab11a43a`)** unifying non-emergent DEM (dm≤0 / DryLandSeedPolicy failures) under the same effective dry-land predicate so river overlaps classify as `KIND_OCEAN` with ocean-floor `computeSurfaceY`; live-server GB river repacking (`P4.1`–`P4.2`), live flight readiness/backpressure (`P5.2`/`P5.4`), and `R1` remain `Blocked` offline; `P6`/`P7` remain `Deferred`.
+**Current programme state:** P0–P5 and WG1 as before, plus owner-authorised **WG2 vanilla 1.21.1 Caves & Cliffs** (`47fb8ef6b2`…`f34020e4f5` + `d2389191821d`) replacing the hand-written cheese/spaghetti approximation with registry-backed Overworld density + aquifers composed onto UKGeo heightmaps (default `noiseCaveMode=vanilla`, `-64..319` within world `-128..639`); synthetic warm/concurrent retain ≥90% of same-session `LEGACY` throughput after FastKernel + aquifer/interp opts, while GB tall-terrain warm remains below the 90% goal (~67% same-session on peak-heavy 13-chunk workload; 103.4% on 12-chunk coastal/estuary/highland mix) because vanilla cavities carve ~2× more blocks on mountain peaks — `LEGACY` remains selectable; plus owner-authorised **WG3.1 (`ec6b4e782b`)** unifying represented ocean (`NODATA`, `NEGATIVE_BATHY`, `dm == 0`) inside `CombinedWaterField` / `HeightTileWindow` to eliminate tidal river-mouth bank lips & sea-level steps and **WG3.2 (`70fd3ce039`)** aligning coastal cave/aquifer boundaries with deterministic world-coordinate surface lookup, inclusive `seaLevelY` aquifer parity, `d1 > 0` water-table preservation, and submerged seabed roof vs water-mouth guards, **WG3.3 (`2e5997bac3`)** keeping river channel bowls where reaches overlap represented ocean (river-only channel-edge EDT, no sills, no deeper open ocean), and **WG3.4 (`bf2ee8c018`)** natural variable-width shoreline beaches shared by chunk generation and LOD, plus **WG3.5 (`a619b44974`)** exact amortized land-distance for ocean-floor slope so NODATA micro-heights no longer form underwater towers/terraces (fair interleaved warm vs `ee46131961`: estuary `+10.5%`/`+20.2%`, synth `-3.8%`/`-0.1%`, GB `+14.2%`/`+2.1%`), **WG3.6 (`ce0fbcfd7f`)** dry-land seed classification (emerge-above-sea + neighbourhood/islet) plus ocean-channel floor/smoothing/mask consistency so sub-metre DEM speckles and reach-less river raster no longer fake coastline or sand-only channel beds, and **WG3.7 (`b652d9f362`)** treating river ∪ represented ocean as one floor body (no ocean-channel trench fingers into NODATA), plus **WG3.8 (`f5ab11a43a`)** unifying non-emergent DEM (dm≤0 / DryLandSeedPolicy failures) under the same effective dry-land predicate so river overlaps classify as `KIND_OCEAN` with ocean-floor `computeSurfaceY`, and **WG4 (`677a83dde1`, `5e26621a3f`)** replacing the nearest-land distance seabed with a real EMODnet bathymetry layer (`bathymetry/*.r16`, manifest v2) and blending river mouths into it; live-server GB river repacking (`P4.1`–`P4.2`), live flight readiness/backpressure (`P5.2`/`P5.4`), and `R1` remain `Blocked` offline; `P6`/`P7` remain `Deferred`.
 
 ### 0.1 Overall progress
 
@@ -36,6 +36,7 @@
 | WG3.6 — Dry-land seeds & ocean-channel floor/mask consistency | Implemented | Passing | Not tested | `ce0fbcfd7f` + `e9687405cf`: land EDT / `nearestHeightSample` seeds only dry land that emerges above sea (with 4-neighbour or ≥2-block islet rule); `RiverShape.oceanChannel` uses open-ocean seabed appearance and skips chunk river-bed smoothing; `isOceanChannelCell` / `mayCarryOceanChannel` accept reach-ID wet cells or exact positive river raster without painting huge widen radii |
 | WG3.7 — River ∪ ocean as one floor body (no ocean-channel trenches) | Implemented | Passing | Not tested | `b652d9f362` (`fix(ukgeo): treat river∪ocean as one floor body (WG3.7)`): `KIND_OCEAN` columns always use open-ocean `waterFloorY` (no `oceanChannelShape` bed carve); Pass 4c still supports inland river bowls; removes chopped underwater river fingers into NODATA at estuary mouths e.g. `(14547,3754)` |
 | WG3.8 — Unify non-emergent DEM river overlaps as ocean | Implemented | Passing | Not tested | `f5ab11a43a` (`fix(ukgeo): unify non-emergent DEM river overlaps as ocean (WG3.8)`): shared `isEffectiveDryLand` (= EDT/`isDryLandSeedSample`); Pass 1 classifies non-emergent before river → `KIND_OCEAN` (+ channel flag only); `computeSurfaceY` uses `waterFloorY` for non-emergent; zero DEM / dm=3 river overlaps no longer `KIND_RIVER` |
+| WG4 — Real bathymetry and unified waterbody floor | Implemented | Passing | Not tested | `677a83dde1` (preprocessing: `make-bathymetry-tiles`, EMODnet DTM 2024 + 100 HR DTMs, spatial LAT→ODN, `bathymetry/*.r16` + `bathymetry_source/*.u8` aligned to height tiles, manifest v2) + `5e26621a3f` (runtime: `BathymetryLayer`; `waterFloorY` reads bathymetry first, legacy nearest-land/EDT search and 96-block margin bypassed when the layer is present; river mouths fade bed into seabed and water to sea level). Deployed with data layers; 5 Chunky sites regenerated. See §9k. |
 
 ### 0.2 Status vocabulary — do not collapse the verification columns
 
@@ -1473,6 +1474,64 @@ In `CombinedWaterField.build()` Pass 1, `isRepresentedOcean()` only covered `NOD
 - Focused (from `mods/ukgeo`): `./gradlew test --tests '*RiverOcean*' --tests '*OceanFloor*' --tests '*ShoreBeach*' --tests '*BeachFixture*'` → **Passing**.
 - Beach fixtures that used sub-emerge DEM (1.0 m / 0.6 m) were raised to emergent 2.0 m shoreline heights so open-coast beaches still have dry-land seeds under the shared WG3.8 predicate.
 
+## 9k. WG4 — Real Bathymetry and Unified Waterbody Floor
+
+**Implementation:** `Implemented` | **AI verification:** `Passing` | **Human verification:** `Pending`  
+**Commits:** `677a83dde1` (`feat(ukgeo-tools): EMODnet bathymetry layer aligned to height tiles (WG4)`), `5e26621a3f` (`feat(ukgeo): seabed from bathymetry layer, river mouths blend into it (WG4)`)  
+**Supersedes:** the WG3.5–WG3.8 distance-generated seabed. No further `DryLandSeedPolicy` / smoothstep / threshold tuning (no WG3.9).
+
+### Source, resolution, coverage
+
+- **Primary:** EMODnet Digital Bathymetry DTM 2024 (doi:10.12770/cf51df64-56f9-4a99-b1aa-36b8d7b743a1), NetCDF tiles **D3, D4, E3, E4**, 1/16 arc-minute (1/960°, ≈115 m N–S). Variables inspected: `elevation` (LAT, NaN = NODATA), `interpolation_flag` (1 = interpolated), `cdi_reference`/`quality_index` (recorded, not used as values). Interpolated cells are kept but softened (Gaussian σ 2 coarse cells, strength 0.75) so they cannot dominate surveyed relief.
+- **High resolution:** 107 EMODnet HR DTM archives found by WFS bbox query; **100 used** (EDMO 366: 51, EDMO 42: 48, EDMO 2607: 1), 7 skipped (6 outside the world extent, 1 without NetCDF). 1/64–1/256 arc-minute. Applied coarse→fine with a 12-block smoothstep feather (EDT on a 4×-coarsened validity mask) so there are no HR/DTM seams.
+- **Coverage (block counts):** HR 492,866,915; DTM surveyed 1,906,542,085; DTM interpolated 2,588,272,215; procedural fallback 32,009,632; coastal fill 48,896,023; height-layer low ground 21,493,347; no data 451,906,087. Range −2845.0 m … +304.0 m.
+- **Licence/terms:** EMODnet open data, attribution required (recorded in the manifest `sources` block).
+
+### Datum transformation
+
+EMODnet elevations are relative to **Lowest Astronomical Tide**; height tiles are ODN. `elevation_common = elevation_LAT + offset(x, z)`, where `offset = CD − OD` is interpolated spatially (IDW, `w = 1/(d² + L²)²`, `L = 20 km`) from **57 NTSLF chart-datum/ordnance-datum port values** (`examples/ntslf_chart_datum_offsets.csv`, Irish ports via OD Belfast = OD Dublin + 2.71 m) on a 64-block grid, sampled bilinearly. Offset range −6.36 … −0.22 m; max distance to a station 515 km. **Uncertainty:** about ±0.3 m within ~20 km of a port; offshore 1–1.5 m (no open VORF-equivalent model). `sea_level_y` remains the single water datum.
+
+### Procedural fallback
+
+Only where neither DTM nor HR nor valid low ground exists. Generated offline from the continuous coarse coastline mask (32-block grid, islands < 3 cells dropped), a broad shelf (EDT slope 1/250, max 120 m) and low-frequency ±3 m detail, faded (σ 6 cells) into known data. No per-pixel runtime distance, no island rings. Marked as source class 4.
+
+### Data format and manifest
+
+- `bathymetry/` — `.r16` int16 little-endian **decimetres**, NODATA −32768, packed as `ukgeo-region-tiles-v1` regions (8×8 tiles), exactly the height-tile grid (`tile_size` 512, 134×196 tiles). Domain: blocks where height is NODATA or < 5 m.
+- `bathymetry_source/` — `.u8` source class: 0 none, 1 HR, 2 DTM surveyed, 3 DTM interpolated, 4 procedural fallback, 5 coastal fill, 6 height-layer low ground (copied through where DTM is absent, e.g. Broads/Fens).
+- `manifest.json`: **`manifest_version` 2**, `bathymetry` block (`schema_version` 1, unit, scale 0.1, NODATA, vertical datum, domain, region metadata, `source_layer`, `sources`, `datum_transformation`, `processing`, `statistics`). Height layer unchanged. Manifests without the block load exactly as before.
+- Command: `ukgeo-tools make-bathymetry-tiles --dtm … --hr-dir … --datum-stations … --manifest … --out …` (wired into `rebuild_uk_world_data_gb.sh` behind `BATHYMETRY_ENABLED`; data fetched by `fetch_emodnet_bathymetry.sh`). `validate-tiles` checks the new layers.
+
+### Runtime integration
+
+- `BathymetryLayer` (new): opens from the manifest (null when absent), uses the shared `TileCache` (`ukgeo.bathymetryTileCacheEntries`, default 96) and `PackedRegionTileReader`; distinguishes `VALID`, `NO_COVERAGE`, `OUT_OF_BOUNDS`, `MISSING_TILE`, `CORRUPT` (warns once). Deterministic world-coordinate sampling, negative coordinates covered by tests.
+- Depth→Y: `depth·(0.27 + 0.045·(1 − d/120))` to 200 m, then a C1-continuous asymptote capped at `OCEAN_DEEP_FLOOR_DEPTH` (100 blocks); clamped to `[minY+1, sea−1]`.
+- `waterFloorY` returns the bathymetry floor first; `deterministicOceanPrelimY` (caves/aquifers) uses `min(sea−14, bathymetry floor)`.
+- **Unified waterbody:** ocean, estuary and river share one floor. In `KIND_OCEAN` ocean-channel columns the river bowl fades over 2–16 blocks from the dry bank: `bed = lerp(oceanFloor, min(oceanFloor, bowlBed), fade)`, water surface at sea level, sand bed. No trench, no abrupt end, no ridge. River metadata, inland bowls, banks, lake planes, beaches, caves/aquifers untouched.
+
+### Removed / bypassed (when the bathymetry layer is present)
+
+- `waterFloorY` legacy nearest-land distance path and `nearestHeightLand` ocean search (≤96 blocks) — bypassed.
+- `deterministicOceanPrelimY` ring search — bypassed.
+- `sampleMargin()` 96-block ocean search margin → `OUTER_HALO + WATER_EDGE_SMOOTHING_RADIUS` (47).
+- WG3.7 "no carve under ocean ∪ river" invariant → replaced by the WG4 mouth blend (`assertMouthBlendsIntoSeabed`).
+- Legacy paths remain only for manifests without `bathymetry`.
+
+### AI verification
+
+- Python: `tests/test_bathymetry.py` (tile alignment/seams, monotone gap fill, spatial datum) + config/manifest/tiles tests → Passing. `validate-tiles` → passed.
+- Java: `BathymetryLayerTest` (alignment incl. negative coords and states, legacy manifest, monotone bounded mapping), updated `RiverOceanNodataRegressionTest` / `RiverChannelOceanRegressionTest` (mouth blend, centreline continuity, real-GB seam step ≤ 1); full suite 215 tests, 0 failed, 1 skipped; `synthetic_parity` baselines refreshed for `coast_transition` only.
+- Dataset site checks (1000×1000): screenshot area floor 59–63 max step 1; Minch 32–37; Irish HR edge 61–63 step ≤ 1; Thames 60–63.
+
+### Build and deploy (2026-12-09)
+
+- `ukgeo-2.11.4.jar` built; `ONLY_UKGEO=1 scripts/deploy-uk-create.sh server` installed it (old JAR in `backups/ukgeo-jar-20261209T011545.141214318Z`); other mods untouched.
+- Data: server dataset backed up to `uk_world_data.backup.20261209-010627-pre-wg4` (31 GB); only `bathymetry/` (1.6 GB, checksum-verified), `bathymetry_source/` (20 MB) and `manifest.json` transferred. Server log: `UKGeo bathymetry layer enabled schema=1 manifest_version=2`.
+- World: previous world kept as `world.backup.20261209-011551-pre-wg4`; regenerated under the pregen profile; Chunky (sequential, square, concentric, radius 500, quiet 5) — 4225 chunks each: (14782, 3472) 1:57, (14547, 3754) 1:02, (6252, 12318) 2:16, (2023, −5497) 1:26, (−1895, −2623) 4:38. No UKGeo errors.
+- Play profile and `server.properties` restored, server restarted and joinable (status ping 1.21.1, RCON `list`).
+
+**Human visual verification: Pending.**
+
 ## 10. P6 — Conditional offline/derived GIS fields
 
 **Priority:** Deferred until profiling proves runtime searches remain important after P1/P2.  
@@ -1782,6 +1841,7 @@ Append newest entries at the top. Every code commit for this programme should ha
 
 | Date | Commit | Work item | Summary | AI verification | Human verification |
 |---|---|---|---|---|---|
+| 2026-12-09 | `677a83dde1`, `5e26621a3f` | WG4 (Real bathymetry, unified waterbody floor) | EMODnet DTM 2024 + 100 HR DTMs with spatial LAT→ODN into `bathymetry/*.r16` (manifest v2, source layer); runtime seabed from `BathymetryLayer`, legacy distance seabed bypassed; river mouths blend into seabed. Deployed with data; world regenerated at 5 sites. | Passing (215 Java tests, Python bathymetry tests, validate-tiles, Chunky 5×4225 chunks) | Pending |
 | 2026-12-08 | `f5ab11a43a` | WG3.8 (Non-emergent DEM ∪ river → ocean) | Shared `isEffectiveDryLand`; Pass 1 classifies non-emergent before river as `KIND_OCEAN`; `computeSurfaceY` uses ocean floor for non-emergent; zero/micro DEM river overlaps no longer `KIND_RIVER` carve. | Passing (focused RiverOcean/OceanFloor/ShoreBeach/BeachFixture) | Not tested |
 | 2026-12-08 | `b652d9f362` | WG3.7 (River ∪ ocean one floor) | Stop carving ocean-channel river bowls into represented ocean; `KIND_OCEAN` always uses open-ocean `waterFloorY`; removes chopped estuary trench fingers while preserving inland bowls and WG3.1–3.6 invariants. | Passing (`RiverChannelOceanRegressionTest`, `RiverOceanNodataRegressionTest`, beach/ocean-floor/cave focused, `check`/`build`) | Not tested |
 | 2026-12-08 | `ce0fbcfd7f` + `e9687405cf` | WG3.6 (Dry-land seeds & ocean channels) | Land EDT/`nearestHeightSample` seeds only emergent dry land (+ neighbour/islet rule); `RiverShape.oceanChannel` open-ocean seabed + skip river-bed smooth; ocean-channel mask accepts reach wet-cells or exact positive river raster; follow-up restores beaches via `isSteep` ignoring submerged ocean and keeps ocean-channel beds solid. | Passing (`OceanFloorMicroHeightRegressionTest`, BeachFixtureTest, BenchmarkFixtureTest, CoastalCaveAquiferRegressionTest) | Not tested |
