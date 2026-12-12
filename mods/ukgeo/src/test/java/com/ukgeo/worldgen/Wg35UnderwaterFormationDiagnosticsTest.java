@@ -135,7 +135,7 @@ class Wg35UnderwaterFormationDiagnosticsTest {
                         || kind == UkGeoChunkGenerator.CombinedWaterField.KIND_BRIDGED_MOUTH) {
                         double edgeDistance = Math.max(0.5, edge - 0.5);
                         int halfWidth = Math.max(1, resolvedHw);
-                        bowl = RiverWaterPlane.smoothBowlDepth(edgeDistance, halfWidth, Math.max(2, Math.min(8, halfWidth)));
+                        bowl = RiverWaterPlane.smoothBowlDepth(edgeDistance, halfWidth, Math.max(2, Math.min(8, halfWidth)), x, z);
                         int waterY = field.waterY(li);
                         bedPlane = RiverWaterPlane.bedUnderPlane(waterY, bowl, minBuildY);
                         bedClamp = Math.min(bedPlane, oceanFloorY);

@@ -17,8 +17,8 @@ class ShoreBeachTest {
         assertRange(ShoreBeach.BODY_OPEN_COAST, 3, 8);
         assertRange(ShoreBeach.BODY_ESTUARY, 3, 8);
         assertRange(ShoreBeach.BODY_LARGE_LAKE, 3, 7);
-        assertRange(ShoreBeach.BODY_SMALL_POND, 2, 5);
-        assertRange(ShoreBeach.BODY_RIVERBANK, 2, 6);
+        assertRange(ShoreBeach.BODY_SMALL_POND, 0, 2);
+        assertRange(ShoreBeach.BODY_RIVERBANK, 0, 5);
     }
 
     @Test
@@ -142,6 +142,11 @@ class ShoreBeachTest {
             @Override
             public float dist(int x, int z) {
                 return dist[(z - origin) * size + (x - origin)];
+            }
+
+            @Override
+            public byte body(int x, int z) {
+                return body[(z - origin) * size + (x - origin)];
             }
         };
         int border = 4;

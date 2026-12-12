@@ -322,11 +322,12 @@ class RiverChannelOceanRegressionTest {
         }
         for (int k = 1; k <= hw; k++) {
             // Plain ocean floor (not carved by the channel) keeps the ocean system's own bathymetry.
+            // WG4.2 dither may raise/lower a neighbour by one block on iso-distance contours.
             if (shapedByChannel[hw + k - 1]) {
-                assertTrue(tops[hw + k] >= tops[hw + k - 1], label + ": raised internal bank east/south " + java.util.Arrays.toString(tops));
+                assertTrue(tops[hw + k] >= tops[hw + k - 1] - 1, label + ": raised internal bank east/south " + java.util.Arrays.toString(tops));
             }
             if (shapedByChannel[hw - k + 1]) {
-                assertTrue(tops[hw - k] >= tops[hw - k + 1], label + ": raised internal bank west/north " + java.util.Arrays.toString(tops));
+                assertTrue(tops[hw - k] >= tops[hw - k + 1] - 1, label + ": raised internal bank west/north " + java.util.Arrays.toString(tops));
             }
         }
     }

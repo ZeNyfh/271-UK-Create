@@ -20,9 +20,9 @@ final class RiverWaterPlane {
         return Math.max(minBuildY + 1, waterPlane - Math.max(1, depth));
     }
 
-    /** Gentle bowl depth without jitter: 1 at edge, deeper at center. */
-    static int smoothBowlDepth(double edgeDistance, double halfWidth, int maxDepth) {
-        return RiverChannelForm.bowlDepthBlocks(edgeDistance, halfWidth, maxDepth);
+    /** Gentle bowl depth with world-stable dithered rounding: 1 at edge, deeper at center. */
+    static int smoothBowlDepth(double edgeDistance, double halfWidth, int maxDepth, int x, int z) {
+        return RiverChannelForm.bowlDepthBlocks(edgeDistance, halfWidth, maxDepth, x, z);
     }
 
     /**

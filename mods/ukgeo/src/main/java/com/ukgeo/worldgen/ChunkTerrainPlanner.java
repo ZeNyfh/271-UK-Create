@@ -1753,7 +1753,7 @@ final class ChunkTerrainPlanner {
         {1, 1}, {1, -1}, {-1, 1}, {-1, -1}
     };
     private static final int RIVER_BED_MAX_NEIGHBOR_STEP = 1;
-    private static final int RIVER_BED_SMOOTH_PASSES = 3;
+    private static final int RIVER_BED_SMOOTH_PASSES = 1;
 
     /** 4-connected flood-fill labels for hasWater columns; -1 = dry / no water. */
     private static int[] labelWaterComponents(ColumnPlan[] columns) {

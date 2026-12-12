@@ -388,9 +388,9 @@ class RiverOceanNodataRegressionTest {
     }
 
     @Test
-    void marineDtmUnderRiverStaysOceanAndKeepsChannelAcrossWideEstuary() throws Exception {
-        // Non-emergent estuary flats with real marine DTM: the river becomes an ocean channel on the
-        // bathymetry floor, and its bowl continues far from dry land instead of fading out offshore.
+    void marineDtmUnderRiverKeepsPlainSeabedWithoutTrench() throws Exception {
+        // Non-emergent estuary flats with real marine DTM: ocean∪river stays KIND_OCEAN on the
+        // bathymetry floor with no second trench; inland river bowls and sea-level water remain.
         SyntheticGrid g = new SyntheticGrid(0, 0, 128, 128, 64, 4);
         g.fillHeightMetres(20.0);
         for (int z = 48; z < 128; z++) {
@@ -400,17 +400,17 @@ class RiverOceanNodataRegressionTest {
         }
         g.setBathymetry(24, 103, 48, 127, -20, BathymetryLayer.SOURCE_DTM_SURVEYED);
         g.stampStraightRiverZ(64, 4, 120, 5, 4, 303, 64);
-        Harness h = new Harness(g.writeTo(temp.resolve("wg41_marine_estuary")));
+        Harness h = new Harness(g.writeTo(temp.resolve("wg42_marine_estuary")));
         UkGeoChunkGenerator gen = h.rig.generator();
         int floor = gen.bathymetryFloorY(h.rig.runtimeData(), 64, 100);
         assertEquals(63, floor, "shallow DTM seabed");
 
         Col far = h.col(64, 100);
         assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, far.fieldKind, "marine DTM + river stays ocean");
-        assertTrue(far.oceanChannel, "river over marine DTM is an ocean channel");
+        assertTrue(far.oceanChannel, "river over marine DTM is still flagged as ocean channel");
         assertTrue(far.shoreDist >= 16.0f, "wide-estuary site must be far from dry land, got " + far.shoreDist);
         assertEquals(floor, far.origTop, "ocean channel original surface is the bathymetry floor");
-        assertTrue(far.terrainTop <= floor - 2, "wide estuary keeps the river bowl far from dry land, top=" + far.terrainTop);
+        assertEquals(floor, far.terrainTop, "ocean∪river keeps plain seabed, no trench");
         assertEquals(64, far.plannedWaterY);
 
         Col offChannel = h.col(40, 100);
@@ -418,23 +418,18 @@ class RiverOceanNodataRegressionTest {
         assertFalse(offChannel.oceanChannel);
         assertEquals(floor, offChannel.terrainTop, "seabed outside the channel is untouched");
 
-        int prevTop = Integer.MIN_VALUE;
+        int inlandDepth = assertEmergentInlandRiver(h);
+        assertTrue(inlandDepth >= 2, "inland river bowl still present, depth=" + inlandDepth);
+
         for (int z = 36; z <= 110; z++) {
             Col c = h.col(64, z);
             assertEquals(64, c.plannedWaterY, "continuous water from river into estuary at z=" + z);
-            assertTrue(c.terrainTop <= 62, "no shoal or sill along the channel at z=" + z + ", top=" + c.terrainTop);
             if (c.fieldKind == UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN) {
                 assertMouthBlendsIntoSeabed(c, "estuary channel at z=" + z);
+            } else {
+                assertTrue(c.terrainTop <= 62, "inland river bowl at z=" + z + ", top=" + c.terrainTop);
             }
-            if (prevTop != Integer.MIN_VALUE) {
-                assertTrue(Math.abs(c.terrainTop - prevTop) <= 2, "no step along channel at z=" + z + " (" + prevTop + " -> " + c.terrainTop + ")");
-            }
-            prevTop = c.terrainTop;
         }
-        // Cross-section: bowl deepest at the centre, meets the plain seabed at the channel edge.
-        int edgeTop = h.col(64 + 5, 100).terrainTop;
-        assertTrue(far.terrainTop < edgeTop, "channel centre deeper than its edge");
-        assertTrue(edgeTop <= floor, "channel edge never above the seabed");
     }
 
     /** Emergent 20 m land with zero-DEM (x 56..72) and dm=3 (x 36..52) corridors, each carrying a river. */
@@ -529,10 +524,11 @@ class RiverOceanNodataRegressionTest {
             UkGeoChunkGenerator.CombinedWaterField field = rig.generator().debugCombinedWaterField(rig.runtimeData(), x, 12277);
             byte kind = field.kind(field.localIndex(x, 12277));
             assertEquals(64, ChunkTerrainPlanner.plannedWaterSurfaceY(col, 64), "Former perched Y=65 sill at (" + x + ", 12277) must be Y=64");
-            assertTrue(col.terrainTop() <= 62, "No perched sill across intertidal/ocean seam at (" + x + ", 12277), got " + col.terrainTop());
+            assertTrue(col.terrainTop() < 64, "No perched dry/sill across intertidal/ocean seam at (" + x + ", 12277), got " + col.terrainTop());
             assertTrue(col.terrainTop() <= col.originalSurfaceY(), "No raised bed at (" + x + ", 12277)");
-            if (prevTop != Integer.MIN_VALUE) {
-                assertTrue(Math.abs(col.terrainTop() - prevTop) <= 1,
+            if (prevTop != Integer.MIN_VALUE && prevKind == kind) {
+                int maxStep = kind == UkGeoChunkGenerator.CombinedWaterField.KIND_RIVER ? 2 : 1;
+                assertTrue(Math.abs(col.terrainTop() - prevTop) <= maxStep,
                     "Seamless floor within same water kind across intertidal/ocean seam at (" + x + ", 12277)");
             }
             prevTop = col.terrainTop();
@@ -594,14 +590,12 @@ class RiverOceanNodataRegressionTest {
     }
 
     /**
-     * WG4.1 river over ocean: the channel bowl may only deepen the seabed, and only inside the river
-     * channel (at any distance from dry land); ocean outside the channel keeps the plain seabed.
+     * WG4.2 river over ocean: KIND_OCEAN / ocean-channel columns must not deepen the seabed
+     * ({@code terrainTop == origTop} after {@code RiverShape.none}).
      */
     static void assertMouthBlendsIntoSeabed(Col c, String message) {
-        assertTrue(c.terrainTop() <= c.origTop(), message + ": seabed raised, top=" + c.terrainTop() + " floor=" + c.origTop());
-        if (!c.oceanChannel()) {
-            assertEquals(c.origTop(), c.terrainTop(), message + ": trench outside the river channel");
-        }
+        assertEquals(c.origTop(), c.terrainTop(),
+            message + ": ocean floor must stay plain seabed, top=" + c.terrainTop() + " floor=" + c.origTop());
     }
 
     record Col(

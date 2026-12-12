@@ -21,19 +21,21 @@ class RiverWaterPlaneTest {
     void smoothBowlDepthEdgeShallowCenterDeeper() {
         double halfWidth = 4.0;
         int maxDepth = 5;
-        int edge = RiverWaterPlane.smoothBowlDepth(0.5, halfWidth, maxDepth);
-        int near = RiverWaterPlane.smoothBowlDepth(1.5, halfWidth, maxDepth);
-        int mid = RiverWaterPlane.smoothBowlDepth(halfWidth * 0.5, halfWidth, maxDepth);
-        int center = RiverWaterPlane.smoothBowlDepth(halfWidth, halfWidth, maxDepth);
+        int x = 42;
+        int z = 17;
+        int edge = RiverWaterPlane.smoothBowlDepth(0.5, halfWidth, maxDepth, x, z);
+        int near = RiverWaterPlane.smoothBowlDepth(1.5, halfWidth, maxDepth, x + 1, z);
+        int mid = RiverWaterPlane.smoothBowlDepth(halfWidth * 0.5, halfWidth, maxDepth, x + 2, z);
+        int center = RiverWaterPlane.smoothBowlDepth(halfWidth, halfWidth, maxDepth, x + 3, z);
         assertTrue(edge >= 1 && edge < center, "wet edge=" + edge);
-        assertTrue(near >= edge, "soup-bowl rises inward: near=" + near + " edge=" + edge);
+        assertTrue(near >= edge - 1, "soup-bowl rises inward: near=" + near + " edge=" + edge);
         assertTrue(mid >= 3, "mid should not stay on a 1-deep brim, mid=" + mid);
-        assertTrue(near <= mid, "near should be ≤ mid: near=" + near + " mid=" + mid);
-        assertTrue(mid <= center, "mid should be ≤ center: mid=" + mid + " center=" + center);
+        assertTrue(near <= mid + 1, "near should be ≤ mid: near=" + near + " mid=" + mid);
+        assertTrue(mid <= center + 1, "mid should be ≤ center: mid=" + mid + " center=" + center);
         assertTrue(center > edge, "center deeper than edge");
-        assertEquals(maxDepth, center);
-        assertEquals(center, RiverWaterPlane.smoothBowlDepth(halfWidth, halfWidth, maxDepth));
-        assertEquals(edge, RiverWaterPlane.smoothBowlDepth(0.5, halfWidth, maxDepth));
+        assertTrue(center >= maxDepth - 1, "center near max=" + center);
+        assertEquals(center, RiverWaterPlane.smoothBowlDepth(halfWidth, halfWidth, maxDepth, x + 3, z));
+        assertEquals(edge, RiverWaterPlane.smoothBowlDepth(0.5, halfWidth, maxDepth, x, z));
     }
 
     @Test

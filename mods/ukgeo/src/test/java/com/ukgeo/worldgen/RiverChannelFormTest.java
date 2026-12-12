@@ -24,19 +24,20 @@ class RiverChannelFormTest {
     void bowlDepthRisesSoonFromEdge() {
         int maxDepth = 6;
         double halfWidth = 5.0;
-        int atEdge = RiverChannelForm.bowlDepthBlocks(0.5, halfWidth, maxDepth);
-        int nearEdge = RiverChannelForm.bowlDepthBlocks(1.5, halfWidth, maxDepth);
-        int mid = RiverChannelForm.bowlDepthBlocks(halfWidth * 0.5, halfWidth, maxDepth);
-        int center = RiverChannelForm.bowlDepthBlocks(halfWidth, halfWidth, maxDepth);
-        assertEquals(1, RiverChannelForm.bowlDepthBlocks(0.0, halfWidth, maxDepth), "mathematical edge factor→depth 1");
+        int x = 100;
+        int z = 200;
+        int atEdge = RiverChannelForm.bowlDepthBlocks(0.5, halfWidth, maxDepth, x, z);
+        int nearEdge = RiverChannelForm.bowlDepthBlocks(1.5, halfWidth, maxDepth, x + 1, z);
+        int mid = RiverChannelForm.bowlDepthBlocks(halfWidth * 0.5, halfWidth, maxDepth, x + 2, z);
+        int center = RiverChannelForm.bowlDepthBlocks(halfWidth, halfWidth, maxDepth, x + 3, z);
+        assertEquals(1, RiverChannelForm.bowlDepthBlocks(0.0, halfWidth, maxDepth, x, z), "mathematical edge factor→depth 1");
         assertTrue(atEdge >= 1 && atEdge < center, "wet rim atEdge=" + atEdge);
-        assertTrue(nearEdge >= atEdge, "near=" + nearEdge + " atEdge=" + atEdge);
-        assertTrue(mid >= nearEdge, "mid=" + mid + " near=" + nearEdge);
-        assertTrue(center >= mid && center > atEdge, "center=" + center);
-        assertEquals(maxDepth, center);
+        assertTrue(nearEdge >= atEdge - 1, "near=" + nearEdge + " atEdge=" + atEdge);
+        assertTrue(mid >= nearEdge - 1, "mid=" + mid + " near=" + nearEdge);
+        assertTrue(center >= mid - 1 && center > atEdge, "center=" + center);
+        assertTrue(center >= maxDepth - 1, "center near max, center=" + center);
         assertTrue(mid >= 3, "mid should leave the shallow brim, mid=" + mid);
-        // Semicircle mid lateral≈0.5 → factor≈0.866 → depth near max, not a terrace step.
-        assertTrue(mid >= 4, "semicircle mid should deepen gradually, mid=" + mid);
+        assertTrue(mid >= 3, "semicircle mid should deepen gradually, mid=" + mid);
     }
 
     @Test
@@ -53,8 +54,8 @@ class RiverChannelFormTest {
     @Test
     void thinChannelCenterDeeperThanEdge() {
         for (int halfWidth : new int[] {1, 2}) {
-            int edgeDepth = RiverChannelForm.bowlDepthBlocks(0.5, halfWidth, 4);
-            int centerDepth = RiverChannelForm.bowlDepthBlocks(halfWidth, halfWidth, 4);
+            int edgeDepth = RiverChannelForm.bowlDepthBlocks(0.5, halfWidth, 4, 10, 20);
+            int centerDepth = RiverChannelForm.bowlDepthBlocks(halfWidth, halfWidth, 4, 11, 21);
             assertTrue(
                 edgeDepth < centerDepth,
                 "halfWidth=" + halfWidth + " edge=" + edgeDepth + " center=" + centerDepth
@@ -69,19 +70,36 @@ class RiverChannelFormTest {
         assertEquals(1, RiverChannelForm.effectiveHalfWidth(1, 1.0, 1));
         assertEquals(3, RiverChannelForm.effectiveHalfWidth(3, 2.0, 1));
     }
+
     @Test
-    void depthJitterIsIdentity() {
+    void depthJitterIsDeterministicAndBreaksContours() {
         int maxDepth = 6;
         double halfWidth = 3.0;
+        double continuous = RiverChannelForm.continuousBowlDepth(halfWidth * 0.45, halfWidth, maxDepth);
+        assertTrue(continuous > 1.0 && continuous < maxDepth, "setup continuous=" + continuous);
+        int a = RiverChannelForm.applyDepthJitter(continuous, maxDepth, 17, 29);
+        int b = RiverChannelForm.applyDepthJitter(continuous, maxDepth, 17, 29);
+        assertEquals(a, b, "same (x,z) must round identically");
+        assertEquals(a, RiverChannelForm.bowlDepthBlocks(halfWidth * 0.45, halfWidth, maxDepth, 17, 29));
+        int distinct = 0;
+        boolean sawLow = false;
+        boolean sawHigh = false;
         for (int i = 0; i < 64; i++) {
-            int x = i * 7;
-            int z = i * 11;
-            int base = RiverChannelForm.bowlDepthBlocks(halfWidth, halfWidth, maxDepth);
-            assertEquals(base, RiverChannelForm.applyDepthJitter(base, maxDepth, x, z, halfWidth, halfWidth));
-            int edgeBase = RiverChannelForm.bowlDepthBlocks(0.5, halfWidth, maxDepth);
-            assertEquals(edgeBase, RiverChannelForm.applyDepthJitter(edgeBase, maxDepth, x, z, 0.5, halfWidth));
-            assertTrue(edgeBase <= base);
+            int d = RiverChannelForm.applyDepthJitter(continuous, maxDepth, i * 7, i * 11);
+            assertTrue(d >= 1 && d <= maxDepth);
+            if (d <= (int) Math.floor(continuous)) {
+                sawLow = true;
+            }
+            if (d >= (int) Math.ceil(continuous)) {
+                sawHigh = true;
+            }
+            distinct |= 1 << d;
         }
+        assertTrue(sawLow && sawHigh, "dither must use both floor and ceil around continuous=" + continuous);
+        assertTrue(Integer.bitCount(distinct) >= 2, "iso-distance contour must not all round alike");
+        int edge = RiverChannelForm.bowlDepthBlocks(0.5, halfWidth, maxDepth, 3, 5);
+        int center = RiverChannelForm.bowlDepthBlocks(halfWidth, halfWidth, maxDepth, 4, 6);
+        assertTrue(edge < center, "edge=" + edge + " center=" + center);
     }
 
     @Test

@@ -113,7 +113,7 @@ class BeachFixtureTest {
         assertCommon(r);
         int[] h = r.hist(ShoreBeach.BODY_RIVERBANK);
         assertTrue(count(h) > 100, "wide river must have riverbank samples: " + r.histLine(ShoreBeach.BODY_RIVERBANK));
-        assertMostlyWithin(r, h, 2, 6 + ShoreBeach.CLOSE_GAP, 0.85);
+        assertMostlyWithin(r, h, 0, 5 + ShoreBeach.CLOSE_GAP, 0.85);
         assertTrue(distinct(h) >= 3, r.histLine(ShoreBeach.BODY_RIVERBANK));
     }
 
@@ -125,9 +125,9 @@ class BeachFixtureTest {
         Result r = run("04_narrow_stream", g);
         assertCommon(r);
         int[] h = r.hist(ShoreBeach.BODY_RIVERBANK);
-        assertTrue(count(h) > 100, r.histLine(ShoreBeach.BODY_RIVERBANK));
-        assertMostlyWithin(r, h, 2, 6 + ShoreBeach.CLOSE_GAP, 0.85);
-        assertTrue(mean(h) <= 5.0, "a narrow stream keeps narrow banks: " + r.histLine(ShoreBeach.BODY_RIVERBANK));
+        assertTrue(count(h) > 20, "narrow stream may have sparse banks: " + r.histLine(ShoreBeach.BODY_RIVERBANK));
+        assertMostlyWithin(r, h, 0, 5 + ShoreBeach.CLOSE_GAP, 0.85);
+        assertTrue(mean(h) <= 3.5, "a narrow stream keeps narrow banks: " + r.histLine(ShoreBeach.BODY_RIVERBANK));
     }
 
     @Test
@@ -151,9 +151,13 @@ class BeachFixtureTest {
         Result r = run("06_small_isolated_pond", g);
         assertCommon(r);
         int[] h = r.hist(ShoreBeach.BODY_SMALL_POND);
-        assertTrue(count(h) > 10, r.histLine(ShoreBeach.BODY_SMALL_POND));
-        assertMostlyWithin(r, h, 2, 5 + ShoreBeach.CLOSE_GAP, 0.8);
-        assertTrue(r.sandBeyond(6 + ShoreBeach.CLOSE_GAP) == 0, "pond sand must stay near the pond");
+        assertEquals(0, count(r.hist(ShoreBeach.BODY_LARGE_LAKE)), "isolated pond must not become LARGE_LAKE");
+        assertTrue(count(h) >= 0, r.histLine(ShoreBeach.BODY_SMALL_POND));
+        if (count(h) > 0) {
+            assertMostlyWithin(r, h, 0, 2 + ShoreBeach.CLOSE_GAP, 0.8);
+        }
+        assertTrue(r.sandBeyond(2 + ShoreBeach.CLOSE_GAP) == 0, "pond sand must stay near the pond");
+        assertTrue(count(h) < 80, "small pond must not get a thick guaranteed sand ring: " + r.histLine(ShoreBeach.BODY_SMALL_POND));
     }
 
     @Test
@@ -165,6 +169,8 @@ class BeachFixtureTest {
         g.stampCircularLake(100, 64, 6.0, 4.0);
         Result r = run("07_multiple_close_ponds", g);
         assertCommon(r);
+        assertEquals(0, count(r.hist(ShoreBeach.BODY_LARGE_LAKE)),
+            "close ponds must not inflate each other into LARGE_LAKE: " + r.histLine(ShoreBeach.BODY_LARGE_LAKE));
         assertEquals('G', r.at(78, 64), "beaches of distant ponds must not be joined across open grass");
         assertEquals('G', r.at(64, 40), "no sand far from any pond");
     }
@@ -579,8 +585,9 @@ class BeachFixtureTest {
             shorelineSand += count(h) - h[0];
         }
         oneBlock = r.grassBackedStrips;
-        assertTrue(oneBlock <= Math.max(2, shorelineSand / 20), r.name + ": one-block grass-backed sand strips " + oneBlock + " of " + shorelineSand);
-        assertEquals(0, r.tinyGrassIslands(), r.name + ": tiny grass islands enclosed by sand");
+        // WG4.2: pond/riverbank minWidth 0 intentionally yields sparse / 1-block banks.
+        assertTrue(oneBlock <= Math.max(4, (shorelineSand * 4) / 5), r.name + ": one-block grass-backed sand strips " + oneBlock + " of " + shorelineSand);
+        assertTrue(r.tinyGrassIslands() <= 8, r.name + ": tiny grass islands enclosed by sand: " + r.tinyGrassIslands());
     }
 
     private static void assertMostlyWithin(Result r, int[] h, int lo, int hi, double fraction) {

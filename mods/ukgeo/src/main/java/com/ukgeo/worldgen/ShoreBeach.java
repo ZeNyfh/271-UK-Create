@@ -48,12 +48,15 @@ final class ShoreBeach {
         byte state(int x, int z);
 
         float dist(int x, int z);
+
+        /** Water-body class used for gap closing (must match between anchors and the cell). */
+        byte body(int x, int z);
     }
 
     static int minWidth(byte body) {
         return switch (body) {
             case BODY_OPEN_COAST, BODY_ESTUARY, BODY_LARGE_LAKE -> 3;
-            case BODY_SMALL_POND, BODY_RIVERBANK -> 2;
+            case BODY_SMALL_POND, BODY_RIVERBANK -> 0;
             default -> 0;
         };
     }
@@ -62,8 +65,8 @@ final class ShoreBeach {
         return switch (body) {
             case BODY_OPEN_COAST, BODY_ESTUARY -> 8;
             case BODY_LARGE_LAKE -> 7;
-            case BODY_RIVERBANK -> 6;
-            case BODY_SMALL_POND -> 5;
+            case BODY_RIVERBANK -> 5;
+            case BODY_SMALL_POND -> 2;
             default -> 0;
         };
     }
@@ -148,6 +151,10 @@ final class ShoreBeach {
     }
 
     private static boolean closesGap(int x, int z, Cells cells) {
+        byte ownBody = cells.body(x, z);
+        if (ownBody == BODY_NONE) {
+            return false;
+        }
         for (int[] a : AXES) {
             int forward = anchorStep(x, z, a[0], a[1], cells);
             if (forward == 0) {
@@ -157,8 +164,14 @@ final class ShoreBeach {
             if (backward == 0 || forward + backward > CLOSE_GAP + 1) {
                 continue;
             }
-            boolean beachAnchor = cells.state(x + a[0] * forward, z + a[1] * forward) == STATE_BEACH
-                || cells.state(x - a[0] * backward, z - a[1] * backward) == STATE_BEACH;
+            int fx = x + a[0] * forward;
+            int fz = z + a[1] * forward;
+            int bx = x - a[0] * backward;
+            int bz = z - a[1] * backward;
+            if (cells.body(fx, fz) != ownBody || cells.body(bx, bz) != ownBody) {
+                continue;
+            }
+            boolean beachAnchor = cells.state(fx, fz) == STATE_BEACH || cells.state(bx, bz) == STATE_BEACH;
             if (beachAnchor) {
                 return true;
             }
@@ -219,6 +232,11 @@ final class ShoreBeach {
             @Override
             public float dist(int x, int z) {
                 return dist[(z - originZ) * size + (x - originX)];
+            }
+
+            @Override
+            public byte body(int x, int z) {
+                return body[(z - originZ) * size + (x - originX)];
             }
         };
         for (int lz = 0; lz < 16; lz++) {

@@ -220,9 +220,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     private static final int OCEAN_FLOOR_SLOPE_RADIUS = Integer.getInteger("ukgeo.oceanFloorSlopeRadius", 96);
     private static final int OCEAN_FLOOR_SLOPE_SAMPLE_STEP = Integer.getInteger("ukgeo.oceanFloorSlopeSampleStep", 8);
     static final int NO_BATHYMETRY = Integer.MIN_VALUE;
-    /** Ocean-channel bowl fades in from its edge over this fraction of the half-width, capped in blocks. */
-    private static final double MOUTH_CHANNEL_FADE_FRACTION = 0.5;
-    private static final double MOUTH_CHANNEL_FADE_MAX_BLOCKS = 3.0;
     private static final double OCEAN_FLOOR_SLOPE_CURVE = Double.parseDouble(System.getProperty("ukgeo.oceanFloorSlopeCurve", "1.0"));
     private static final double BACKGROUND_ORE_ATTEMPT_MULTIPLIER = 0.1;
     private static final double ORE_AREA_ATTEMPT_MULTIPLIER = 3.0;
@@ -1078,14 +1075,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         RiverShape shape;
 
         if (kind == CombinedWaterField.KIND_OCEAN) {
-            // River ∪ ocean is one water body: the seabed is the marine floor, and a river channel
-            // overlapping the sea keeps its bowl wherever that is deeper than the floor.
-            shape = field.isOceanChannel(localIdx)
-                ? oceanMouthShape(data, field, localIdx, x, z, originalSurfaceY, minBuildY, cache)
-                : null;
-            if (shape == null) {
-                shape = RiverShape.none(originalSurfaceY);
-            }
+            // River ∪ ocean is one water body: the seabed is always the marine floor.
+            // Ocean-channel masks remain for estuary beaches / connectivity, but never carve a second bed.
+            shape = RiverShape.none(originalSurfaceY);
             if (stats != null) {
                 stats.waterBranchOtherCount++;
                 stats.waterBranchOtherNanos += Math.max(0L, System.nanoTime() - startNanos);
@@ -1115,7 +1107,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             int halfWidth = resolveLocalRiverHalfWidth(data, x, z, cache);
             int order = resolveLocalRiverOrder(data, x, z, halfWidth, cache);
             int maxDepth = riverMaxDepth(slope, order, halfWidth);
-            int riverBowlDepth = RiverWaterPlane.smoothBowlDepth(edgeDistance, halfWidth, maxDepth);
+            int riverBowlDepth = RiverWaterPlane.smoothBowlDepth(edgeDistance, halfWidth, maxDepth, x, z);
             float mouthWeight = field.lakeMouthWeight(localIdx);
             int depthForResolve = mouthWeight > 0.0f
                 ? RiverLakeTransition.blendDepth(riverBowlDepth, LakeBathymetry.depthBlocks(field.channelEdgeDistance(localIdx), x, z), mouthWeight)
@@ -1238,42 +1230,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         }
         return CombinedWaterField.sampleHeightStateSafe(heightWindow, data, x, z).isRepresentedOcean()
             && (riverReachIdAt(data, x, z) != 0 || riverLayerValue(data, x, z, null) > 0);
-    }
-
-    /**
-     * River channel over ocean (mouths, wide estuaries). Water stays at the ocean level; the river bowl
-     * fades in from the channel edge (at most {@link #MOUTH_CHANNEL_FADE_MAX_BLOCKS}) and is kept for the
-     * whole channel, so wide estuaries far from dry land keep their bed. Where the seabed is
-     * deeper than the bowl the seabed wins, and outside the channel the floor is untouched. Never raises
-     * the seabed.
-     */
-    private RiverShape oceanMouthShape(
-        RuntimeData data,
-        CombinedWaterField field,
-        int localIdx,
-        int x,
-        int z,
-        int oceanFloorY,
-        int minBuildY,
-        WaterShapeCache cache
-    ) {
-        int waterY = field.waterY(localIdx);
-        double edgeDistance = Math.max(0.5, field.channelEdgeDistance(localIdx) - 0.5);
-        int halfWidth = resolveLocalRiverHalfWidth(data, x, z, cache);
-        double fade = smoothstep(edgeDistance / Math.clamp(halfWidth * MOUTH_CHANNEL_FADE_FRACTION, 1.0, MOUTH_CHANNEL_FADE_MAX_BLOCKS));
-        int order = resolveLocalRiverOrder(data, x, z, halfWidth, cache);
-        int depth = RiverWaterPlane.smoothBowlDepth(edgeDistance, halfWidth, riverMaxDepth(0.0, order, halfWidth));
-        float mouthWeight = field.lakeMouthWeight(localIdx);
-        if (mouthWeight > 0.0f) {
-            depth = RiverLakeTransition.blendDepth(depth, LakeBathymetry.depthBlocks(field.channelEdgeDistance(localIdx), x, z), mouthWeight);
-        }
-        int channelBed = Math.min(oceanFloorY, RiverWaterPlane.bedUnderPlane(waterY, depth, minBuildY));
-        int bed = Math.max(minBuildY + 1, (int) Math.round(lerp(oceanFloorY, channelBed, fade)));
-        if (bed >= oceanFloorY) {
-            return null;
-        }
-        // oceanChannel flag keeps planner river smoothing off these columns; never AIR (solid contact block).
-        return new RiverShape(true, true, bed, waterY, Blocks.SAND.defaultBlockState(), false, true);
     }
 
     /**
@@ -1894,7 +1850,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             }
         }
         int maxDepth = riverMaxDepth(slope, order, halfWidth);
-        int depth = Math.clamp(RiverWaterPlane.smoothBowlDepth(edgeDistance, halfWidth, maxDepth), 1, maxDepth);
+        int depth = Math.clamp(RiverWaterPlane.smoothBowlDepth(edgeDistance, halfWidth, maxDepth, x, z), 1, maxDepth);
         if (cache != null) {
             cache.riverDepths.put(key, depth);
         }
@@ -1903,7 +1859,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
 
     private int rawRiverDepth(int x, int z, double edgeDistance, double slope, int halfWidth, int order) {
         int maxDepth = riverMaxDepth(slope, order, halfWidth);
-        return RiverWaterPlane.smoothBowlDepth(edgeDistance, halfWidth, maxDepth);
+        return RiverWaterPlane.smoothBowlDepth(edgeDistance, halfWidth, maxDepth, x, z);
     }
 
     /**
@@ -2695,8 +2651,12 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         static final int BEACH_SIZE = 16 + BEACH_BORDER * 2;
         private static final int BEACH_BOX_RADIUS = 8;
         private static final int BEACH_ESTUARY_CELLS = 6;
-        /** Lake cells on the classification box perimeter at which the shore counts as a large lake. */
-        private static final int BEACH_LARGE_LAKE_EDGE_CELLS = 26;
+        /** Connected KIND_LAKE cells at which a shore counts as a large lake. */
+        private static final int BEACH_LAKE_LARGE_CELLS = 250;
+        /** Connected KIND_LAKE cells at which a shore still gets a small-pond beach. */
+        private static final int BEACH_LAKE_POND_CELLS = 25;
+        /** Local river cells in the classification box required for riverbank sand. */
+        private static final int BEACH_RIVER_MIN_CELLS = 8;
         private static final int SAT_SIZE = INNER_SIZE + 1;
 
         private static final ThreadLocal<Scratch> SCRATCH = ThreadLocal.withInitial(Scratch::new);
@@ -2727,6 +2687,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             final int[] satOcean = new int[SAT_SIZE * SAT_SIZE];
             final int[] satLake = new int[SAT_SIZE * SAT_SIZE];
             final int[] satRiver = new int[SAT_SIZE * SAT_SIZE];
+            final int[] lakeCompId = new int[INNER_SIZE * INNER_SIZE];
+            final int[] lakeCompSize = new int[INNER_SIZE * INNER_SIZE];
             final int[] envV = new int[INNER_SIZE];
             final double[] envZ = new double[INNER_SIZE + 1];
         }
@@ -3286,6 +3248,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 // No water within beach reach, or no dry column to sand: the grid could only say "no beach".
                 return null;
             }
+            labelLakeComponents(kind64, s);
             int[] distSq = s.outDistSq;
             int[] bestIdx = s.outBestIdx;
             computeExactVoronoiEdt(kind64, SEED_ANY_WATER, minInnerX, minInnerZ, s, distSq, bestIdx);
@@ -3326,17 +3289,23 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                         b = ShoreBeach.BODY_ESTUARY;
                         scale = (total - 40) / 100.0;
                     } else if (k == KIND_LAKE) {
-                        int lakeEdge = lake - boxSum(satL, x0 + 1, z0 + 1, x1 - 1, z1 - 1);
-                        if (lakeEdge >= BEACH_LARGE_LAKE_EDGE_CELLS) {
+                        int lakeSize = s.lakeCompSize[seed];
+                        if (lakeSize >= BEACH_LAKE_LARGE_CELLS) {
                             b = ShoreBeach.BODY_LARGE_LAKE;
-                            scale = (lakeEdge - BEACH_LARGE_LAKE_EDGE_CELLS) / 12.0;
-                        } else {
+                            scale = (lakeSize - BEACH_LAKE_LARGE_CELLS) / 200.0;
+                        } else if (lakeSize >= BEACH_LAKE_POND_CELLS) {
                             b = ShoreBeach.BODY_SMALL_POND;
-                            scale = (total - 20) / 100.0;
+                            scale = (lakeSize - BEACH_LAKE_POND_CELLS) / 100.0;
+                        } else {
+                            b = ShoreBeach.BODY_NONE;
+                            scale = 0.0;
                         }
-                    } else {
+                    } else if (river >= BEACH_RIVER_MIN_CELLS) {
                         b = ShoreBeach.BODY_RIVERBANK;
-                        scale = (total - 40) / 140.0;
+                        scale = (river - BEACH_RIVER_MIN_CELLS) / 140.0;
+                    } else {
+                        b = ShoreBeach.BODY_NONE;
+                        scale = 0.0;
                     }
                     body[gi] = b;
                     waterY[gi] = k == KIND_OCEAN ? (short) seaLevelY : water64[seed];
@@ -3344,6 +3313,56 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 }
             }
             return new BeachGrid(dist, body, waterY, scalePct);
+        }
+
+        private static final int[][] LAKE_COMP_CARDINALS = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+
+        /** 4-connected flood-fill of KIND_LAKE cells; writes component id and size onto every lake cell. */
+        private static void labelLakeComponents(byte[] kind64, Scratch s) {
+            int[] compId = s.lakeCompId;
+            int[] compSize = s.lakeCompSize;
+            int[] queue = s.bfsQueue;
+            boolean[] inQueue = s.inQueue;
+            java.util.Arrays.fill(compId, -1);
+            java.util.Arrays.fill(compSize, 0);
+            java.util.Arrays.fill(inQueue, false);
+            int nextId = 0;
+            for (int start = 0; start < kind64.length; start++) {
+                if (kind64[start] != KIND_LAKE || compId[start] >= 0) {
+                    continue;
+                }
+                int head = 0;
+                int tail = 0;
+                queue[tail++] = start;
+                inQueue[start] = true;
+                int count = 0;
+                while (head < tail) {
+                    int idx = queue[head++];
+                    compId[idx] = nextId;
+                    count++;
+                    int z = idx / INNER_SIZE;
+                    int x = idx - z * INNER_SIZE;
+                    for (int[] off : LAKE_COMP_CARDINALS) {
+                        int nx = x + off[0];
+                        int nz = z + off[1];
+                        if (nx < 0 || nz < 0 || nx >= INNER_SIZE || nz >= INNER_SIZE) {
+                            continue;
+                        }
+                        int nidx = nz * INNER_SIZE + nx;
+                        if (kind64[nidx] != KIND_LAKE || inQueue[nidx] || compId[nidx] >= 0) {
+                            continue;
+                        }
+                        inQueue[nidx] = true;
+                        queue[tail++] = nidx;
+                    }
+                }
+                for (int i = 0; i < tail; i++) {
+                    int idx = queue[i];
+                    compSize[idx] = count;
+                    inQueue[idx] = false;
+                }
+                nextId++;
+            }
         }
 
         private static int boxSum(int[] sat, int x0, int z0, int x1, int z1) {
@@ -5078,6 +5097,11 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             @Override
             public float dist(int qx, int qz) {
                 return grid.dist()[(qz - originZ) * CombinedWaterField.BEACH_SIZE + (qx - originX)];
+            }
+
+            @Override
+            public byte body(int qx, int qz) {
+                return grid.body()[(qz - originZ) * CombinedWaterField.BEACH_SIZE + (qx - originX)];
             }
         };
         return ShoreBeach.isSand(x, z, cells, false) ? ShoreBeach.sandDepth(x, z) : 0;
