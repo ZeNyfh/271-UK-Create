@@ -359,6 +359,14 @@ final class ChunkTerrainPlanner {
                     clearUnplannedSurfaceWater(chunk, cursor, localX, localZ, column.terrainTop());
                     continue;
                 }
+                // Vanilla carvers run after the base fill without waterbed protection; re-seal the planned
+                // bed roof so a canyon under planned water is not flooded into a deep gravel trench.
+                for (int y = Math.max(minBuildY + 1, column.terrainTop() - WATERBED_PROTECTION_DEPTH); y <= column.terrainTop(); y++) {
+                    BlockState existing = chunk.getBlockState(cursor.set(localX, y, localZ));
+                    if (existing.isAir() || !existing.getFluidState().isEmpty()) {
+                        setBlock(chunk, cursor, localX, y, localZ, plannedBedState(column, y, minBuildY, plan.seaLevelY()));
+                    }
+                }
                 int solidContact = Math.max(minBuildY, column.terrainTop());
                 boolean foundSolid = false;
                 for (int y = column.terrainTop(); y >= minBuildY + 1; y--) {
@@ -390,6 +398,15 @@ final class ChunkTerrainPlanner {
             }
         }
         logTiming("ChunkTerrainPlanner.enforceWaterColumns", chunk, startNanos);
+    }
+
+    private static BlockState plannedBedState(ColumnPlan column, int y, int minBuildY, int seaLevelY) {
+        BlockState state = columnStateFor(y, column.terrainTop(), minBuildY, column.surfaceRock(), column.exposedSurfaceRock(),
+            column.steep(), column.river(), column.originalSurfaceY(), column.beachSandDepth(), column.vegetationClass(), seaLevelY);
+        if (state == null || state.isAir() || !state.getFluidState().isEmpty()) {
+            return y < 0 ? Blocks.DEEPSLATE.defaultBlockState() : Blocks.STONE.defaultBlockState();
+        }
+        return state;
     }
 
     /**

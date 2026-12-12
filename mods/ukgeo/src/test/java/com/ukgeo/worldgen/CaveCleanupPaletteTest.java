@@ -33,6 +33,9 @@ class CaveCleanupPaletteTest {
 
     @BeforeAll
     static void bootstrap() {
+        if (net.neoforged.fml.loading.LoadingModList.get() == null) {
+            net.neoforged.fml.loading.LoadingModList.of(List.of(), List.of(), List.of(), List.of(), java.util.Map.of());
+        }
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         biomeRegistry = new MappedRegistry<>(Registries.BIOME, Lifecycle.stable());
@@ -204,6 +207,65 @@ class CaveCleanupPaletteTest {
             assertTrue(metrics.surfaceFluidBoundarySectionsSkipped.sum() >= 10L,
                 "Expected dry sections skipped: " + metrics.surfaceFluidBoundarySectionsSkipped.sum());
         }
+    }
+
+    @Test
+    void vanillaCanyonUnderMarshWaterIsResealedAtPlannedFloorNotFloodedIntoTrench() {
+        // Server (14424, 3728): class-6 marsh water planned at floor 62, but a vanilla canyon carved
+        // after the base fill left water down to a gravel floor at Y=36.
+        ProtoChunk chunk = new ProtoChunk(
+            new ChunkPos(901, 233),
+            UpgradeData.EMPTY,
+            LevelHeightAccessor.create(-64, 384),
+            biomeRegistry,
+            (BlendingData) null
+        );
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        for (int y = -64; y <= 62; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    chunk.setBlockState(pos.set(x, y, z), Blocks.STONE.defaultBlockState(), false);
+                }
+            }
+        }
+        for (int z = 0; z < 16; z++) {
+            for (int x = 0; x < 16; x++) {
+                for (int y = 63; y <= 64; y++) {
+                    chunk.setBlockState(pos.set(x, y, z), Blocks.WATER.defaultBlockState(), false);
+                }
+            }
+        }
+        for (int y = 37; y <= 62; y++) {
+            chunk.setBlockState(pos.set(8, y, 8), y > 50 ? Blocks.WATER.defaultBlockState() : Blocks.AIR.defaultBlockState(), false);
+        }
+
+        ChunkTerrainPlanner.ColumnPlan[] cols = new ChunkTerrainPlanner.ColumnPlan[256];
+        for (int i = 0; i < cols.length; i++) {
+            cols[i] = new ChunkTerrainPlanner.ColumnPlan(62, 62, 64, false, 0, UkGeoChunkGenerator.RiverShape.none(62), 0,
+                Blocks.STONE.defaultBlockState(), Blocks.GRASS_BLOCK.defaultBlockState(), true);
+        }
+        ChunkTerrainPlanner.Plan plan = new ChunkTerrainPlanner.Plan(cols, new ChunkTerrainPlanner.OrePlacement[0], 64);
+        ChunkTerrainPlanner.enforceWaterColumns(plan, chunk);
+
+        assertEquals(62, waterFloorY(chunk, 8, 8), "carved marsh column keeps its planned floor");
+        assertEquals(62, waterFloorY(chunk, 2, 2), "uncarved marsh column unchanged");
+        for (int y = 62 - 6; y <= 62; y++) {
+            BlockState state = chunk.getBlockState(pos.set(8, y, 8));
+            assertTrue(!state.isAir() && state.getFluidState().isEmpty(), "waterbed roof solid at y=" + y + " was " + state);
+        }
+        assertEquals(Blocks.WATER.defaultBlockState(), chunk.getBlockState(pos.set(8, 63, 8)));
+        assertEquals(Blocks.WATER.defaultBlockState(), chunk.getBlockState(pos.set(8, 64, 8)));
+    }
+
+    private static int waterFloorY(ProtoChunk chunk, int x, int z) {
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        for (int y = 70; y >= chunk.getMinBuildHeight(); y--) {
+            BlockState state = chunk.getBlockState(pos.set(x, y, z));
+            if (!state.isAir() && state.getFluidState().isEmpty()) {
+                return y;
+            }
+        }
+        return Integer.MIN_VALUE;
     }
 
     private static void populateVeinTestTerrain(ProtoChunk chunk) {
