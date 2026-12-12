@@ -5686,7 +5686,11 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 } else {
                     UkGeoMod.LOGGER.warn("UKGeo manifest has no bathymetry layer; using legacy distance-shaped ocean floor");
                 }
-                RuntimeData loaded = new RuntimeData(manifest, new R16HeightTileLayer(manifest), surfaceLayer, vegetationLayer, biomeRegionLayer, riverLayer, riverOrderLayer, riverHalfWidthLayer, riverDistanceLayer, riverNearestHalfWidthLayer, riverReachIdLayer, riverStationIdLayer, riverWaterYLayer, riverFlowAzimuthLayer, riverStationsEnabled, layers, OreSettings.defaults(), bathymetryLayer);
+                DrainedLowGround drained = DrainedLowGround.open(manifest, bathymetryLayer, vegetationLayer, riverLayer);
+                if (drained != null) {
+                    UkGeoMod.LOGGER.info("UKGeo drained low ground enabled: sub-datum farmland off rivers loads as dry land");
+                }
+                RuntimeData loaded = new RuntimeData(manifest, new R16HeightTileLayer(manifest, drained), surfaceLayer, vegetationLayer, biomeRegionLayer, riverLayer, riverOrderLayer, riverHalfWidthLayer, riverDistanceLayer, riverNearestHalfWidthLayer, riverReachIdLayer, riverStationIdLayer, riverWaterYLayer, riverFlowAzimuthLayer, riverStationsEnabled, layers, OreSettings.defaults(), bathymetryLayer);
                 lakeSurface = new LakeSurface(manifest.minecraftMinX, manifest.minecraftMinZ,
                     manifest.vegetationCellBlocks, manifest.width, manifest.depth, (x, z) -> {
                         if (!isLakeSourceCell(loaded, x, z, null)) {

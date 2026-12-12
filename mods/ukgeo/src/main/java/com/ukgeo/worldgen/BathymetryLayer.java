@@ -178,7 +178,15 @@ public final class BathymetryLayer {
         }
     }
 
-    private byte[] sourceTile(TileCoord coord) {
+    boolean hasSourceLayer() {
+        return sourceStorage != null;
+    }
+
+    /** Source classes of one tile; all {@link #SOURCE_NONE} when missing, corrupt or out of the grid. */
+    byte[] sourceTile(TileCoord coord) {
+        if (sourceStorage == null) {
+            return emptySource;
+        }
         if (!inGrid(coord)) {
             return emptySource;
         }

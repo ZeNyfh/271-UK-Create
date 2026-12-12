@@ -365,6 +365,7 @@ class RiverOceanNodataRegressionTest {
         // Falling through to the legacy distance-to-land floor bowls around marsh dry seeds (rings).
         SyntheticGrid g = nonEmergentCorridors();
         g.setBathymetry(56, 72, 40, 88, 0, BathymetryLayer.SOURCE_HEIGHT_LAYER);
+        fillVegetation(g, 56, 72, 40, 88, UkGeoChunkGenerator.VEGETATION_WETLAND);
         g.setBathymetry(0, 127, 104, 127, -300, BathymetryLayer.SOURCE_DTM_SURVEYED);
         Harness h = new Harness(g.writeTo(temp.resolve("wg42_marsh_shallow_floor")));
         UkGeoChunkGenerator gen = h.rig.generator();
@@ -400,6 +401,7 @@ class RiverOceanNodataRegressionTest {
             }
         }
         g.setBathymetry(40, 88, 40, 88, 0, BathymetryLayer.SOURCE_HEIGHT_LAYER);
+        fillVegetation(g, 40, 88, 40, 88, UkGeoChunkGenerator.VEGETATION_WETLAND);
         fillOceanNodata(g, 0, 127, 104, 127);
         fillLandBox(g, 0, 12, 116, 127, 16.0);
         fillLandBox(g, 115, 127, 116, 127, 16.0);
@@ -431,6 +433,7 @@ class RiverOceanNodataRegressionTest {
             }
         }
         g.setBathymetry(40, 88, 40, 88, -8, BathymetryLayer.SOURCE_HEIGHT_LAYER);
+        fillVegetation(g, 40, 88, 40, 88, UkGeoChunkGenerator.VEGETATION_WETLAND);
         fillOceanNodata(g, 0, 127, 104, 127);
         fillLandBox(g, 0, 12, 116, 127, 16.0);
         fillLandBox(g, 115, 127, 116, 127, 16.0);
@@ -667,7 +670,7 @@ class RiverOceanNodataRegressionTest {
         return overlay;
     }
 
-    private static void fillOceanNodata(SyntheticGrid g, int x0, int x1, int z0, int z1) {
+    static void fillOceanNodata(SyntheticGrid g, int x0, int x1, int z0, int z1) {
         for (int z = z0; z <= z1; z++) {
             for (int x = x0; x <= x1; x++) {
                 setRawDm(g, x, z, R16HeightTileLayer.NODATA);
@@ -675,7 +678,7 @@ class RiverOceanNodataRegressionTest {
         }
     }
 
-    private static void fillLandBox(SyntheticGrid g, int x0, int x1, int z0, int z1, double metres) {
+    static void fillLandBox(SyntheticGrid g, int x0, int x1, int z0, int z1, double metres) {
         for (int z = z0; z <= z1; z++) {
             for (int x = x0; x <= x1; x++) {
                 g.setHeightMetres(x, z, metres);
@@ -683,7 +686,15 @@ class RiverOceanNodataRegressionTest {
         }
     }
 
-    private static void setRawDm(SyntheticGrid g, int wx, int wz, short raw) {
+    static void fillVegetation(SyntheticGrid g, int x0, int x1, int z0, int z1, int vegetationClass) {
+        for (int z = z0; z <= z1; z++) {
+            for (int x = x0; x <= x1; x++) {
+                g.setVegetationAtBlock(x, z, vegetationClass);
+            }
+        }
+    }
+
+    static void setRawDm(SyntheticGrid g, int wx, int wz, short raw) {
         int gx = wx - g.minX;
         int gz = wz - g.minZ;
         if (gx >= 0 && gx < g.width && gz >= 0 && gz < g.depth) {
