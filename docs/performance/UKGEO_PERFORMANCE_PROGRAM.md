@@ -38,7 +38,7 @@
 | WG3.8 — Unify non-emergent DEM river overlaps as ocean | Implemented | Passing | Not tested | `f5ab11a43a` (`fix(ukgeo): unify non-emergent DEM river overlaps as ocean (WG3.8)`): shared `isEffectiveDryLand` (= EDT/`isDryLandSeedSample`); Pass 1 classifies non-emergent before river → `KIND_OCEAN` (+ channel flag only); `computeSurfaceY` uses `waterFloorY` for non-emergent; zero DEM / dm=3 river overlaps no longer `KIND_RIVER` |
 | WG4 — Real bathymetry and unified waterbody floor | Implemented | Passing | Not tested | `bc96678d8c` (preprocessing: `make-bathymetry-tiles`, EMODnet DTM 2024 + 100 HR DTMs, spatial LAT→ODN, `bathymetry/*.r16` + `bathymetry_source/*.u8` aligned to height tiles, manifest v2) + `505ac03e56` (runtime: `BathymetryLayer`; `waterFloorY` reads bathymetry first, legacy nearest-land/EDT search and 96-block margin bypassed when the layer is present; river mouths fade bed into seabed and water to sea level). Deployed with data layers; 5 Chunky sites regenerated. See §9k. |
 | WG4.1 — Preserve lowland river beds with bathymetry | Implemented | Passing | Not tested | `a8914f0fdf` `fix(ukgeo): preserve lowland river beds with bathymetry`: `BathymetryLayer` reads `bathymetry_source`; only HR / DTM surveyed / DTM interpolated (and fallback below datum) are seabed; non-emergent DEM under an active river off marine seabed is `KIND_RIVER` with a DEM `originalSurfaceY`; ocean-channel bowls follow channel geometry instead of fading out 16 blocks from dry land; preprocessing stops copying low ground into seabed. Runtime-only (existing data); deployed + 5-site pregen 2026-12-09. See §9l. |
-| WG4.2 — Unify ocean floors, component beaches, dithered river bowls | Implemented | Passing | Not tested | Pending commit: `KIND_OCEAN` never carves `oceanMouthShape`; lake beaches from 4-connected component size (not 17×17 boxSum); pond/riverbank minWidth 0; dithered `smoothBowlDepth(x,z)`; river-bed smooth max 1 pass. See §9m. |
+| WG4.2 — Unify ocean floors, component beaches, dithered river bowls | Implemented | Passing | Not tested | `537c5b1971`: `KIND_OCEAN` never carves `oceanMouthShape`; lake beaches from 4-connected component size (not 17×17 boxSum); pond/riverbank minWidth 0; dithered `smoothBowlDepth(x,z)`; river-bed smooth max 1 pass. See §9m. |
 
 ### 0.2 Status vocabulary — do not collapse the verification columns
 
@@ -1573,7 +1573,7 @@ Only where neither DTM nor HR nor valid low ground exists. Generated offline fro
 ## 9m. WG4.2 — Unify Ocean Floors, Component Beaches, Dithered River Bowls
 
 **Implementation:** `Implemented` | **AI verification:** `Passing` | **Human verification:** `Pending`  
-**Commit:** Pending (this change)
+**Commit:** `537c5b1971`
 
 ### Fixes
 
@@ -1894,7 +1894,7 @@ Append newest entries at the top. Every code commit for this programme should ha
 
 | Date | Commit | Work item | Summary | AI verification | Human verification |
 |---|---|---|---|---|---|
-| 2026-12-12 | Pending | WG4.2 (Ocean floors / component beaches / dithered bowls) | No ocean-channel trench; lake beaches by component size; dithered inland bowls; 1-pass bed smooth. | Passing (focused) | Pending |
+| 2026-12-12 | `537c5b1971` | WG4.2 (Ocean floors / component beaches / dithered bowls) | No ocean-channel trench; lake beaches by component size; dithered inland bowls; 1-pass bed smooth. | Passing (focused) | Pending |
 | 2026-12-09 | `a8914f0fdf` | WG4.1 (Lowland river beds with bathymetry) | Source-class-gated seabed (`isMarineFloorSample`); active rivers over non-emergent non-marine DEM stay `KIND_RIVER` with DEM surface; ocean-channel bowls follow channel geometry across wide estuaries; preprocessing stops copying low ground into seabed. Runtime-only; deployed, fresh world pregen at 5 sites (r500). | Passing (219 Java tests, Python bathymetry tests) | Pending |
 | 2026-12-09 | `bc96678d8c`, `505ac03e56` | WG4 (Real bathymetry, unified waterbody floor) | EMODnet DTM 2024 + 100 HR DTMs with spatial LAT→ODN into `bathymetry/*.r16` (manifest v2, source layer); runtime seabed from `BathymetryLayer`, legacy distance seabed bypassed; river mouths blend into seabed. Deployed with data; world regenerated at 5 sites. | Passing (215 Java tests, Python bathymetry tests, validate-tiles, Chunky 5×4225 chunks) | Pending |
 | 2026-12-08 | `f5ab11a43a` | WG3.8 (Non-emergent DEM ∪ river → ocean) | Shared `isEffectiveDryLand`; Pass 1 classifies non-emergent before river as `KIND_OCEAN`; `computeSurfaceY` uses ocean floor for non-emergent; zero/micro DEM river overlaps no longer `KIND_RIVER` carve. | Passing (focused RiverOcean/OceanFloor/ShoreBeach/BeachFixture) | Not tested |
