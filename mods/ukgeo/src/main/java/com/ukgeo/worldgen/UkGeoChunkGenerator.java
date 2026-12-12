@@ -219,7 +219,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     // Gentler open-water shelf without the heavy per-column scan cost of the previous 128/4 setting.
     private static final int OCEAN_FLOOR_SLOPE_RADIUS = Integer.getInteger("ukgeo.oceanFloorSlopeRadius", 96);
     private static final int OCEAN_FLOOR_SLOPE_SAMPLE_STEP = Integer.getInteger("ukgeo.oceanFloorSlopeSampleStep", 8);
-    static final int NO_BATHYMETRY = Integer.MIN_VALUE;
     private static final double OCEAN_FLOOR_SLOPE_CURVE = Double.parseDouble(System.getProperty("ukgeo.oceanFloorSlopeCurve", "1.0"));
     private static final double BACKGROUND_ORE_ATTEMPT_MULTIPLIER = 0.1;
     private static final double ORE_AREA_ATTEMPT_MULTIPLIER = 3.0;
@@ -925,13 +924,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     }
 
     int sampleMargin() {
-        // Even with bathymetry, water columns without any bathymetry sample still use the legacy
-        // land search; a truncated window turns its distance field into chunk-aligned deep plates.
-        int oceanMargin = Math.max(
-            OCEAN_FLOOR_SLOPE_RADIUS + WATER_EDGE_SMOOTHING_RADIUS,
-            CombinedWaterField.OUTER_HALO + WATER_EDGE_SMOOTHING_RADIUS
-        );
-        int waterMargin = Math.max(WATER_EDGE_SMOOTHING_RADIUS, oceanMargin);
+        int waterMargin = Math.max(WATER_EDGE_SMOOTHING_RADIUS, OCEAN_FLOOR_SLOPE_RADIUS);
         return Math.max(waterMargin, highlandSmoothingRadius) + riverWidenRadius + BORDER_MARGIN_EXTRA;
     }
 
@@ -943,99 +936,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         return Math.max(minY + 1, seaLevelY - Math.max(SHALLOW_WATER_DEPTH, OCEAN_DEEP_FLOOR_DEPTH));
     }
 
-    /**
-     * Seabed Y from the bathymetry layer, or {@link #NO_BATHYMETRY} when absent, uncovered or not a
-     * marine source here (height-layer low ground / coastal fill are not seabed).
-     */
-    int bathymetryFloorY(RuntimeData data, int x, int z) {
-        if (!isMarineFloorAt(data, x, z)) {
-            return NO_BATHYMETRY;
-        }
-        return BathymetryLayer.floorY(data.bathymetry().sampleDecimetresOrNodata(x, z), seaLevelY, minY, heightScale, lowlandExtraScale,
-            Math.max(SHALLOW_WATER_DEPTH, OCEAN_DEEP_FLOOR_DEPTH));
-    }
-
-    boolean isMarineFloorAt(RuntimeData data, int x, int z) {
-        return data != null && data.bathymetry() != null && data.bathymetry().isMarineFloorSample(x, z);
-    }
-
-    /**
-     * Shallow floor for water over non-marine bathymetry (height-layer low ground, coastal fill), or
-     * {@link #NO_BATHYMETRY} when the sample is marine, NODATA or the layer is absent.
-     */
-    int nonMarineShelfFloorY(RuntimeData data, int x, int z) {
-        if (data == null || data.bathymetry() == null) {
-            return NO_BATHYMETRY;
-        }
-        int decimetres = data.bathymetry().sampleDecimetresOrNodata(x, z);
-        if (decimetres == BathymetryLayer.NODATA || data.bathymetry().isMarineFloorSample(x, z)) {
-            return NO_BATHYMETRY;
-        }
-        return Math.min(seaLevelY - SHALLOW_WATER_DEPTH,
-            BathymetryLayer.floorY(decimetres, seaLevelY, minY, heightScale, lowlandExtraScale,
-                Math.max(SHALLOW_WATER_DEPTH, OCEAN_DEEP_FLOOR_DEPTH)));
-    }
-
-    /**
-     * Floor of ocean-kind water over non-marine bathymetry, or {@link #NO_BATHYMETRY}. Tidal and marsh
-     * river channels there have negative or NODATA height, so they are never KIND_RIVER; an active
-     * river still keeps its bowl below the shelf, deepening with distance from the river mask edge.
-     */
-    int shelfWaterFloorY(RuntimeData data, int x, int z, WaterShapeCache cache) {
-        int shelfFloor = nonMarineShelfFloorY(data, x, z);
-        if (shelfFloor == NO_BATHYMETRY || data.riverLayer == null || !hasActiveRiverEvidence(data, x, z, cache)) {
-            return shelfFloor;
-        }
-        int halfWidth = resolveLocalRiverHalfWidth(data, x, z, cache);
-        int maxDepth = riverMaxDepth(0.0, resolveLocalRiverOrder(data, x, z, halfWidth, cache), halfWidth);
-        int reach = Math.min(halfWidth + 1, SHELF_CHANNEL_EDGE_REACH);
-        double edgeDistance = Math.max(0.5, riverMaskEdgeDistance(data, x, z, reach, cache) - 0.5);
-        int depth = RiverWaterPlane.smoothBowlDepth(edgeDistance, Math.min(halfWidth, reach), maxDepth, x, z);
-        return Math.min(shelfFloor, seaLevelY - depth);
-    }
-
-    /**
-     * Distance to the nearest channel edge: a cell outside the river mask, or marine seabed no deeper
-     * than the shelf (the bowl would otherwise end in a step against it). {@code reach + 1} when none.
-     */
-    private double riverMaskEdgeDistance(RuntimeData data, int x, int z, int reach, WaterShapeCache cache) {
-        double best = reach + 1.0;
-        for (int r = 1; r <= reach && r < best; r++) {
-            for (int i = -r; i <= r; i++) {
-                best = nearerOutsideRiverMask(data, x, z, i, -r, best, cache);
-                best = nearerOutsideRiverMask(data, x, z, i, r, best, cache);
-                if (i != -r && i != r) {
-                    best = nearerOutsideRiverMask(data, x, z, -r, i, best, cache);
-                    best = nearerOutsideRiverMask(data, x, z, r, i, best, cache);
-                }
-            }
-        }
-        return best;
-    }
-
-    private double nearerOutsideRiverMask(RuntimeData data, int x, int z, int dx, int dz, double best, WaterShapeCache cache) {
-        double d = Math.sqrt(dx * dx + dz * dz);
-        if (d >= best) {
-            return best;
-        }
-        int qx = x + dx;
-        int qz = z + dz;
-        boolean edge = riverLayerValue(data, qx, qz, cache) <= 0
-            || bathymetryFloorY(data, qx, qz) >= seaLevelY - SHALLOW_WATER_DEPTH;
-        return edge ? d : best;
-    }
-
-    /** Active river reach with a baked water plane over a wet channel cell (Pass 1 river evidence). */
-    boolean hasActiveRiverEvidence(RuntimeData data, int x, int z, WaterShapeCache cache) {
-        return data != null && data.riverStationsEnabled
-            && riverReachIdAt(data, x, z) != 0
-            && riverWaterYRaw(data, x, z) != RiverStationColumn.WATER_NODATA
-            && CombinedWaterField.isBaseWetRiverCell(this, data, x, z, cache);
-    }
-
     private static final int BORDER_MARGIN_EXTRA = 4;
-    /** Edge search radius for river bowls over the non-marine shelf; wider channels saturate here. */
-    private static final int SHELF_CHANNEL_EDGE_REACH = 8;
 
     /**
      * Baked station water Y at this column. Nodata and disabled stations yield empty.
@@ -1153,10 +1054,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             int waterSurface = field.waterY(localIdx);
             int depth = LakeBathymetry.depthBlocks(field.channelEdgeDistance(localIdx), x, z);
             int bedY = Math.max(minBuildY + 1, waterSurface - depth);
-            int shelfBed = field.shelfBedFloorY(localIdx);
-            if (shelfBed != Integer.MIN_VALUE) {
-                bedY = Math.max(bedY, Math.min(shelfBed, waterSurface - 1));
-            }
             if (field.oceanMouthWeight(localIdx) > 0.0f || sampleDecimetresOrNodata(heightWindow, x, z) <= 0) {
                 bedY = Math.min(bedY, originalSurfaceY);
             }
@@ -1187,10 +1084,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             }
             int rawBed = RiverWaterPlane.bedUnderPlane(waterForResolve, depthForResolve, minBuildY);
             int cappedBed = RiverBankFit.capBedIncision(originalSurfaceY, rawBed);
-            int shelfBed = field.shelfBedFloorY(localIdx);
-            if (shelfBed != Integer.MIN_VALUE) {
-                cappedBed = Math.max(cappedBed, Math.min(shelfBed, waterForResolve - 1));
-            }
             if (field.oceanMouthWeight(localIdx) > 0.0f || sampleDecimetresOrNodata(heightWindow, x, z) <= 0) {
                 cappedBed = Math.min(cappedBed, originalSurfaceY);
             }
@@ -2712,8 +2605,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             final float[] mouthWeightInner = new float[INNER_SIZE * INNER_SIZE];
             final float[] oceanWeightInner = new float[INNER_SIZE * INNER_SIZE];
             final int[] oceanDistScaled = new int[INNER_SIZE * INNER_SIZE];
-            final int[] shelfDistScaled = new int[INNER_SIZE * INNER_SIZE];
-            final short[] shelfFloorInner = new short[INNER_SIZE * INNER_SIZE];
             final int[] bfsQueue = new int[INNER_SIZE * INNER_SIZE * 2];
             final boolean[] inQueue = new boolean[INNER_SIZE * INNER_SIZE];
             final int[] colDistSq = new int[INNER_SIZE * INNER_SIZE];
@@ -2737,8 +2628,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         private final float[] shoreOrBankDist;
         private final float[] lakeMouthWeight;
         private final float[] oceanMouthWeight;
-        // Lowest bed per shaped-water cell near ocean over the non-marine shelf; null when none.
-        private final int[] shelfBedFloorY;
         // Beach inputs on the chunk +/- BEACH_BORDER grid: distance to the nearest water cell of any
         // kind, that water body's class, surface elevation and size factor. Null when the window has no water.
         private final BeachGrid beach;
@@ -2755,7 +2644,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             float[] shoreOrBankDist,
             float[] lakeMouthWeight,
             float[] oceanMouthWeight,
-            int[] shelfBedFloorY,
             BeachGrid beach
         ) {
             this.chunkMinX = chunkMinX;
@@ -2766,7 +2654,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             this.shoreOrBankDist = shoreOrBankDist;
             this.lakeMouthWeight = lakeMouthWeight;
             this.oceanMouthWeight = oceanMouthWeight;
-            this.shelfBedFloorY = shelfBedFloorY;
             this.beach = beach;
         }
 
@@ -2800,19 +2687,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
 
         float oceanMouthWeight(int localIdx) {
             return oceanMouthWeight[localIdx];
-        }
-
-        /**
-         * Lowest bed Y for a river or lake cell next to ocean over the non-marine shelf, or
-         * {@link Integer#MIN_VALUE} when unconstrained.
-         */
-        int shelfBedFloorY(int localIdx) {
-            return shelfBedFloorY == null ? Integer.MIN_VALUE : shelfBedFloorY[localIdx];
-        }
-
-        /** Always false: rivers are never placed on ocean / NODATA cells. */
-        boolean isOceanChannel(int localIdx) {
-            return false;
         }
 
         /** Bowl edge distance; equals the unified shore/bank distance. */
@@ -2889,32 +2763,35 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                         }
                     }
 
-                    // Non-emergent DEM (dm<=0, micro-heights that fail DryLandSeedPolicy, islets)
-                    // is ocean unless an active river runs over it off the marine seabed (WG4.1: inland
-                    // tidal / lowland channels keep their bowl). Marine bathymetry stays plain ocean —
-                    // never a river channel. Emergent land never turns into ocean here.
-                    boolean activeRiver = generator.hasActiveRiverEvidence(data, wx, wz, helperCache);
-                    if (!generator.isEffectiveDryLand(heightWindow, data, wx, wz)
-                        && (!activeRiver || generator.isMarineFloorAt(data, wx, wz))) {
+                    // WG3.8: non-emergent DEM (dm<=0, micro-heights that fail DryLandSeedPolicy, islets)
+                    // is represented ocean for classification — before river, so river∪zero/micro DEM
+                    // cannot become KIND_RIVER and escape WG3.7's ocean-floor no-carve path.
+                    if (!generator.isEffectiveDryLand(heightWindow, data, wx, wz)) {
                         kind70[idx] = KIND_OCEAN;
                         water70[idx] = (short) generator.seaLevelY;
                         hasAnyOcean = true;
                         continue;
                     }
 
-                    if (activeRiver) {
-                        int rawWater = generator.riverWaterYRaw(data, wx, wz);
-                        // Highland canyon safeguard: check if surface >= MOUNTAIN_SURFACE_MIN rejects wet bed.
-                        if (dm >= 1350 || rawWater >= RiverBankFit.MOUNTAIN_SURFACE_MIN - 8) {
-                            int surfY = generator.computeSurfaceY(data, heightWindow, wx, wz);
-                            if (surfY >= RiverBankFit.MOUNTAIN_SURFACE_MIN
-                                && RiverBankFit.capBedIncision(surfY, rawWater - 1) >= rawWater) {
-                                continue;
+                    if (data != null && data.riverStationsEnabled) {
+                        int reachId = generator.riverReachIdAt(data, wx, wz);
+                        if (reachId != 0) {
+                            int rawWater = generator.riverWaterYRaw(data, wx, wz);
+                            if (rawWater != RiverStationColumn.WATER_NODATA
+                                && isBaseWetRiverCell(generator, data, wx, wz, helperCache)) {
+                                // Highland canyon safeguard: check if surface >= MOUNTAIN_SURFACE_MIN rejects wet bed.
+                                if (dm >= 1350 || rawWater >= RiverBankFit.MOUNTAIN_SURFACE_MIN - 8) {
+                                    int surfY = generator.computeSurfaceY(data, heightWindow, wx, wz);
+                                    if (surfY >= RiverBankFit.MOUNTAIN_SURFACE_MIN
+                                        && RiverBankFit.capBedIncision(surfY, rawWater - 1) >= rawWater) {
+                                        continue;
+                                    }
+                                }
+                                kind70[idx] = KIND_RIVER;
+                                water70[idx] = (short) rawWater;
+                                hasAnyRiver = true;
                             }
                         }
-                        kind70[idx] = KIND_RIVER;
-                        water70[idx] = (short) rawWater;
-                        hasAnyRiver = true;
                     }
                 }
             }
@@ -3059,7 +2936,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 }
                 return new CombinedWaterField(
                     chunkMinX, chunkMinZ, outKind, outWaterY, outNearestWetKind, outDist, outMouthWeight, outOceanWeight,
-                    null, beach
+                    beach
                 );
             }
 
@@ -3088,10 +2965,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             // Pass 3b: Smoothly transition ocean-connected rivers and tidal estuary lakes to seaLevelY.
             // Evaluated on [1..62] with cutoff 15.0 blocks so all cells in [15..48] (chunk + 8-block bank reach)
             // are provably world-coordinate deterministic across chunk and tile boundaries.
-            int[] shelfBedFloor = null;
             if (hasAnyOcean) {
                 blendOceanConnectedWaterToSeaLevel(generator.seaLevelY, kind64, water64, oceanW64, s);
-                shelfBedFloor = computeShelfBedFloors(generator, data, kind64, minInnerX, minInnerZ, s);
             }
 
             // Pass 4a: Exact 2D EDT to DRY land cells (Mask B: wet-cell bathymetry; KIND_OCEAN is wet, never a dry bank).
@@ -3150,7 +3025,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
 
             return new CombinedWaterField(
                 chunkMinX, chunkMinZ, outKind, outWaterY, outNearestWetKind, outDist, outMouthWeight, outOceanWeight,
-                shelfBedFloor, beach
+                beach
             );
         }
 
@@ -3434,123 +3309,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             }
         }
 
-        /**
-         * River and lake bowls meeting ocean over the non-marine shelf rise to that shelf floor at the
-         * contact and deepen one block per block inland, instead of ending in a cliff. Ties between
-         * equidistant shelf seeds take the deeper floor so the result is chunk-order independent.
-         */
-        private static int[] computeShelfBedFloors(
-            UkGeoChunkGenerator generator,
-            RuntimeData data,
-            byte[] kind64,
-            int minInnerX,
-            int minInnerZ,
-            Scratch s
-        ) {
-            if (data == null || data.bathymetry() == null) {
-                return null;
-            }
-            int[] dist = s.shelfDistScaled;
-            short[] floor = s.shelfFloorInner;
-            int[] queue = s.bfsQueue;
-            boolean[] inQueue = s.inQueue;
-            java.util.Arrays.fill(dist, OCEAN_DIST_INF);
-            java.util.Arrays.fill(inQueue, false);
-            int qMask = queue.length - 1;
-            int head = 0;
-            int tail = 0;
-
-            for (int iz = 1; iz < INNER_SIZE - 1; iz++) {
-                int row = iz * INNER_SIZE;
-                for (int ix = 1; ix < INNER_SIZE - 1; ix++) {
-                    int idx = row + ix;
-                    if (kind64[idx] != KIND_OCEAN || !touchesShapedWater(kind64, idx)) {
-                        continue;
-                    }
-                    int shelf = generator.shelfWaterFloorY(data, minInnerX + ix, minInnerZ + iz, null);
-                    if (shelf == NO_BATHYMETRY) {
-                        continue;
-                    }
-                    dist[idx] = 0;
-                    floor[idx] = (short) shelf;
-                    queue[tail] = idx;
-                    tail = (tail + 1) & qMask;
-                    inQueue[idx] = true;
-                }
-            }
-            if (head == tail) {
-                return null;
-            }
-
-            while (head != tail) {
-                int u = queue[head];
-                head = (head + 1) & qMask;
-                inQueue[u] = false;
-                int uz = u / INNER_SIZE;
-                int ux = u - uz * INNER_SIZE;
-                int du = dist[u];
-                short fu = floor[u];
-                for (int dz = -1; dz <= 1; dz++) {
-                    int vz = uz + dz;
-                    if (vz < 1 || vz >= INNER_SIZE - 1) {
-                        continue;
-                    }
-                    for (int dx = -1; dx <= 1; dx++) {
-                        int vx = ux + dx;
-                        if ((dx == 0 && dz == 0) || vx < 1 || vx >= INNER_SIZE - 1) {
-                            continue;
-                        }
-                        int v = vz * INNER_SIZE + vx;
-                        if (!isShapedWater(kind64[v])) {
-                            continue;
-                        }
-                        int nd = du + ((dx != 0 && dz != 0) ? 1414 : 1000);
-                        if (nd >= OCEAN_DIST_CUTOFF || nd > dist[v] || (nd == dist[v] && fu >= floor[v])) {
-                            continue;
-                        }
-                        dist[v] = nd;
-                        floor[v] = fu;
-                        if (!inQueue[v]) {
-                            queue[tail] = v;
-                            tail = (tail + 1) & qMask;
-                            inQueue[v] = true;
-                        }
-                    }
-                }
-            }
-
-            int[] out = new int[256];
-            java.util.Arrays.fill(out, Integer.MIN_VALUE);
-            for (int lz = 0; lz < 16; lz++) {
-                int row64 = (INNER_HALO + lz) * INNER_SIZE + INNER_HALO;
-                for (int lx = 0; lx < 16; lx++) {
-                    int i64 = row64 + lx;
-                    if (dist[i64] >= OCEAN_DIST_INF || !isShapedWater(kind64[i64])) {
-                        continue;
-                    }
-                    double d = dist[i64] / 1000.0;
-                    out[lz * 16 + lx] = floor[i64] - (int) Math.floor(Math.max(0.0, d - 1.0));
-                }
-            }
-            return out;
-        }
-
-        private static boolean isShapedWater(byte kind) {
-            return kind == KIND_RIVER || kind == KIND_BRIDGED_MOUTH || kind == KIND_LAKE;
-        }
-
-        private static boolean touchesShapedWater(byte[] kind64, int idx) {
-            for (int dz = -1; dz <= 1; dz++) {
-                int nr = idx + dz * INNER_SIZE;
-                for (int dx = -1; dx <= 1; dx++) {
-                    if ((dx != 0 || dz != 0) && isShapedWater(kind64[nr + dx])) {
-                        return true;
-                    }
-                }
-            }
-            return false;
-        }
-
         private static boolean canPropagateOceanBlend(byte kind, short waterY, int seaLevelY) {
             if (kind == KIND_RIVER || kind == KIND_BRIDGED_MOUTH) {
                 return true;
@@ -3596,7 +3354,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 : data.height.sampleDecimetresOrNodata(wx, wz);
         }
 
-        static boolean isBaseWetRiverCell(
+        private static boolean isBaseWetRiverCell(
             UkGeoChunkGenerator generator,
             RuntimeData data,
             int wx,
@@ -5048,15 +4806,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         // WG3.8: NODATA and non-emergent VALID DEM share the open-ocean floor path (same effective
         // dry-land predicate as CombinedWaterField / land EDT). Positive micro-heights that fail
         // DryLandSeedPolicy must not keep rawSurfaceY at/near sea level.
-        if (decimetres == HeightTileWindow.NODATA) {
-            return waterFloorY(data, heightWindow, x, z, oceanDeepFloorY(), cache);
-        }
-        if (!isEffectiveDryLand(heightWindow, data, x, z)) {
-            // WG4.1: an active river over non-emergent, non-marine DEM is KIND_RIVER in the combined
-            // water field; its original surface is the DEM so the river bowl carves below it.
-            if (decimetres >= 0 && hasActiveRiverEvidence(data, x, z, cache) && !isMarineFloorAt(data, x, z)) {
-                return rawSurfaceY(heightWindow, x, z, decimetres);
-            }
+        if (decimetres == HeightTileWindow.NODATA || !isEffectiveDryLand(heightWindow, data, x, z)) {
             return waterFloorY(data, heightWindow, x, z, oceanDeepFloorY(), cache);
         }
         int rawSurfaceY = rawSurfaceY(heightWindow, x, z, decimetres);
@@ -5103,17 +4853,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     }
 
     private int waterFloorY(RuntimeData data, HeightTileWindow heightWindow, int x, int z, int deepFloorY, WaterShapeCache cache) {
-        int bathymetryFloor = bathymetryFloorY(data, x, z);
-        if (bathymetryFloor != NO_BATHYMETRY) {
-            return bathymetryFloor;
-        }
-        // Non-marine bathymetry (height-layer low ground, coastal fill) still gives a real elevation;
-        // without it marsh water falls to the legacy floor and bowls around scattered dry seeds.
-        int shelfFloor = shelfWaterFloorY(data, x, z, cache);
-        if (shelfFloor != NO_BATHYMETRY) {
-            return shelfFloor;
-        }
-        // Legacy distance-shaped floor: datasets without bathymetry, or missing/corrupt bathymetry tiles.
         ChunkLifecycleMetrics.WaterPlanStats stats = activeWaterStats(cache);
         long startNanos = stats != null ? System.nanoTime() : 0L;
         int targetDeepFloorY = Math.min(deepFloorY, oceanDeepFloorY());
@@ -5680,17 +5419,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                     riverFlowAzimuthLayer = new U8OreTileLayer(manifest, "river_flow_azimuth", manifest.riverFlowAzimuthPath);
                     UkGeoMod.LOGGER.info("UKGeo river stations enabled schema={}", manifest.stationSchemaVersion);
                 }
-                BathymetryLayer bathymetryLayer = BathymetryLayer.open(manifest);
-                if (bathymetryLayer != null) {
-                    UkGeoMod.LOGGER.info("UKGeo bathymetry layer enabled schema={} manifest_version={}", manifest.bathymetrySchemaVersion, manifest.manifestVersion);
-                } else {
-                    UkGeoMod.LOGGER.warn("UKGeo manifest has no bathymetry layer; using legacy distance-shaped ocean floor");
-                }
-                DrainedLowGround drained = DrainedLowGround.open(manifest, bathymetryLayer, vegetationLayer, riverLayer);
-                if (drained != null) {
-                    UkGeoMod.LOGGER.info("UKGeo drained low ground enabled: sub-datum farmland off rivers loads as dry land");
-                }
-                RuntimeData loaded = new RuntimeData(manifest, new R16HeightTileLayer(manifest, drained), surfaceLayer, vegetationLayer, biomeRegionLayer, riverLayer, riverOrderLayer, riverHalfWidthLayer, riverDistanceLayer, riverNearestHalfWidthLayer, riverReachIdLayer, riverStationIdLayer, riverWaterYLayer, riverFlowAzimuthLayer, riverStationsEnabled, layers, OreSettings.defaults(), bathymetryLayer);
+                RuntimeData loaded = new RuntimeData(manifest, new R16HeightTileLayer(manifest), surfaceLayer, vegetationLayer, biomeRegionLayer, riverLayer, riverOrderLayer, riverHalfWidthLayer, riverDistanceLayer, riverNearestHalfWidthLayer, riverReachIdLayer, riverStationIdLayer, riverWaterYLayer, riverFlowAzimuthLayer, riverStationsEnabled, layers, OreSettings.defaults());
                 lakeSurface = new LakeSurface(manifest.minecraftMinX, manifest.minecraftMinZ,
                     manifest.vegetationCellBlocks, manifest.width, manifest.depth, (x, z) -> {
                         if (!isLakeSourceCell(loaded, x, z, null)) {
@@ -8772,28 +8501,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         if (scratch.oceanFloorEpochs[qSlot] == epoch && scratch.oceanFloorKeys[qSlot] == qKey) {
             return scratch.oceanFloorVals[qSlot];
         }
-        int bathymetryFloor = bathymetryFloorY(runtime, qx, qz);
-        if (bathymetryFloor != NO_BATHYMETRY) {
-            int prelimY = Math.min(seaLevelY - 14, bathymetryFloor);
-            scratch.oceanFloorKeys[qSlot] = qKey;
-            scratch.oceanFloorVals[qSlot] = prelimY;
-            scratch.oceanFloorEpochs[qSlot] = epoch;
-            return prelimY;
-        }
-        // Match waterFloorY: non-marine bathymetry samples still provide a real elevation.
-        if (runtime != null && runtime.bathymetry() != null) {
-            int decimetres = runtime.bathymetry().sampleDecimetresOrNodata(qx, qz);
-            if (decimetres != BathymetryLayer.NODATA) {
-                int sampleFloor = Math.min(seaLevelY - SHALLOW_WATER_DEPTH,
-                    BathymetryLayer.floorY(decimetres, seaLevelY, minY, heightScale, lowlandExtraScale,
-                        Math.max(SHALLOW_WATER_DEPTH, OCEAN_DEEP_FLOOR_DEPTH)));
-                int prelimY = Math.min(seaLevelY - 14, sampleFloor);
-                scratch.oceanFloorKeys[qSlot] = qKey;
-                scratch.oceanFloorVals[qSlot] = prelimY;
-                scratch.oceanFloorEpochs[qSlot] = epoch;
-                return prelimY;
-            }
-        }
 
         double foundDist = -1.0;
         DryLandSeedPolicy landPolicy = dryLandSeedPolicy();
@@ -11260,32 +10967,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         U8OreTileLayer riverFlowAzimuthLayer,
         boolean riverStationsEnabled,
         Map<String, U8OreTileLayer> oreLayers,
-        List<OreDefinition> ores,
-        BathymetryLayer bathymetry
+        List<OreDefinition> ores
     ) {
-        RuntimeData(
-            TileManifest manifest,
-            R16HeightTileLayer height,
-            U8OreTileLayer surfaceLayer,
-            U8OreTileLayer vegetationLayer,
-            U8OreTileLayer biomeRegionLayer,
-            U8OreTileLayer riverLayer,
-            U8OreTileLayer riverOrderLayer,
-            U8OreTileLayer riverHalfWidthLayer,
-            U8OreTileLayer riverDistanceLayer,
-            U8OreTileLayer riverNearestHalfWidthLayer,
-            U32TileLayer riverReachIdLayer,
-            U16TileLayer riverStationIdLayer,
-            R16IntTileLayer riverWaterYLayer,
-            U8OreTileLayer riverFlowAzimuthLayer,
-            boolean riverStationsEnabled,
-            Map<String, U8OreTileLayer> oreLayers,
-            List<OreDefinition> ores
-        ) {
-            this(manifest, height, surfaceLayer, vegetationLayer, biomeRegionLayer, riverLayer, riverOrderLayer, riverHalfWidthLayer,
-                riverDistanceLayer, riverNearestHalfWidthLayer, riverReachIdLayer, riverStationIdLayer, riverWaterYLayer,
-                riverFlowAzimuthLayer, riverStationsEnabled, oreLayers, ores, null);
-        }
     }
 
     public record RiverShape(
@@ -11294,23 +10977,18 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         int terrainSurfaceY,
         int waterSurfaceY,
         BlockState floorMaterial,
-        boolean lake,
-        boolean oceanChannel
+        boolean lake
     ) {
         public RiverShape(boolean hasWater, boolean influenced, int terrainSurfaceY, int waterSurfaceY, BlockState floorMaterial) {
-            this(hasWater, influenced, terrainSurfaceY, waterSurfaceY, floorMaterial, false, false);
-        }
-
-        public RiverShape(boolean hasWater, boolean influenced, int terrainSurfaceY, int waterSurfaceY, BlockState floorMaterial, boolean lake) {
-            this(hasWater, influenced, terrainSurfaceY, waterSurfaceY, floorMaterial, lake, false);
+            this(hasWater, influenced, terrainSurfaceY, waterSurfaceY, floorMaterial, false);
         }
 
         static RiverShape none(int surfaceY) {
-            return new RiverShape(false, false, surfaceY, surfaceY, Blocks.GRAVEL.defaultBlockState(), false, false);
+            return new RiverShape(false, false, surfaceY, surfaceY, Blocks.GRAVEL.defaultBlockState(), false);
         }
 
         static RiverShape lakeBody(int bedY, int waterY, BlockState floor) {
-            return new RiverShape(true, true, bedY, waterY, floor, true, false);
+            return new RiverShape(true, true, bedY, waterY, floor, true);
         }
     }
 

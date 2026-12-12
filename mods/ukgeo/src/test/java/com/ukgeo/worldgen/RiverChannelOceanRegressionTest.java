@@ -45,7 +45,6 @@ class RiverChannelOceanRegressionTest {
             for (int x = 56; x <= 72; x++) {
                 UkGeoChunkGenerator.CombinedWaterField f = h.rig.generator().debugCombinedWaterField(h.rig.runtimeData(), x, z);
                 int li = f.localIndex(x, z);
-                assertFalse(f.isOceanChannel(li));
                 assertEquals(f.shoreOrBankDistance(li), f.channelEdgeDistance(li), 0.0f, "Inland channel metric must equal dry-shore distance at (" + x + "," + z + ")");
             }
             assertBowl(h, true, z, 64, 5, "valid-only z=" + z);

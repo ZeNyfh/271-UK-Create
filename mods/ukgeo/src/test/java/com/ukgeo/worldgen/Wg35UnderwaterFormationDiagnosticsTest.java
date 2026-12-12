@@ -75,7 +75,7 @@ class Wg35UnderwaterFormationDiagnosticsTest {
             List<String> csv = new ArrayList<>();
             csv.add("x,z,heightState,rawDm,oceanFloorY,landDist,slopeWeight,"
                 + "reachId,raster,halfWidthLayer,resolvedHw,riverDistCode,bakedWaterY,"
-                + "baseWet,fieldKind,isOceanChannel,channelEdgeDist,"
+                + "baseWet,fieldKind,channelEdgeDist,"
                 + "inlandBowlDepthOr0,bedUnderPlane,bedAfterFloorClamp,"
                 + "finalTerrainTop,finalHasWater,finalWaterY,raisedAboveFloor,deltaFromFloor");
             int raised = 0, oceanWithRiverRaster = 0, gaps = 0;
@@ -109,7 +109,6 @@ class Wg35UnderwaterFormationDiagnosticsTest {
                     int distCode = data.riverDistanceLayer() == null ? 255 : data.riverDistanceLayer().sampleOrDefault(x, z, 255);
                     int baked = data.riverWaterYLayer() == null ? RiverStationColumn.WATER_NODATA : data.riverWaterYLayer().sampleOrNodata(x, z);
                     boolean baseWet = (Boolean) isBaseWet.invoke(null, gen, data, x, z, null);
-                    boolean isCh = field.isOceanChannel(li);
                     float edge = ((Number) edgeDist.invoke(field, li)).floatValue();
                     int resolvedHw = (Integer) resolveHw.invoke(gen, data, x, z, null);
                     int bowl = 0;
@@ -144,10 +143,10 @@ class Wg35UnderwaterFormationDiagnosticsTest {
                     minFinal = Math.min(minFinal, finalTop);
                     maxFinal = Math.max(maxFinal, finalTop);
                     csv.add(String.format(Locale.ROOT,
-                        "%d,%d,%s,%d,%d,%.2f,%.4f,%d,%d,%d,%d,%d,%d,%s,%d,%s,%.2f,%d,%d,%d,%d,%s,%d,%s,%d",
+                        "%d,%d,%s,%d,%d,%.2f,%.4f,%d,%d,%d,%d,%d,%d,%s,%d,%.2f,%d,%d,%d,%d,%s,%d,%s,%d",
                         x, z, state, rawDm, oceanFloorY, landDist, slopeWeight,
                         reachId, raster, hwLayer, resolvedHw, distCode, baked,
-                        baseWet, field.kind(li), isCh, edge,
+                        baseWet, field.kind(li), edge,
                         bowl, bedPlane, bedClamp,
                         finalTop, hasWater, finalWater, raisedCell, delta));
                 }

@@ -39,18 +39,12 @@ public final class R16HeightTileLayer {
     private final TileGrid grid;
     private final short[] sharedNodataTile;
     private final TileCache<TileCoord, LoadedTile> cache = new TileCache<>(Math.max(1, Integer.getInteger("ukgeo.heightTileCacheEntries", 192)));
-    private final DrainedLowGround drainedLowGround;
 
     public R16HeightTileLayer(TileManifest manifest) {
-        this(manifest, null);
-    }
-
-    R16HeightTileLayer(TileManifest manifest, DrainedLowGround drainedLowGround) {
         this.manifest = manifest;
         this.grid = new TileGrid(manifest);
         this.sharedNodataTile = new short[manifest.tileSize * manifest.tileSize];
         Arrays.fill(this.sharedNodataTile, NODATA);
-        this.drainedLowGround = drainedLowGround;
     }
 
     public OptionalInt sampleDecimetres(int x, int z) {
@@ -197,9 +191,6 @@ public final class R16HeightTileLayer {
                 anyData = true;
                 break;
             }
-        }
-        if (anyData && drainedLowGround != null) {
-            drainedLowGround.apply(coord, values);
         }
         if (TileIoMetrics.ENABLED) {
             TileIoMetrics.recordLayerDecode(System.nanoTime() - decodeStart);

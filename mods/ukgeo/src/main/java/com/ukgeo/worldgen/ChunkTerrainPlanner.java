@@ -1821,8 +1821,8 @@ final class ChunkTerrainPlanner {
         int componentCount = 0;
         for (int index = 0; index < columns.length; index++) {
             UkGeoChunkGenerator.RiverShape river = columns[index].river();
-            // Lakes keep LakeBathymetry beds; ocean channels keep open-ocean seabed — do not river-smooth them.
-            if (river.hasWater() && !river.lake() && !river.oceanChannel()) {
+            // Lakes keep LakeBathymetry beds; do not river-smooth them.
+            if (river.hasWater() && !river.lake()) {
                 beds[index] = river.terrainSurfaceY();
                 componentCount = Math.max(componentCount, componentOf[index] + 1);
             } else {
@@ -1910,8 +1910,7 @@ final class ChunkTerrainPlanner {
                 newBed,
                 waterY,
                 river.floorMaterial(),
-                river.lake(),
-                river.oceanChannel()
+                river.lake()
             );
             int columnTop = Math.clamp(Math.max(column.columnTop(), waterY), minBuildY, maxBuildY);
             columns[index] = new ColumnPlan(
@@ -1948,8 +1947,7 @@ final class ChunkTerrainPlanner {
             newBed,
             waterY,
             river.floorMaterial(),
-            river.lake(),
-            river.oceanChannel()
+            river.lake()
         );
         int columnTop = Math.clamp(Math.max(column.columnTop(), waterY), minBuildY, maxBuildY);
         return new ColumnPlan(
@@ -2330,11 +2328,11 @@ final class ChunkTerrainPlanner {
         if (y > surfaceY) {
             return y <= seaLevelY ? Blocks.WATER.defaultBlockState() : Blocks.AIR.defaultBlockState();
         }
-        if (river.hasWater() && !river.oceanChannel() && y >= surfaceY - 1 && y < river.waterSurfaceY()) {
+        if (river.hasWater() && y >= surfaceY - 1 && y < river.waterSurfaceY()) {
             return river.floorMaterial();
         }
-        // Open ocean and ocean-channel beds: sand on the top ~3 of the seabed, then dirt/rock below.
-        if ((!river.hasWater() || river.oceanChannel())
+        // Open ocean beds: sand on the top ~3 of the seabed, then dirt/rock below.
+        if (!river.hasWater()
             && originalSurfaceY < seaLevelY
             && surfaceY <= seaLevelY + 2
             && y >= surfaceY - 2) {

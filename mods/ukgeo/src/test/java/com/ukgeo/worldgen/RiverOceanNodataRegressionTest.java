@@ -331,11 +331,28 @@ class RiverOceanNodataRegressionTest {
     }
 
     @Test
-    void nonEmergentDemUnderActiveRiverKeepsRiverBowl() throws Exception {
-        // WG4.1: river reaches over dm==0 or positive non-emergent DEM (no marine seabed) are KIND_RIVER
-        // with the full inland bowl; the same DEM without a wet river cell stays WG3.8 ocean.
-        SyntheticGrid g = nonEmergentCorridors();
-        Harness h = new Harness(g.writeTo(temp.resolve("wg41_non_emergent_river")));
+    void zeroDemAndNonEmergentRiverOverlapClassifyAsOceanNotRiver() throws Exception {
+        // WG3.8: river reaches over dm==0 or positive non-emergent DEM must be KIND_OCEAN
+        // (open-ocean floor), not KIND_RIVER carve — same effective dry-land predicate as EDT.
+        SyntheticGrid g = new SyntheticGrid(0, 0, 128, 128, 64, 4);
+        g.fillHeightMetres(20.0);
+        // Zero-DEM corridor around x=64 (VALID dm=0, not NODATA / NEGATIVE_BATHY).
+        for (int z = 40; z <= 88; z++) {
+            for (int x = 56; x <= 72; x++) {
+                setRawDm(g, x, z, (short) 0);
+            }
+        }
+        // Positive non-emergent corridor around x=44 (dm=3; with default heightScale fails emerge).
+        for (int z = 40; z <= 88; z++) {
+            for (int x = 36; x <= 52; x++) {
+                setRawDm(g, x, z, (short) 3);
+            }
+        }
+        fillOceanNodata(g, 0, 127, 104, 127);
+        fillLandBox(g, 0, 12, 116, 127, 16.0);
+        fillLandBox(g, 115, 127, 116, 127, 16.0);
+        g.stampStraightRiverZ(64, 16, 96, 3, 3, 301, 64);
+        g.stampStraightRiverZ(44, 16, 96, 3, 3, 302, 64);
 
         DryLandSeedPolicy policy = new DryLandSeedPolicy(
             BenchmarkWorkloads.HEIGHT_SCALE,
@@ -346,240 +363,33 @@ class RiverOceanNodataRegressionTest {
         assertFalse(policy.emergesAboveSea(3), "dm=3 must not emerge under test heightScale");
         assertTrue(policy.emergesAboveSea(200), "20m land must emerge");
 
-        int inlandDepth = assertEmergentInlandRiver(h);
-        assertLowlandRiverBowl(h, 64, 0, inlandDepth);
-        assertLowlandRiverBowl(h, 44, 3, inlandDepth);
+        Harness h = new Harness(g.writeTo(temp.resolve("wg38_non_emergent_river")));
 
-        // Control: zero DEM beside the channel with a reach id but no wet river cell stays ocean.
-        Col zeroSea = h.col(57, 64);
-        assertEquals(0, h.rig.runtimeData().height().sampleDecimetresOrNodata(57, 64));
-        assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, zeroSea.fieldKind,
-            "zero DEM without an active river must remain KIND_OCEAN");
-        assertTrue(zeroSea.origTop < 64, "non-river zero DEM keeps the ocean floor, got " + zeroSea.origTop);
-        assertMouthBlendsIntoSeabed(zeroSea, "non-river zero DEM keeps the ocean floor");
-    }
+        Col zeroRiver = h.col(64, 64);
+        assertEquals(R16HeightTileLayer.HeightSampleState.VALID, zeroRiver.hState);
+        assertEquals(0, h.rig.runtimeData().height().sampleDecimetresOrNodata(64, 64));
+        assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, zeroRiver.fieldKind,
+            "zero DEM + river reach must classify as KIND_OCEAN, not KIND_RIVER");
+        assertMouthBlendsIntoSeabed(zeroRiver, "zero DEM ocean∪river must keep open-ocean floor (no river carve)");
+        assertEquals(64, zeroRiver.plannedWaterY);
 
-    @Test
-    void heightLayerMarshWaterUsesShallowFloorNotLegacyBowls() throws Exception {
-        // Class-6 height-layer low ground is not marine seabed, but it still has a real elevation.
-        // Falling through to the legacy distance-to-land floor bowls around marsh dry seeds (rings).
-        SyntheticGrid g = nonEmergentCorridors();
-        g.setBathymetry(56, 72, 40, 88, 0, BathymetryLayer.SOURCE_HEIGHT_LAYER);
-        fillVegetation(g, 56, 72, 40, 88, UkGeoChunkGenerator.VEGETATION_WETLAND);
-        g.setBathymetry(0, 127, 104, 127, -300, BathymetryLayer.SOURCE_DTM_SURVEYED);
-        Harness h = new Harness(g.writeTo(temp.resolve("wg42_marsh_shallow_floor")));
-        UkGeoChunkGenerator gen = h.rig.generator();
+        Col microRiver = h.col(44, 64);
+        assertEquals(R16HeightTileLayer.HeightSampleState.VALID, microRiver.hState);
+        assertEquals(3, h.rig.runtimeData().height().sampleDecimetresOrNodata(44, 64));
+        assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, microRiver.fieldKind,
+            "positive non-emergent DEM + river reach must classify as KIND_OCEAN");
+        assertMouthBlendsIntoSeabed(microRiver, "non-emergent ocean∪river must keep open-ocean floor (no river carve)");
+        assertEquals(64, microRiver.plannedWaterY);
+        assertTrue(microRiver.origTop < 64,
+            "computeSurfaceY must use ocean floor for non-emergent DEM, not raw near-sea surface; got " + microRiver.origTop);
 
-        Col marsh = h.col(57, 64);
-        assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, marsh.fieldKind);
-        assertEquals(UkGeoChunkGenerator.NO_BATHYMETRY, gen.bathymetryFloorY(h.rig.runtimeData(), 57, 64),
-            "HEIGHT_LAYER must still not count as marine seabed");
-        assertEquals(62, marsh.origTop, "marsh water uses shallow floor from non-marine bathymetry sample");
-        assertEquals(62, marsh.terrainTop, "no legacy distance bowl on marsh water");
-
-        int inlandDepth = assertEmergentInlandRiver(h);
-        assertLowlandRiverBowl(h, 64, 0, inlandDepth);
-
-        // The river bowl ramps up to the marsh shelf instead of ending in a cliff against it.
-        int prev = h.col(56, 64).terrainTop;
-        for (int x = 57; x <= 64; x++) {
-            int top = h.col(x, 64).terrainTop;
-            assertTrue(Math.abs(top - prev) <= 1, "no cliff from marsh shelf into river bowl at x=" + x + ": " + prev + " -> " + top);
-            prev = top;
-        }
-    }
-
-    @Test
-    void wideRiverBowlRampsUpToAdjacentMarshShelf() throws Exception {
-        // A deep KIND_RIVER bowl beside non-river marsh shelf rises to the shelf at the contact
-        // instead of dropping three blocks in one step.
-        SyntheticGrid g = new SyntheticGrid(0, 0, 128, 128, 64, 4);
-        g.fillHeightMetres(20.0);
-        for (int z = 40; z <= 88; z++) {
-            for (int x = 40; x <= 88; x++) {
-                setRawDm(g, x, z, (short) 0);
-            }
-        }
-        g.setBathymetry(40, 88, 40, 88, 0, BathymetryLayer.SOURCE_HEIGHT_LAYER);
-        fillVegetation(g, 40, 88, 40, 88, UkGeoChunkGenerator.VEGETATION_WETLAND);
-        fillOceanNodata(g, 0, 127, 104, 127);
-        fillLandBox(g, 0, 12, 116, 127, 16.0);
-        fillLandBox(g, 115, 127, 116, 127, 16.0);
-        g.stampStraightRiverZ(76, 16, 96, 6, 4, 305, 64);
-        Harness h = new Harness(g.writeTo(temp.resolve("wg42_river_beside_shelf")));
-
-        assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, h.col(69, 64).fieldKind);
-        assertEquals(62, h.col(69, 64).terrainTop, "marsh shelf beside the river");
-        assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_RIVER, h.col(70, 64).fieldKind);
-        assertTrue(h.col(76, 64).terrainTop <= 60, "river centre keeps its bowl, top=" + h.col(76, 64).terrainTop);
-        int prev = h.col(64, 64).terrainTop;
-        for (int x = 65; x <= 76; x++) {
-            int top = h.col(x, 64).terrainTop;
-            assertTrue(Math.abs(top - prev) <= 1, "no cliff from marsh shelf into river bowl at x=" + x + ": " + prev + " -> " + top);
-            prev = top;
-        }
-    }
-
-    @Test
-    void riverOverNonMarineShelfKeepsBowlBelowShelf() throws Exception {
-        // Tidal marsh channels: negative DEM (NODATA to the height pipeline) over height-layer
-        // bathymetry stays KIND_OCEAN, but an active river there still needs a bowl, not the
-        // 2-deep marsh shelf.
-        SyntheticGrid g = new SyntheticGrid(0, 0, 128, 128, 64, 4);
-        g.fillHeightMetres(20.0);
-        for (int z = 40; z <= 88; z++) {
-            for (int x = 40; x <= 88; x++) {
-                setRawDm(g, x, z, (short) -8);
-            }
-        }
-        g.setBathymetry(40, 88, 40, 88, -8, BathymetryLayer.SOURCE_HEIGHT_LAYER);
-        fillVegetation(g, 40, 88, 40, 88, UkGeoChunkGenerator.VEGETATION_WETLAND);
-        fillOceanNodata(g, 0, 127, 104, 127);
-        fillLandBox(g, 0, 12, 116, 127, 16.0);
-        fillLandBox(g, 115, 127, 116, 127, 16.0);
-        g.stampStraightRiverZ(64, 16, 96, 6, 4, 304, 64);
-        Harness h = new Harness(g.writeTo(temp.resolve("wg42_shelf_river")));
-
-        Col marsh = h.col(46, 64);
-        assertEquals(R16HeightTileLayer.HeightSampleState.NEGATIVE_BATHY, marsh.hState);
-        assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, marsh.fieldKind);
-        assertEquals(62, marsh.terrainTop, "marsh off the river keeps the shallow shelf");
-
-        Col centre = h.col(64, 64);
-        assertEquals(R16HeightTileLayer.HeightSampleState.NEGATIVE_BATHY, centre.hState);
-        assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, centre.fieldKind,
-            "rivers are never placed on represented ocean");
-        assertEquals(64, centre.plannedWaterY);
-        assertTrue(centre.terrainTop <= 60, "shelf river keeps a bowl below the shelf, top=" + centre.terrainTop);
-
-        int prev = h.col(44, 64).terrainTop;
-        for (int x = 45; x <= 84; x++) {
-            int top = h.col(x, 64).terrainTop;
-            assertTrue(top <= 62, "no raised bed across the marsh channel at x=" + x + ", top=" + top);
-            assertTrue(Math.abs(top - prev) <= 2, "no cliff between shelf and river bowl at x=" + x + ": " + prev + " -> " + top);
-            prev = top;
-        }
-    }
-
-    @Test
-    void heightLayerAndCoastalFillBathymetryDoNotFlattenLowlandRiver() throws Exception {
-        // WG4 preprocessing copied low-ground DEM into bathymetry (source HEIGHT_LAYER) and filled
-        // coastline cells (COASTAL_FILL); neither is seabed, so rivers there keep their bowl.
-        SyntheticGrid g = nonEmergentCorridors();
-        g.setBathymetry(56, 72, 40, 88, 0, BathymetryLayer.SOURCE_HEIGHT_LAYER);
-        g.setBathymetry(36, 52, 40, 88, -20, BathymetryLayer.SOURCE_COASTAL_FILL);
-        g.setBathymetry(0, 127, 104, 127, -300, BathymetryLayer.SOURCE_DTM_SURVEYED);
-        Harness h = new Harness(g.writeTo(temp.resolve("wg41_height_layer_bathymetry")));
-        UkGeoChunkGenerator gen = h.rig.generator();
-
-        int inlandDepth = assertEmergentInlandRiver(h);
-        assertEquals(UkGeoChunkGenerator.NO_BATHYMETRY, gen.bathymetryFloorY(h.rig.runtimeData(), 64, 64),
-            "HEIGHT_LAYER elevation must not be used as seabed");
-        assertEquals(UkGeoChunkGenerator.NO_BATHYMETRY, gen.bathymetryFloorY(h.rig.runtimeData(), 44, 64),
-            "COASTAL_FILL elevation must not be used as seabed");
-        assertLowlandRiverBowl(h, 64, 0, inlandDepth);
-        assertLowlandRiverBowl(h, 44, 3, inlandDepth);
-
-        // Genuine marine DTM offshore still owns the seabed.
-        Col sea = h.col(64, 120);
-        int floor = gen.bathymetryFloorY(h.rig.runtimeData(), 64, 120);
-        assertNotEquals(UkGeoChunkGenerator.NO_BATHYMETRY, floor);
-        assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, sea.fieldKind);
-        assertEquals(floor, sea.origTop, "marine DTM column must use the bathymetry floor");
-        assertEquals(floor, sea.terrainTop, "open sea beyond the river keeps the bathymetry floor");
-    }
-
-    @Test
-    void marineDtmUnderRiverStaysPlainOceanWithoutChannel() throws Exception {
-        // Hard rule: marine DTM + river GIS is plain ocean — no oceanChannel flag, no river carve.
-        // Inland river bowls and sea-level water planes remain unchanged.
-        SyntheticGrid g = new SyntheticGrid(0, 0, 128, 128, 64, 4);
-        g.fillHeightMetres(20.0);
-        for (int z = 48; z < 128; z++) {
-            for (int x = 24; x <= 103; x++) {
-                setRawDm(g, x, z, (short) 0);
-            }
-        }
-        g.setBathymetry(24, 103, 48, 127, -20, BathymetryLayer.SOURCE_DTM_SURVEYED);
-        g.stampStraightRiverZ(64, 4, 120, 5, 4, 303, 64);
-        Harness h = new Harness(g.writeTo(temp.resolve("wg42_marine_estuary")));
-        UkGeoChunkGenerator gen = h.rig.generator();
-        int floor = gen.bathymetryFloorY(h.rig.runtimeData(), 64, 100);
-        assertEquals(63, floor, "shallow DTM seabed");
-
-        Col far = h.col(64, 100);
-        assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, far.fieldKind, "marine DTM + river stays ocean");
-        assertFalse(far.oceanChannel, "ocean∪river GIS must not flag an ocean channel");
-        assertFalse(far.rs.oceanChannel(), "RiverShape.oceanChannel stays false on ocean");
-        assertTrue(far.shoreDist >= 16.0f, "wide-estuary site must be far from dry land, got " + far.shoreDist);
-        assertEquals(floor, far.origTop, "original surface is the bathymetry floor");
-        assertEquals(floor, far.terrainTop, "ocean∪river keeps plain seabed, no trench");
-        assertEquals(64, far.plannedWaterY);
-        assertFalse(far.rs.hasWater() && far.terrainTop < far.origTop, "no river trench on marine floor");
-
-        Col offChannel = h.col(40, 100);
-        assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, offChannel.fieldKind);
-        assertFalse(offChannel.oceanChannel);
-        assertEquals(floor, offChannel.terrainTop, "seabed outside the river raster is untouched");
-
-        int inlandDepth = assertEmergentInlandRiver(h);
-        assertTrue(inlandDepth >= 2, "inland river bowl still present, depth=" + inlandDepth);
-
-        for (int z = 36; z <= 110; z++) {
-            Col c = h.col(64, z);
-            assertEquals(64, c.plannedWaterY, "continuous water from river into estuary at z=" + z);
-            if (c.fieldKind == UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN) {
-                assertFalse(c.oceanChannel, "no ocean channel at z=" + z);
-                assertMouthBlendsIntoSeabed(c, "estuary ocean at z=" + z);
-            } else {
-                assertTrue(c.terrainTop <= 62, "inland river bowl at z=" + z + ", top=" + c.terrainTop);
-            }
-        }
-    }
-
-    /** Emergent 20 m land with zero-DEM (x 56..72) and dm=3 (x 36..52) corridors, each carrying a river. */
-    private static SyntheticGrid nonEmergentCorridors() {
-        SyntheticGrid g = new SyntheticGrid(0, 0, 128, 128, 64, 4);
-        g.fillHeightMetres(20.0);
-        for (int z = 40; z <= 88; z++) {
-            for (int x = 56; x <= 72; x++) {
-                setRawDm(g, x, z, (short) 0);
-            }
-            for (int x = 36; x <= 52; x++) {
-                setRawDm(g, x, z, (short) 3);
-            }
-        }
-        fillOceanNodata(g, 0, 127, 104, 127);
-        fillLandBox(g, 0, 12, 116, 127, 16.0);
-        fillLandBox(g, 115, 127, 116, 127, 16.0);
-        g.stampStraightRiverZ(64, 16, 96, 3, 3, 301, 64);
-        g.stampStraightRiverZ(44, 16, 96, 3, 3, 302, 64);
-        return g;
-    }
-
-    /** Emergent inland control on the same river; returns its centre depth below the water plane. */
-    private static int assertEmergentInlandRiver(Harness h) {
+        // Emergent inland river control still KIND_RIVER.
         Col landRiver = h.col(64, 24);
         assertEquals(R16HeightTileLayer.HeightSampleState.VALID, landRiver.hState);
         assertTrue(h.rig.runtimeData().height().sampleDecimetresOrNodata(64, 24) > 0);
         assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_RIVER, landRiver.fieldKind,
             "emergent dry-land river must remain KIND_RIVER");
         assertTrue(landRiver.terrainTop <= 62, "inland river bowl still carved, top=" + landRiver.terrainTop);
-        return landRiver.plannedWaterY - landRiver.terrainTop;
-    }
-
-    private static void assertLowlandRiverBowl(Harness h, int x, int expectedDm, int inlandDepth) {
-        Col c = h.col(x, 64);
-        String at = " (dm=" + expectedDm + " at x=" + x + ")";
-        assertEquals(R16HeightTileLayer.HeightSampleState.VALID, c.hState);
-        assertEquals(expectedDm, h.rig.runtimeData().height().sampleDecimetresOrNodata(x, 64));
-        assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_RIVER, c.fieldKind,
-            "non-emergent DEM + active river must classify as KIND_RIVER" + at);
-        assertTrue(c.rs.hasWater(), "lowland river must be wet" + at);
-        assertEquals(64, c.plannedWaterY, at);
-        assertEquals(64, c.origTop, "original surface is the DEM, not a 1-block bathymetry floor" + at);
-        assertTrue(c.plannedWaterY - c.terrainTop >= Math.max(3, inlandDepth),
-            "lowland river keeps the inland bowl depth " + inlandDepth + at + ", top=" + c.terrainTop);
     }
 
     @Test
@@ -670,7 +480,7 @@ class RiverOceanNodataRegressionTest {
         return overlay;
     }
 
-    static void fillOceanNodata(SyntheticGrid g, int x0, int x1, int z0, int z1) {
+    private static void fillOceanNodata(SyntheticGrid g, int x0, int x1, int z0, int z1) {
         for (int z = z0; z <= z1; z++) {
             for (int x = x0; x <= x1; x++) {
                 setRawDm(g, x, z, R16HeightTileLayer.NODATA);
@@ -678,7 +488,7 @@ class RiverOceanNodataRegressionTest {
         }
     }
 
-    static void fillLandBox(SyntheticGrid g, int x0, int x1, int z0, int z1, double metres) {
+    private static void fillLandBox(SyntheticGrid g, int x0, int x1, int z0, int z1, double metres) {
         for (int z = z0; z <= z1; z++) {
             for (int x = x0; x <= x1; x++) {
                 g.setHeightMetres(x, z, metres);
@@ -686,15 +496,7 @@ class RiverOceanNodataRegressionTest {
         }
     }
 
-    static void fillVegetation(SyntheticGrid g, int x0, int x1, int z0, int z1, int vegetationClass) {
-        for (int z = z0; z <= z1; z++) {
-            for (int x = x0; x <= x1; x++) {
-                g.setVegetationAtBlock(x, z, vegetationClass);
-            }
-        }
-    }
-
-    static void setRawDm(SyntheticGrid g, int wx, int wz, short raw) {
+    private static void setRawDm(SyntheticGrid g, int wx, int wz, short raw) {
         int gx = wx - g.minX;
         int gz = wz - g.minZ;
         if (gx >= 0 && gx < g.width && gz >= 0 && gz < g.depth) {
@@ -719,7 +521,6 @@ class RiverOceanNodataRegressionTest {
         R16HeightTileLayer.HeightSampleState hState,
         byte fieldKind,
         float shoreDist,
-        boolean oceanChannel,
         UkGeoChunkGenerator.RiverShape rs
     ) {
     }
@@ -760,7 +561,6 @@ class RiverOceanNodataRegressionTest {
                 rig.runtimeData().height().sampleState(wx, wz),
                 field.kind(li),
                 field.shoreOrBankDistance(li),
-                field.isOceanChannel(li),
                 cp.river()
             );
         }

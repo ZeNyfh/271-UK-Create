@@ -58,16 +58,6 @@ public final class U8OreTileLayer {
         }).orElse(defaultValue);
     }
 
-    /** Cached tile bytes (only meaningful for 1-block cells), or null when unreadable. */
-    byte[] tile(TileCoord coord) {
-        try {
-            return cache.get(coord, this::load);
-        } catch (IOException ex) {
-            UkGeoMod.LOGGER.warn("Could not read ore tile {} {}: {}", oreName, coord.fileStem(), ex.getMessage());
-            return null;
-        }
-    }
-
     private byte[] load(TileCoord coord) throws IOException {
         int missing = storage.missingTile();
         if (storage.usesRegions()) {

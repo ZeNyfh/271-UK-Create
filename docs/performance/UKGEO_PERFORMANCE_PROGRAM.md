@@ -1585,6 +1585,39 @@ Only where neither DTM nor HR nor valid low ground exists. Generated offline fro
 
 Focused: `RiverChannelOcean*`, `RiverOceanNodata*`, `Beach*`, `ShoreBeach*`, `RiverChannelForm*`, `RiverWaterPlane*`.
 
+## 9n. WG4 revert — Remove EMODnet Bathymetry Integration
+
+**Implementation:** `Implemented` | **AI verification:** `Passing` | **Human verification:** `Pending`  
+**Commit:** `PENDING` — `revert(ukgeo): remove EMODnet bathymetry integration`
+
+### Why
+
+The EMODnet seabed (WG4/WG4.1) and the marsh/shelf workarounds that followed it (`6a6424ce62`, `794e5f0903`, `90ec216899`) kept producing shallow marsh sheets, shelf river bowls and provenance special cases. The integration is removed and the ocean floor returns to the pre-WG4 distance-to-land floor.
+
+### Removed
+
+- **Preprocessing:** `src/ukgeo/bathymetry.py`, `fetch_emodnet_bathymetry.sh`, `examples/ntslf_chart_datum_offsets.csv`, `tests/test_bathymetry.py`, the `make-bathymetry-tiles` CLI command, `bathymetry_layers` packing/validation in `tiles.py` / `validate.py`, the `BATHYMETRY_*` keys in `config.yml`, the bathymetry stage of `rebuild_uk_world_data_gb.sh`, and the EMODnet `.gitignore` entries. These files are now identical to their pre-`bc96678d8c` state. OS Terrain, BGS, rivers, lakes and vegetation are unchanged.
+- **Runtime layers:** `BathymetryLayer` (+ test), `DrainedLowGround` (+ test) and its `R16HeightTileLayer` / `U8OreTileLayer.tile` / `UkGeoVegetationBiomeSource` hooks, the `TileManifest` bathymetry storages / schema version / `manifestVersion`, and `RuntimeData.bathymetry`.
+- **Runtime branches:** `bathymetryFloorY`, `NO_BATHYMETRY`, `isMarineFloorAt`, `nonMarineShelfFloorY`, `shelfWaterFloorY`, `riverMaskEdgeDistance`, `SHELF_CHANNEL_EDGE_REACH`, the shelf bed ramp (`computeShelfBedFloors`, `CombinedWaterField.shelfBedFloorY` and its scratch arrays), the bathymetry shortcuts in `waterFloorY` and the aquifer preliminary floor, and the bathymetry-conditional `sampleMargin`.
+- **River/ocean compatibility:** the WG4.1 rule that made an active river over non-emergent, non-marine DEM `KIND_RIVER` with a DEM surface (`hasActiveRiverEvidence`), and the always-false ocean-channel flags (`CombinedWaterField.isOceanChannel`, `RiverShape.oceanChannel` and the planner checks on it). `oceanMouthShape` / `MOUTH_*` were already gone after WG4.2 and `37458e16fb`.
+
+### Restored behaviour
+
+- `waterFloorY` is the only ocean floor: `sea − 2` at the shore, deepening along the smoothstep distance-to-land curve to the deep floor over `OCEAN_FLOOR_SLOPE_RADIUS` (same code as before `bc96678d8c`). The aquifer preliminary floor uses the same land search again.
+- `sampleMargin` is `max(WATER_EDGE_SMOOTHING_RADIUS, OCEAN_FLOOR_SLOPE_RADIUS) + …` again, so the full land search is always covered.
+- WG3.8 classification: non-emergent DEM and NODATA are `KIND_OCEAN` before any river test, and `computeSurfaceY` gives them the ocean floor. Rivers keep their stations, reaches, width, depth, bowl and banks on emergent valid heightmap only. Over NODATA / represented ocean there is no river bowl, bank or ocean-channel trench (`KIND_OCEAN` → `RiverShape.none`).
+- Kept: caves and riverbed/waterbed cave protection, carver resealing, aquifers, inland river bowls and banks (WG4.2 dithered bowls), component beaches, caches and async planning. River tile preprocessing is untouched.
+
+### AI verification
+
+- Java focused suite (`*River*`, `*Ocean*`, `*Bathymetry*`, `*Water*`, `*CaveCleanup*`, `*Coastal*`): 130 tests, 0 failed. Bathymetry-only tests were deleted; `zeroDemAndNonEmergentRiverOverlapClassifyAsOceanNotRiver` (WG3.8) restored in place of the WG4.1 lowland and marsh/shelf tests.
+- `BenchmarkFixtureTest` synthetic parity: digests regenerated before and after the change are identical for every workload (vanilla and legacy caves). The committed vanilla baseline already differs from HEAD at `lake_artifact_corridor` (block hash only, plan hash equal), so it was left unchanged.
+- Python `ukgeo-tools` tests: 130 passed.
+- `./gradlew assemble`: `ukgeo-2.11.4.jar` built. Not deployed.
+- Server dataset `bathymetry/` folders are not touched by this change; the runtime ignores the `bathymetry` manifest key.
+
+**Human visual verification: Pending.**
+
 ## 10. P6 — Conditional offline/derived GIS fields
 
 **Priority:** Deferred until profiling proves runtime searches remain important after P1/P2.  
@@ -1894,6 +1927,7 @@ Append newest entries at the top. Every code commit for this programme should ha
 
 | Date | Commit | Work item | Summary | AI verification | Human verification |
 |---|---|---|---|---|---|
+| 2026-12-12 | `PENDING` | WG4 revert (Remove EMODnet bathymetry) | Removed bathymetry preprocessing, `BathymetryLayer`, `DrainedLowGround`, marsh/shelf floors and WG4.1 lowland/ocean-channel river special cases; ocean floor is the pre-WG4 distance-to-land `waterFloorY` again; rivers only on emergent valid heightmap. Not deployed. | Passing (130 focused Java tests, 130 Python tests, parity digests unchanged, assemble) | Pending |
 | 2026-12-12 | `537c5b1971` | WG4.2 (Ocean floors / component beaches / dithered bowls) | No ocean-channel trench; lake beaches by component size; dithered inland bowls; 1-pass bed smooth. | Passing (focused) | Pending |
 | 2026-12-09 | `a8914f0fdf` | WG4.1 (Lowland river beds with bathymetry) | Source-class-gated seabed (`isMarineFloorSample`); active rivers over non-emergent non-marine DEM stay `KIND_RIVER` with DEM surface; ocean-channel bowls follow channel geometry across wide estuaries; preprocessing stops copying low ground into seabed. Runtime-only; deployed, fresh world pregen at 5 sites (r500). | Passing (219 Java tests, Python bathymetry tests) | Pending |
 | 2026-12-09 | `bc96678d8c`, `505ac03e56` | WG4 (Real bathymetry, unified waterbody floor) | EMODnet DTM 2024 + 100 HR DTMs with spatial LAT→ODN into `bathymetry/*.r16` (manifest v2, source layer); runtime seabed from `BathymetryLayer`, legacy distance seabed bypassed; river mouths blend into seabed. Deployed with data; world regenerated at 5 sites. | Passing (215 Java tests, Python bathymetry tests, validate-tiles, Chunky 5×4225 chunks) | Pending |

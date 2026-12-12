@@ -701,6 +701,7 @@ public final class UkGeoVegetationBiomeSource extends BiomeSource {
                 : UkGeoConfig.dataRoot(Path.of(".").toAbsolutePath().normalize());
             try {
                 TileManifest manifest = TileManifest.load(root);
+                R16HeightTileLayer height = new R16HeightTileLayer(manifest);
                 U8OreTileLayer vegetationLayer = manifest.vegetationPath == null
                     ? null
                     : new U8OreTileLayer(manifest, "vegetation", manifest.vegetationPath, manifest.vegetationCellBlocks, manifest.paddedWidth, manifest.paddedDepth);
@@ -708,8 +709,6 @@ public final class UkGeoVegetationBiomeSource extends BiomeSource {
                     ? null
                     : new U8OreTileLayer(manifest, "biome_regions", manifest.biomeRegionsPath, manifest.biomeRegionsCellBlocks, manifest.paddedWidth, manifest.paddedDepth);
                 U8OreTileLayer riverLayer = manifest.riversPath == null ? null : new U8OreTileLayer(manifest, "rivers", manifest.riversPath);
-                R16HeightTileLayer height = new R16HeightTileLayer(manifest,
-                    DrainedLowGround.open(manifest, BathymetryLayer.open(manifest), vegetationLayer, riverLayer));
                 runtimeData = new RuntimeData(
                     height,
                     vegetationLayer,
