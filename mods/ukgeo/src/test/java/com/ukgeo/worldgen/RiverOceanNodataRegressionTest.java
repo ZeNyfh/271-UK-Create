@@ -360,6 +360,27 @@ class RiverOceanNodataRegressionTest {
     }
 
     @Test
+    void heightLayerMarshWaterUsesShallowFloorNotLegacyBowls() throws Exception {
+        // Class-6 height-layer low ground is not marine seabed, but it still has a real elevation.
+        // Falling through to the legacy distance-to-land floor bowls around marsh dry seeds (rings).
+        SyntheticGrid g = nonEmergentCorridors();
+        g.setBathymetry(56, 72, 40, 88, 0, BathymetryLayer.SOURCE_HEIGHT_LAYER);
+        g.setBathymetry(0, 127, 104, 127, -300, BathymetryLayer.SOURCE_DTM_SURVEYED);
+        Harness h = new Harness(g.writeTo(temp.resolve("wg42_marsh_shallow_floor")));
+        UkGeoChunkGenerator gen = h.rig.generator();
+
+        Col marsh = h.col(57, 64);
+        assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, marsh.fieldKind);
+        assertEquals(UkGeoChunkGenerator.NO_BATHYMETRY, gen.bathymetryFloorY(h.rig.runtimeData(), 57, 64),
+            "HEIGHT_LAYER must still not count as marine seabed");
+        assertEquals(62, marsh.origTop, "marsh water uses shallow floor from non-marine bathymetry sample");
+        assertEquals(62, marsh.terrainTop, "no legacy distance bowl on marsh water");
+
+        int inlandDepth = assertEmergentInlandRiver(h);
+        assertLowlandRiverBowl(h, 64, 0, inlandDepth);
+    }
+
+    @Test
     void heightLayerAndCoastalFillBathymetryDoNotFlattenLowlandRiver() throws Exception {
         // WG4 preprocessing copied low-ground DEM into bathymetry (source HEIGHT_LAYER) and filled
         // coastline cells (COASTAL_FILL); neither is seabed, so rivers there keep their bowl.

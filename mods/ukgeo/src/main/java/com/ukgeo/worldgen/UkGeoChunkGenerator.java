@@ -925,12 +925,12 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     }
 
     int sampleMargin() {
-        // With bathymetry the ocean floor needs no land search; the window only has to cover the
-        // combined water field halo plus shore smoothing.
-        RuntimeData data = runtimeData;
-        int oceanMargin = data != null && data.bathymetry() != null
-            ? CombinedWaterField.OUTER_HALO + WATER_EDGE_SMOOTHING_RADIUS
-            : OCEAN_FLOOR_SLOPE_RADIUS;
+        // Even with bathymetry, water columns without any bathymetry sample still use the legacy
+        // land search; a truncated window turns its distance field into chunk-aligned deep plates.
+        int oceanMargin = Math.max(
+            OCEAN_FLOOR_SLOPE_RADIUS + WATER_EDGE_SMOOTHING_RADIUS,
+            CombinedWaterField.OUTER_HALO + WATER_EDGE_SMOOTHING_RADIUS
+        );
         int waterMargin = Math.max(WATER_EDGE_SMOOTHING_RADIUS, oceanMargin);
         return Math.max(waterMargin, highlandSmoothingRadius) + riverWidenRadius + BORDER_MARGIN_EXTRA;
     }
@@ -4898,6 +4898,16 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         if (bathymetryFloor != NO_BATHYMETRY) {
             return bathymetryFloor;
         }
+        // Non-marine bathymetry (height-layer low ground, coastal fill) still gives a real elevation;
+        // without it marsh water falls to the legacy floor and bowls around scattered dry seeds.
+        if (data != null && data.bathymetry() != null) {
+            int decimetres = data.bathymetry().sampleDecimetresOrNodata(x, z);
+            if (decimetres != BathymetryLayer.NODATA) {
+                return Math.min(seaLevelY - SHALLOW_WATER_DEPTH,
+                    BathymetryLayer.floorY(decimetres, seaLevelY, minY, heightScale, lowlandExtraScale,
+                        Math.max(SHALLOW_WATER_DEPTH, OCEAN_DEEP_FLOOR_DEPTH)));
+            }
+        }
         // Legacy distance-shaped floor: datasets without bathymetry, or missing/corrupt bathymetry tiles.
         ChunkLifecycleMetrics.WaterPlanStats stats = activeWaterStats(cache);
         long startNanos = stats != null ? System.nanoTime() : 0L;
@@ -8560,6 +8570,20 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             scratch.oceanFloorVals[qSlot] = prelimY;
             scratch.oceanFloorEpochs[qSlot] = epoch;
             return prelimY;
+        }
+        // Match waterFloorY: non-marine bathymetry samples still provide a real elevation.
+        if (runtime != null && runtime.bathymetry() != null) {
+            int decimetres = runtime.bathymetry().sampleDecimetresOrNodata(qx, qz);
+            if (decimetres != BathymetryLayer.NODATA) {
+                int sampleFloor = Math.min(seaLevelY - SHALLOW_WATER_DEPTH,
+                    BathymetryLayer.floorY(decimetres, seaLevelY, minY, heightScale, lowlandExtraScale,
+                        Math.max(SHALLOW_WATER_DEPTH, OCEAN_DEEP_FLOOR_DEPTH)));
+                int prelimY = Math.min(seaLevelY - 14, sampleFloor);
+                scratch.oceanFloorKeys[qSlot] = qKey;
+                scratch.oceanFloorVals[qSlot] = prelimY;
+                scratch.oceanFloorEpochs[qSlot] = epoch;
+                return prelimY;
+            }
         }
 
         double foundDist = -1.0;
