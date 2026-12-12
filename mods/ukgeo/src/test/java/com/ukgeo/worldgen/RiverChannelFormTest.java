@@ -75,31 +75,41 @@ class RiverChannelFormTest {
     void depthJitterIsDeterministicAndBreaksContours() {
         int maxDepth = 6;
         double halfWidth = 3.0;
-        double continuous = RiverChannelForm.continuousBowlDepth(halfWidth * 0.45, halfWidth, maxDepth);
+        double edgeDistance = halfWidth * 0.45;
+        double continuous = RiverChannelForm.continuousBowlDepth(edgeDistance, halfWidth, maxDepth);
         assertTrue(continuous > 1.0 && continuous < maxDepth, "setup continuous=" + continuous);
-        int a = RiverChannelForm.applyDepthJitter(continuous, maxDepth, 17, 29);
-        int b = RiverChannelForm.applyDepthJitter(continuous, maxDepth, 17, 29);
+        int a = RiverChannelForm.bowlDepthBlocks(edgeDistance, halfWidth, maxDepth, 17, 29);
+        int b = RiverChannelForm.bowlDepthBlocks(edgeDistance, halfWidth, maxDepth, 17, 29);
         assertEquals(a, b, "same (x,z) must round identically");
-        assertEquals(a, RiverChannelForm.bowlDepthBlocks(halfWidth * 0.45, halfWidth, maxDepth, 17, 29));
+        assertEquals(
+            RiverChannelForm.applyDepthJitter(continuous, maxDepth, 17, 29),
+            Math.clamp((int) Math.round(continuous), 1, maxDepth),
+            "applyDepthJitter is round-only; contour break is edge jitter"
+        );
         int distinct = 0;
-        boolean sawLow = false;
-        boolean sawHigh = false;
+        int minD = maxDepth;
+        int maxD = 1;
         for (int i = 0; i < 64; i++) {
-            int d = RiverChannelForm.applyDepthJitter(continuous, maxDepth, i * 7, i * 11);
+            int d = RiverChannelForm.bowlDepthBlocks(edgeDistance, halfWidth, maxDepth, i * 7, i * 11);
             assertTrue(d >= 1 && d <= maxDepth);
-            if (d <= (int) Math.floor(continuous)) {
-                sawLow = true;
-            }
-            if (d >= (int) Math.ceil(continuous)) {
-                sawHigh = true;
-            }
+            minD = Math.min(minD, d);
+            maxD = Math.max(maxD, d);
             distinct |= 1 << d;
         }
-        assertTrue(sawLow && sawHigh, "dither must use both floor and ceil around continuous=" + continuous);
-        assertTrue(Integer.bitCount(distinct) >= 2, "iso-distance contour must not all round alike");
+        assertTrue(Integer.bitCount(distinct) >= 2, "iso-distance contour must vary across (x,z) via edge jitter");
+        // Edge micro-jitter of ~±0.5 blocks should not systematically open 2-block cliffs.
+        assertTrue(maxD - minD <= 1, "neighbour-ish depths must stay within 1 of each other; min=" + minD + " max=" + maxD);
         int edge = RiverChannelForm.bowlDepthBlocks(0.5, halfWidth, maxDepth, 3, 5);
         int center = RiverChannelForm.bowlDepthBlocks(halfWidth, halfWidth, maxDepth, 4, 6);
+        assertEquals(1, edge, "wet rim must stay depth 1");
         assertTrue(edge < center, "edge=" + edge + " center=" + center);
+        for (int i = 0; i < 32; i++) {
+            assertEquals(
+                1,
+                RiverChannelForm.bowlDepthBlocks(0.5, halfWidth, maxDepth, i * 13, i * 17),
+                "rim must not deepen for any (x,z)"
+            );
+        }
     }
 
     @Test

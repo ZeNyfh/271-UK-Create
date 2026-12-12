@@ -1,11 +1,11 @@
-river_core|[0, 2] full=9cab5551a521 plan=8c3d46a29d34 biome=645c2dc271e3 block=8a0829f08328 air=146085 water=384 lava=0 fluidBound=174
+river_core|[0, 2] full=27eb4770a2f5 plan=ddd567ae6232 biome=645c2dc271e3 block=edd267ae6f63 air=146085 water=389 lava=0 fluidBound=175
 river_radius_edge|[2, 2] full=f3a4f86896c9 plan=48224fba0538 biome=e890447e6e97 block=25491237e904 air=145482 water=0 lava=0 fluidBound=0
 river_sentinel_255|[0, -6] full=c1d2aa616c13 plan=8b9ca1224eb8 biome=4d637a2b1811 block=d5538db1ab5d air=146606 water=128 lava=0 fluidBound=86
 river_missing_width|[1, -6] full=46ce2650843e plan=5960cbae73e1 biome=e890447e6e97 block=be73496e00e6 air=145808 water=0 lava=0 fluidBound=0
 river_missing_tile_fallback|[-2, -9] full=dfcd098fd68b plan=560c7f09e997 biome=0acfea5e0415 block=dd423291e377 air=147109 water=9 lava=49 fluidBound=42
 lake_core|[-8, 2] full=f3f8da0d3531 plan=ef117d67f32d biome=4eafafc2318a block=0f27e9f1fae5 air=146479 water=3072 lava=0 fluidBound=916
-lake_edge|[-6, 2] full=7b6ab17dab00 plan=008b1ad64109 biome=4eafafc2318a block=aaa7661ac310 air=147021 water=266 lava=0 fluidBound=147
-lake_artifact_corridor|[0, 7] full=4ec95273a58a plan=50e0a6fa9f7b biome=645c2dc271e3 block=ca2dac2c6a3f air=154037 water=384 lava=0 fluidBound=174
+lake_edge|[-6, 2] full=ac9b831e0cb7 plan=c59941003009 biome=4eafafc2318a block=32c15389f4aa air=147021 water=266 lava=0 fluidBound=147
+lake_artifact_corridor|[0, 7] full=60383cddc9bc plan=994af9580b71 biome=645c2dc271e3 block=79aa96a56558 air=154037 water=390 lava=0 fluidBound=176
 coast_transition|[10, -4] full=fed28af92c81 plan=7092f4db6df6 biome=984f4b8b782a block=f956040f47a0 air=146895 water=180 lava=0 fluidBound=79
 offshore_ocean|[12, -4] full=ac64408edbe1 plan=a14d508cccae biome=b8c41ad4d54b block=fd8717769332 air=147813 water=4944 lava=0 fluidBound=1374
 mountain_peak|[-12, -12] full=179f158bb247 plan=c0dcb024e652 biome=320dc155fe0d block=5aa95f9a3863 air=107427 water=27 lava=0 fluidBound=8

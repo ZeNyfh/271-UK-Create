@@ -9,6 +9,8 @@ package com.ukgeo.worldgen;
 final class RiverChannelForm {
     private static final double SHORE_DEPTH_SLOPE = 1.25;
     private static final int DEPTH_DITHER_SEED = 0xB01D7E57;
+    /** Sub-block edge-distance micro-jitter amplitude (~0.45–0.55 blocks). */
+    private static final double EDGE_JITTER_AMP = 0.5;
 
     private RiverChannelForm() {
     }
@@ -91,26 +93,35 @@ final class RiverChannelForm {
     }
 
     /**
-     * Integer channel depth with world-stable dithered rounding so iso-distance
-     * depth bands break into irregular edges instead of terraces.
+     * Integer channel depth with world-stable sub-block edge-distance jitter so
+     * iso-distance depth bands break into irregular edges without terrace steps.
+     * True wet-rim columns ({@code edgeDistance <= 0.5}) stay at depth 1.
      */
     static int bowlDepthBlocks(double edgeDistance, double halfWidth, int maxDepth, int x, int z) {
-        return applyDepthJitter(continuousBowlDepth(edgeDistance, halfWidth, maxDepth), maxDepth, x, z);
+        int capped = Math.max(1, maxDepth);
+        if (edgeDistance <= 0.0 || capped == 1) {
+            return 1;
+        }
+        // Wet rim: never deepen via positive edge jitter into depth 2.
+        if (edgeDistance <= 0.5) {
+            return 1;
+        }
+        double jitter = (unitHash01(x, z) - 0.5) * EDGE_JITTER_AMP;
+        double jitteredEdge = Math.max(0.0, edgeDistance + jitter);
+        return Math.clamp(
+            (int) Math.round(continuousBowlDepth(jitteredEdge, halfWidth, capped)),
+            1,
+            capped
+        );
     }
 
     /**
-     * World-stable dither: compare a hash of (x, z) against the fractional part of
-     * continuous depth so neighbouring cells on the same contour do not all round alike.
+     * Thin wrapper: round continuous depth. Contour-breaking lives in
+     * {@link #bowlDepthBlocks} via edge-distance micro-jitter (not fractional dither).
      */
     static int applyDepthJitter(double continuousDepth, int maxDepth, int x, int z) {
         int capped = Math.max(1, maxDepth);
-        double depth = Math.clamp(continuousDepth, 1.0, capped);
-        int floor = (int) Math.floor(depth);
-        double frac = depth - floor;
-        if (frac <= 1e-9 || floor >= capped) {
-            return Math.clamp(floor, 1, capped);
-        }
-        return unitHash01(x, z) < frac ? floor + 1 : Math.max(1, floor);
+        return Math.clamp((int) Math.round(Math.clamp(continuousDepth, 1.0, capped)), 1, capped);
     }
 
     private static double unitHash01(int x, int z) {
