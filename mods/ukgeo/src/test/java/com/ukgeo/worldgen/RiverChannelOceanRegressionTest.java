@@ -16,9 +16,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * WG3.7 (supersedes WG3.3 bed carving): where river raster overlaps represented ocean, river ∪ ocean
- * is one water body for the floor — ocean columns keep {@code waterFloorY} (no separate river trench).
- * Inland bowls, sea-level water-plane blending, and open ocean outside the overlap are preserved.
+ * Hard rule: river GIS over represented ocean / NODATA never generates a river channel or trench.
+ * Ocean columns keep {@code waterFloorY}; inland bowls and sea-level water-plane blending remain.
  */
 class RiverChannelOceanRegressionTest {
     private static final int SEA = 64;

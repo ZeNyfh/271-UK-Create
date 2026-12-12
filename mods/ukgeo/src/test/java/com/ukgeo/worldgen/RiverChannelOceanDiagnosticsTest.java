@@ -17,7 +17,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 /**
- * Opt-in real-data dump for river channels crossing represented ocean (WG3.3).
+ * Opt-in real-data dump for river GIS overlapping represented ocean (plain ocean floor).
  * Run with -Dukgeo.dumpRiverChannelOcean=<outDir> [-Dukgeo.riverOceanDataRoot=<dataset>]
  * [-Dukgeo.riverChannelSites=x:z,x:z] [-Dukgeo.riverChannelRadius=96].
  * -Dukgeo.scanEstuaries=<step> lists broad river rasters over represented ocean instead.

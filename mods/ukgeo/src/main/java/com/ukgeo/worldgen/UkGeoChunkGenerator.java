@@ -1042,7 +1042,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     }
 
     RiverShape computeSurfaceWaterShape(RuntimeData data, HeightTileWindow heightWindow, int x, int z, int originalSurfaceY, int minBuildY, int vegetationClass, WaterShapeCache cache) {
-        if (!hasHeightData(data, heightWindow, x, z, cache) && !mayCarryOceanChannel(data, heightWindow, x, z)) {
+        if (!hasHeightData(data, heightWindow, x, z, cache)) {
             logHeightBoundsSuppressed(x, z);
             return RiverShape.none(originalSurfaceY);
         }
@@ -1075,8 +1075,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         RiverShape shape;
 
         if (kind == CombinedWaterField.KIND_OCEAN) {
-            // River ∪ ocean is one water body: the seabed is always the marine floor.
-            // Ocean-channel masks remain for estuary beaches / connectivity, but never carve a second bed.
+            // Hard rule: never generate rivers on ocean / NODATA / represented-ocean cells.
             shape = RiverShape.none(originalSurfaceY);
             if (stats != null) {
                 stats.waterBranchOtherCount++;
@@ -1089,7 +1088,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             if (field.oceanMouthWeight(localIdx) > 0.0f || sampleDecimetresOrNodata(heightWindow, x, z) <= 0) {
                 bedY = Math.min(bedY, originalSurfaceY);
             }
-            bedY = mergeBedIntoOpenOcean(field, localIdx, bedY);
             shape = RiverShape.lakeBody(
                 bedY,
                 waterSurface,
@@ -1120,7 +1118,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             if (field.oceanMouthWeight(localIdx) > 0.0f || sampleDecimetresOrNodata(heightWindow, x, z) <= 0) {
                 cappedBed = Math.min(cappedBed, originalSurfaceY);
             }
-            cappedBed = mergeBedIntoOpenOcean(field, localIdx, cappedBed);
             if (cappedBed >= waterForResolve) {
                 shape = RiverShape.none(originalSurfaceY);
                 if (stats != null) {
@@ -1217,32 +1214,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         }
         debugWaterPlan(data, heightWindow, x, z, originalSurfaceY, minBuildY, vegetationClass, shape, cache);
         return shape;
-    }
-
-    /**
-     * Represented ocean (in-bounds NODATA or negative bathymetry) that a river reach overlaps.
-     * Still consulted so ocean∪river columns enter the combined water field for shoreline /
-     * mouth blending; WG3.7 no longer carves a separate river bed under those columns.
-     */
-    boolean mayCarryOceanChannel(RuntimeData data, HeightTileWindow heightWindow, int x, int z) {
-        if (data == null || !data.riverStationsEnabled) {
-            return false;
-        }
-        return CombinedWaterField.sampleHeightStateSafe(heightWindow, data, x, z).isRepresentedOcean()
-            && (riverReachIdAt(data, x, z) != 0 || riverLayerValue(data, x, z, null) > 0);
-    }
-
-    /**
-     * Where an inland river/lake bed's channel-edge seed is open (non-channel) ocean, keep the
-     * bed at or below the shallowest ocean floor there so the landward channel opens into the
-     * sea without a sill. Does not carve ocean columns (those stay on {@code waterFloorY}).
-     */
-    private int mergeBedIntoOpenOcean(CombinedWaterField field, int localIdx, int bed) {
-        if (!field.channelEdgeIsOcean(localIdx)) {
-            return bed;
-        }
-        int ramp = (int) Math.floor(Math.max(0.0, field.channelEdgeDistance(localIdx) - 1.0));
-        return Math.min(bed, seaLevelY - SHALLOW_WATER_DEPTH + ramp);
     }
 
     private boolean mayTouchCombinedWaterOrBank(RuntimeData data, int x, int z, WaterShapeCache cache) {
@@ -2641,10 +2612,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         private static final int OCEAN_DIST_CUTOFF = 15_000;
         private static final int SEED_DRY = 0;
         private static final int SEED_SHAPED_WATER = 1;
-        private static final int SEED_CHANNEL_EDGE = 2;
-        // Pass 3a covers chunk -9 .. chunk +24; lake distances there need lakes within RIVER_LAKE_BLEND_RADIUS.
-        private static final int LAKE_DIST_MIN = -9 - RIVER_LAKE_BLEND_RADIUS;
-        private static final int LAKE_DIST_SIZE = 16 + 2 * (9 + RIVER_LAKE_BLEND_RADIUS);
         private static final int SEED_ANY_WATER = 3;
         /** Beach inputs cover the chunk plus this border, matching the planner's surface grid. */
         static final int BEACH_BORDER = 4;
@@ -2675,15 +2642,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             final int[] colBestZ = new int[INNER_SIZE * INNER_SIZE];
             final int[] outDistSq = new int[INNER_SIZE * INNER_SIZE];
             final int[] outBestIdx = new int[INNER_SIZE * INNER_SIZE];
-            final boolean[] channelOuter = new boolean[OUTER_SIZE * OUTER_SIZE];
-            final byte[] edgeKindInner = new byte[INNER_SIZE * INNER_SIZE];
-            final int[] edgeDistSq = new int[INNER_SIZE * INNER_SIZE];
-            final int[] edgeBestIdx = new int[INNER_SIZE * INNER_SIZE];
-            final boolean[] lakeMask = new boolean[LAKE_DIST_SIZE * LAKE_DIST_SIZE];
-            final int[] lakeDistSq = new int[LAKE_DIST_SIZE * LAKE_DIST_SIZE];
-            final int[] edtLine = new int[LAKE_DIST_SIZE];
-            final int[] edtV = new int[LAKE_DIST_SIZE];
-            final double[] edtZ = new double[LAKE_DIST_SIZE + 1];
             final int[] satOcean = new int[SAT_SIZE * SAT_SIZE];
             final int[] satLake = new int[SAT_SIZE * SAT_SIZE];
             final int[] satRiver = new int[SAT_SIZE * SAT_SIZE];
@@ -2701,12 +2659,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         private final float[] shoreOrBankDist;
         private final float[] lakeMouthWeight;
         private final float[] oceanMouthWeight;
-        // River channel geometry, kept apart from water connectivity: ocean cells covered by the
-        // river raster, distance to the channel edge (dry land or non-channel ocean), and whether
-        // that nearest edge is open ocean. Null when the window holds no represented ocean.
-        private final boolean[] oceanChannel;
-        private final float[] channelEdgeDist;
-        private final boolean[] channelEdgeIsOcean;
         // Beach inputs on the chunk +/- BEACH_BORDER grid: distance to the nearest water cell of any
         // kind, that water body's class, surface elevation and size factor. Null when the window has no water.
         private final BeachGrid beach;
@@ -2723,9 +2675,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             float[] shoreOrBankDist,
             float[] lakeMouthWeight,
             float[] oceanMouthWeight,
-            boolean[] oceanChannel,
-            float[] channelEdgeDist,
-            boolean[] channelEdgeIsOcean,
             BeachGrid beach
         ) {
             this.chunkMinX = chunkMinX;
@@ -2736,9 +2685,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             this.shoreOrBankDist = shoreOrBankDist;
             this.lakeMouthWeight = lakeMouthWeight;
             this.oceanMouthWeight = oceanMouthWeight;
-            this.oceanChannel = oceanChannel;
-            this.channelEdgeDist = channelEdgeDist;
-            this.channelEdgeIsOcean = channelEdgeIsOcean;
             this.beach = beach;
         }
 
@@ -2774,16 +2720,14 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             return oceanMouthWeight[localIdx];
         }
 
+        /** Always false: rivers are never placed on ocean / NODATA cells. */
         boolean isOceanChannel(int localIdx) {
-            return oceanChannel != null && oceanChannel[localIdx];
+            return false;
         }
 
+        /** Bowl edge distance; equals the unified shore/bank distance. */
         float channelEdgeDistance(int localIdx) {
-            return channelEdgeDist != null ? channelEdgeDist[localIdx] : shoreOrBankDist[localIdx];
-        }
-
-        boolean channelEdgeIsOcean(int localIdx) {
-            return channelEdgeIsOcean != null && channelEdgeIsOcean[localIdx];
+            return shoreOrBankDist[localIdx];
         }
 
         static CombinedWaterField build(
@@ -2799,14 +2743,12 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             Scratch s = SCRATCH.get();
             byte[] kind70 = s.kindOuter;
             short[] water70 = s.waterOuter;
-            boolean[] channel70 = s.channelOuter;
             int minOuterX = chunkMinX - OUTER_HALO;
             int minOuterZ = chunkMinZ - OUTER_HALO;
 
             boolean hasAnyLake = false;
             boolean hasAnyRiver = false;
             boolean hasAnyOcean = false;
-            boolean hasAnyOceanChannel = false;
             boolean lakeCouldExist = generator.lakeSurface != null
                 && (chunkLakeWindow == null || hasAnyWetInLakeWindow(chunkLakeWindow, minOuterX, minOuterZ, OUTER_SIZE));
 
@@ -2823,17 +2765,12 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                     int idx = row + ox;
                     kind70[idx] = KIND_DRY;
                     water70[idx] = 0;
-                    channel70[idx] = false;
 
                     R16HeightTileLayer.HeightSampleState hState = sampleHeightStateSafe(heightWindow, data, wx, wz);
                     if (hState.isRepresentedOcean()) {
                         kind70[idx] = KIND_OCEAN;
                         water70[idx] = (short) generator.seaLevelY;
                         hasAnyOcean = true;
-                        if (isOceanChannelCell(generator, data, wx, wz, helperCache)) {
-                            channel70[idx] = true;
-                            hasAnyOceanChannel = true;
-                        }
                         continue;
                     }
                     if (hState != R16HeightTileLayer.HeightSampleState.VALID) {
@@ -2862,20 +2799,16 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                         }
                     }
 
-                    // WG3.8: non-emergent DEM (dm<=0, micro-heights that fail DryLandSeedPolicy, islets)
+                    // Non-emergent DEM (dm<=0, micro-heights that fail DryLandSeedPolicy, islets)
                     // is ocean unless an active river runs over it off the marine seabed (WG4.1: inland
-                    // tidal / lowland channels keep their bowl). Marine bathymetry stays ocean, and a
-                    // river there becomes an ocean channel. Emergent land never turns into ocean here.
+                    // tidal / lowland channels keep their bowl). Marine bathymetry stays plain ocean —
+                    // never a river channel. Emergent land never turns into ocean here.
                     boolean activeRiver = generator.hasActiveRiverEvidence(data, wx, wz, helperCache);
                     if (!generator.isEffectiveDryLand(heightWindow, data, wx, wz)
                         && (!activeRiver || generator.isMarineFloorAt(data, wx, wz))) {
                         kind70[idx] = KIND_OCEAN;
                         water70[idx] = (short) generator.seaLevelY;
                         hasAnyOcean = true;
-                        if (isOceanChannelCell(generator, data, wx, wz, helperCache)) {
-                            channel70[idx] = true;
-                            hasAnyOceanChannel = true;
-                        }
                         continue;
                     }
 
@@ -2896,7 +2829,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 }
             }
 
-            // Pass 2: Copy onto 64x64 inner window and bridge 1..3-block GIS gaps between rivers and lakes/ocean.
+            // Pass 2: Copy onto 64x64 inner window and bridge 1..3-block GIS gaps between rivers and lakes.
             byte[] kind64 = s.kindInner;
             short[] water64 = s.waterInner;
             float[] mouthW64 = s.mouthWeightInner;
@@ -2956,10 +2889,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                         }
                         continue;
                     }
-                    if (hasAnyRiver && (hasAnyLake || hasAnyOcean)) {
+                    if (hasAnyRiver && hasAnyLake) {
                         int minLakeD2 = INF_DIST_SQ;
                         int nearestLakeY = 0;
-                        int minOceanD2 = INF_DIST_SQ;
                         int minRiverD2 = INF_DIST_SQ;
                         int nearestRiverY = 0;
                         for (int dz = -GAP_BRIDGE_RADIUS; dz <= GAP_BRIDGE_RADIUS; dz++) {
@@ -2973,8 +2905,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                                 if (nk == KIND_LAKE && d2 < minLakeD2) {
                                     minLakeD2 = d2;
                                     nearestLakeY = water70[r70 + dx];
-                                } else if (nk == KIND_OCEAN && d2 < minOceanD2) {
-                                    minOceanD2 = d2;
                                 } else if (nk == KIND_RIVER && d2 < minRiverD2) {
                                     minRiverD2 = d2;
                                     nearestRiverY = water70[r70 + dx];
@@ -2999,25 +2929,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                                     }
                                 }
                             }
-                        } else if (minRiverD2 <= 9 && minOceanD2 <= 9) {
-                            double dO = Math.sqrt(minOceanD2);
-                            double dR = Math.sqrt(minRiverD2);
-                            if (dO + dR <= 4.5) {
-                                int wx = minInnerX + ix;
-                                int wz = minInnerZ + iz;
-                                if (sampleHeightStateSafe(heightWindow, data, wx, wz) == R16HeightTileLayer.HeightSampleState.VALID
-                                    && generator.riverReachIdAt(data, wx, wz) != 0) {
-                                    int surfY = generator.computeSurfaceY(data, heightWindow, wx, wz);
-                                    int maxRefWater = Math.max(generator.seaLevelY, nearestRiverY);
-                                    if (surfY <= maxRefWater + 3) {
-                                        kind64[i64] = KIND_BRIDGED_MOUTH;
-                                        water64[i64] = (short) generator.seaLevelY;
-                                        oceanW64[i64] = 1.0f;
-                                        hasAnyShapedWater = true;
-                                        continue;
-                                    }
-                                }
-                            }
                         }
                     }
                     kind64[i64] = KIND_DRY;
@@ -3029,7 +2940,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             // Pass 4d: beach inputs from Pass 2 water (before mouth/ocean level blending, which is
             // only provably chunk-independent nearer the chunk than beach seeds can lie).
             BeachGrid beach = hasAnyShapedWater || hasAnyOcean
-                ? computeBeachGrid(generator.seaLevelY, kind64, water64, channel70, minInnerX, minInnerZ, s)
+                ? computeBeachGrid(generator.seaLevelY, kind64, water64, minInnerX, minInnerZ, s)
                 : null;
 
             byte[] outKind = new byte[256];
@@ -3039,7 +2950,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             float[] outMouthWeight = new float[256];
             float[] outOceanWeight = new float[256];
 
-            if (!hasAnyShapedWater && !hasAnyOceanChannel) {
+            if (!hasAnyShapedWater) {
                 for (int lz = 0; lz < 16; lz++) {
                     int row64 = (INNER_HALO + lz) * INNER_SIZE;
                     for (int lx = 0; lx < 16; lx++) {
@@ -3058,39 +2969,25 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 }
                 return new CombinedWaterField(
                     chunkMinX, chunkMinZ, outKind, outWaterY, outNearestWetKind, outDist, outMouthWeight, outOceanWeight,
-                    null, null, null, beach
+                    beach
                 );
             }
 
             // Pass 3a: Resolve coherent water-surface elevation on wet river cells near lakes
             // across [chunkMinX - 9 .. chunkMinX + 24] (all cells reachable by chunk + 8-block bank Voronoi).
-            if (generator.lakeSurface != null && (hasAnyRiver || hasAnyOceanChannel)
+            if (generator.lakeSurface != null && hasAnyRiver
                 && (hasAnyLake || (chunkLakeWindow != null && hasAnyWetInLakeWindow(chunkLakeWindow, chunkMinX - 41, chunkMinZ - 41, 16 + 82)))) {
                 int rMin = INNER_HALO - 9;
                 int rMax = INNER_HALO + 15 + 9;
-                int[] lakeDistSq = hasAnyOceanChannel
-                    ? lakeDistanceField(generator, data, heightWindow, chunkLakeWindow, chunkMinX, chunkMinZ, s)
-                    : null;
                 for (int iz = rMin; iz <= rMax; iz++) {
                     int wz = minInnerZ + iz;
                     int row64 = iz * INNER_SIZE;
-                    int row70 = (iz + GAP_BRIDGE_RADIUS) * OUTER_SIZE + GAP_BRIDGE_RADIUS;
                     for (int ix = rMin; ix <= rMax; ix++) {
                         int i64 = row64 + ix;
-                        boolean oceanChannel = kind64[i64] == KIND_OCEAN && channel70[row70 + ix];
-                        if (kind64[i64] != KIND_RIVER && !oceanChannel) {
+                        if (kind64[i64] != KIND_RIVER) {
                             continue;
                         }
                         int wx = minInnerX + ix;
-                        if (oceanChannel) {
-                            // Ocean-channel cells only take the lake-mouth depth weight; their surface stays at sea level.
-                            int li = lakeDistSq == null ? -1
-                                : (wz - chunkMinZ - LAKE_DIST_MIN) * LAKE_DIST_SIZE + (wx - chunkMinX - LAKE_DIST_MIN);
-                            mouthW64[i64] = li >= 0 && !s.lakeMask[li]
-                                ? mouthWeightFromLakeDistSq(lakeDistSq[li])
-                                : lakeMouthWeightOnly(generator, data, heightWindow, chunkLakeWindow, wx, wz);
-                            continue;
-                        }
                         resolveRiverMouthWaterAndWeight(
                             generator, data, heightWindow, chunkLakeWindow, wx, wz, water64[i64], water64, mouthW64, i64
                         );
@@ -3133,49 +3030,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 }
             }
 
-            // Pass 4c: River-only channel-edge distance for inland KIND_RIVER / lake bowls.
-            // Ocean-channel cells remap to KIND_RIVER so landward bowls do not shoal at the coast;
-            // WG3.7 no longer carves those ocean columns — their floor stays open-ocean waterFloorY.
-            boolean[] outOceanChannel = null;
-            float[] outEdgeDist = null;
-            boolean[] outEdgeIsOcean = null;
-            if (hasAnyOcean) {
-                byte[] edgeKind64 = s.edgeKindInner;
-                for (int iz = 0; iz < INNER_SIZE; iz++) {
-                    int row64 = iz * INNER_SIZE;
-                    int row70 = (iz + GAP_BRIDGE_RADIUS) * OUTER_SIZE + GAP_BRIDGE_RADIUS;
-                    for (int ix = 0; ix < INNER_SIZE; ix++) {
-                        byte k = kind64[row64 + ix];
-                        edgeKind64[row64 + ix] = k == KIND_OCEAN && channel70[row70 + ix] ? KIND_RIVER : k;
-                    }
-                }
-                if (hasInnerChannelWater(edgeKind64)) {
-                    int[] edgeDistSq = s.edgeDistSq;
-                    int[] edgeBestIdx = s.edgeBestIdx;
-                    computeExactVoronoiEdt(edgeKind64, SEED_CHANNEL_EDGE, minInnerX, minInnerZ, s, edgeDistSq, edgeBestIdx);
-                    outOceanChannel = new boolean[256];
-                    outEdgeDist = new float[256];
-                    outEdgeIsOcean = new boolean[256];
-                    for (int lz = 0; lz < 16; lz++) {
-                        int row64 = (INNER_HALO + lz) * INNER_SIZE;
-                        for (int lx = 0; lx < 16; lx++) {
-                            int outIdx = lz * 16 + lx;
-                            int i64 = row64 + INNER_HALO + lx;
-                            byte ek = edgeKind64[i64];
-                            if (ek == KIND_DRY || ek == KIND_OCEAN) {
-                                outEdgeDist[outIdx] = outDist[outIdx];
-                                continue;
-                            }
-                            outOceanChannel[outIdx] = kind64[i64] == KIND_OCEAN;
-                            int d2 = edgeDistSq[i64];
-                            outEdgeDist[outIdx] = (float) Math.min(INNER_HALO, Math.sqrt(Math.min(d2, INNER_HALO * INNER_HALO)));
-                            int seed = edgeBestIdx[i64];
-                            outEdgeIsOcean[outIdx] = seed >= 0 && edgeKind64[seed] == KIND_OCEAN;
-                        }
-                    }
-                }
-            }
-
             // Pass 4b: Exact 2D Voronoi EDT to shaped surface water (Mask C: KIND_LAKE, KIND_RIVER, KIND_BRIDGED_MOUTH;
             // excludes KIND_OCEAN so dry coastal cliffs and normal beaches remain owned by shoreSurfaceY).
             if (hasAnyDry) {
@@ -3204,7 +3058,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
 
             return new CombinedWaterField(
                 chunkMinX, chunkMinZ, outKind, outWaterY, outNearestWetKind, outDist, outMouthWeight, outOceanWeight,
-                outOceanChannel, outEdgeDist, outEdgeIsOcean, beach
+                beach
             );
         }
 
@@ -3212,7 +3066,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             int seaLevelY,
             byte[] kind64,
             short[] water64,
-            boolean[] channel70,
             int minInnerX,
             int minInnerZ,
             Scratch s
@@ -3282,8 +3135,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                     byte b;
                     double scale;
                     if (k == KIND_OCEAN) {
-                        boolean channel = channel70[(sz + GAP_BRIDGE_RADIUS) * OUTER_SIZE + sx + GAP_BRIDGE_RADIUS];
-                        b = channel || river >= BEACH_ESTUARY_CELLS ? ShoreBeach.BODY_ESTUARY : ShoreBeach.BODY_OPEN_COAST;
+                        b = river >= BEACH_ESTUARY_CELLS ? ShoreBeach.BODY_ESTUARY : ShoreBeach.BODY_OPEN_COAST;
                         scale = (total - 40) / 100.0;
                     } else if (ocean >= BEACH_ESTUARY_CELLS) {
                         b = ShoreBeach.BODY_ESTUARY;
@@ -3367,22 +3219,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
 
         private static int boxSum(int[] sat, int x0, int z0, int x1, int z1) {
             return sat[z1 * SAT_SIZE + x1] - sat[z0 * SAT_SIZE + x1] - sat[z1 * SAT_SIZE + x0] + sat[z0 * SAT_SIZE + x0];
-        }
-
-        private static boolean isOceanChannelCell(
-            UkGeoChunkGenerator generator,
-            RuntimeData data,
-            int wx,
-            int wz,
-            WaterShapeCache helperCache
-        ) {
-            if (data == null || !data.riverStationsEnabled) {
-                return false;
-            }
-            // Reach ID present: full wet-cell logic (incl. widen). Raster-only: exact positive cells only.
-            return generator.riverReachIdAt(data, wx, wz) != 0
-                ? isBaseWetRiverCell(generator, data, wx, wz, helperCache)
-                : generator.riverLayerValue(data, wx, wz, null) > 0;
         }
 
         private static void blendOceanConnectedWaterToSeaLevel(
@@ -3577,205 +3413,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             return d.blocks() <= hw;
         }
 
-        /**
-         * Exact squared distance to the nearest wet lake cell with valid height, over chunk
-         * LAKE_DIST_MIN .. chunk + 15 - LAKE_DIST_MIN; null when the lake window does not cover it.
-         */
-        private static int[] lakeDistanceField(
-            UkGeoChunkGenerator generator,
-            RuntimeData data,
-            HeightTileWindow heightWindow,
-            ChunkLakeWindow chunkLakeWindow,
-            int chunkMinX,
-            int chunkMinZ,
-            Scratch s
-        ) {
-            int minX = chunkMinX + LAKE_DIST_MIN;
-            int minZ = chunkMinZ + LAKE_DIST_MIN;
-            int n = LAKE_DIST_SIZE;
-            if (chunkLakeWindow == null || !chunkLakeWindow.covers(chunkMinX + 8, chunkMinZ + 8, 8 - LAKE_DIST_MIN)) {
-                return null;
-            }
-            boolean[] mask = s.lakeMask;
-            int[] d2 = s.lakeDistSq;
-            int cb = chunkLakeWindow.cellBlocks;
-            int ox = chunkLakeWindow.originX;
-            int oz = chunkLakeWindow.originZ;
-            for (int z = 0; z < n; z++) {
-                int wz = minZ + z;
-                int cz = Math.floorDiv(wz - oz, cb);
-                int cellRow = (wz - oz - cz * cb) * cb;
-                int row = z * n;
-                int x = 0;
-                while (x < n) {
-                    int wx = minX + x;
-                    int cx = Math.floorDiv(wx - ox, cb);
-                    int lx = wx - ox - cx * cb;
-                    int span = Math.min(cb - lx, n - x);
-                    LakeSurface.ShoreCell cell = chunkLakeWindow.cell(cx, cz);
-                    if (cell.isDry()) {
-                        java.util.Arrays.fill(mask, row + x, row + x + span, false);
-                        java.util.Arrays.fill(d2, row + x, row + x + span, INF_DIST_SQ);
-                    } else {
-                        boolean uniform = cell.isUniformWet();
-                        for (int j = 0; j < span; j++) {
-                            boolean wet = (uniform || cell.isWet(cellRow + lx + j))
-                                && sampleDecimetresSafe(heightWindow, data, wx + j, wz) != R16HeightTileLayer.NODATA;
-                            mask[row + x + j] = wet;
-                            d2[row + x + j] = wet ? 0 : INF_DIST_SQ;
-                        }
-                    }
-                    x += span;
-                }
-            }
-            for (int x = 0; x < n; x++) {
-                squaredDistance1d(d2, x, n, n, s);
-            }
-            for (int z = 0; z < n; z++) {
-                squaredDistance1d(d2, z * n, 1, n, s);
-            }
-            return d2;
-        }
-
-        private static boolean hasInnerChannelWater(byte[] edgeKind64) {
-            for (int lz = 0; lz < 16; lz++) {
-                int row64 = (INNER_HALO + lz) * INNER_SIZE + INNER_HALO;
-                for (int lx = 0; lx < 16; lx++) {
-                    byte ek = edgeKind64[row64 + lx];
-                    if (ek != KIND_DRY && ek != KIND_OCEAN) {
-                        return true;
-                    }
-                }
-            }
-            return false;
-        }
-
-        /** Felzenszwalb lower-envelope pass over one row or column of squared distances, in place. */
-        private static void squaredDistance1d(int[] f, int start, int stride, int n, Scratch s) {
-            int[] line = s.edtLine;
-            int[] v = s.edtV;
-            double[] zb = s.edtZ;
-            for (int i = 0; i < n; i++) {
-                line[i] = f[start + i * stride];
-            }
-            int k = -1;
-            for (int q = 0; q < n; q++) {
-                if (line[q] >= INF_DIST_SQ) {
-                    continue;
-                }
-                double sq = 0.0;
-                while (k >= 0) {
-                    int p = v[k];
-                    sq = ((line[q] + (double) q * q) - (line[p] + (double) p * p)) / (2.0 * (q - p));
-                    if (sq > zb[k]) {
-                        break;
-                    }
-                    k--;
-                }
-                k++;
-                v[k] = q;
-                zb[k] = k == 0 ? Double.NEGATIVE_INFINITY : sq;
-                zb[k + 1] = Double.POSITIVE_INFINITY;
-            }
-            if (k < 0) {
-                return;
-            }
-            int j = 0;
-            for (int q = 0; q < n; q++) {
-                while (zb[j + 1] < q) {
-                    j++;
-                }
-                int p = v[j];
-                long dq = q - p;
-                f[start + q * stride] = (int) Math.min(INF_DIST_SQ, dq * dq + line[p]);
-            }
-        }
-
-        private static float mouthWeightFromLakeDistSq(int distSq) {
-            int radius = RIVER_LAKE_BLEND_RADIUS;
-            if (distSq > radius * radius) {
-                return 0.0f;
-            }
-            double effRadius = Math.max(1.0, radius - 1.0);
-            return (float) RiverLakeTransition.mouthWeight(Math.max(0.0, Math.sqrt(distSq) - 1.0), effRadius);
-        }
-
-        /**
-         * The mouth weight {@link #resolveRiverMouthWaterAndWeight} would give: it depends only on the
-         * nearest wet lake cell, so lake levels are never looked up and whole lake-window cells are pruned.
-         */
-        private static float lakeMouthWeightOnly(
-            UkGeoChunkGenerator generator,
-            RuntimeData data,
-            HeightTileWindow heightWindow,
-            ChunkLakeWindow chunkLakeWindow,
-            int wx,
-            int wz
-        ) {
-            int radius = RIVER_LAKE_BLEND_RADIUS;
-            int radiusSq = radius * radius;
-            double bestD1Sq = Double.POSITIVE_INFINITY;
-            if (chunkLakeWindow != null && chunkLakeWindow.covers(wx, wz, radius)) {
-                int cb = chunkLakeWindow.cellBlocks;
-                int ccx = Math.floorDiv(wx - chunkLakeWindow.originX, cb);
-                int ccz = Math.floorDiv(wz - chunkLakeWindow.originZ, cb);
-                int maxRing = radius / cb + 1;
-                for (int ring = 0; ring <= maxRing; ring++) {
-                    // Cells in this ring are at least (ring - 1) whole cells away from (wx, wz).
-                    int gap = Math.max(0, ring - 1) * cb;
-                    if ((double) gap * gap >= bestD1Sq) {
-                        break;
-                    }
-                    for (int cz = ccz - ring; cz <= ccz + ring; cz++) {
-                        boolean edgeRow = cz == ccz - ring || cz == ccz + ring;
-                        for (int cx = ccx - ring; cx <= ccx + ring; cx += edgeRow || ring == 0 ? 1 : 2 * ring) {
-                            int cellMinX = chunkLakeWindow.originX + cx * cb;
-                            int cellMinZ = chunkLakeWindow.originZ + cz * cb;
-                            int clampX = Math.clamp(wx, cellMinX, cellMinX + cb - 1);
-                            int clampZ = Math.clamp(wz, cellMinZ, cellMinZ + cb - 1);
-                            int minCellD2 = (wx - clampX) * (wx - clampX) + (wz - clampZ) * (wz - clampZ);
-                            if (minCellD2 > radiusSq || minCellD2 >= bestD1Sq) {
-                                continue;
-                            }
-                            LakeSurface.ShoreCell cell = chunkLakeWindow.cell(cx, cz);
-                            if (cell.isDry()) {
-                                continue;
-                            }
-                            for (int lz = 0; lz < cb; lz++) {
-                                int pz = cellMinZ + lz;
-                                int dz = pz - wz;
-                                for (int lx = 0; lx < cb; lx++) {
-                                    if (!cell.isUniformWet() && !cell.isWet(lz * cb + lx)) {
-                                        continue;
-                                    }
-                                    int px = cellMinX + lx;
-                                    int dx = px - wx;
-                                    int d2 = dx * dx + dz * dz;
-                                    if (d2 == 0 || d2 > radiusSq || d2 >= bestD1Sq) {
-                                        continue;
-                                    }
-                                    if (sampleDecimetresSafe(heightWindow, data, px, pz) == R16HeightTileLayer.NODATA) {
-                                        continue;
-                                    }
-                                    bestD1Sq = d2;
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                LakeDistance nearest = generator.nearestEffectiveLake(data, heightWindow, wx, wz, radius, null);
-                if (nearest.found()) {
-                    bestD1Sq = nearest.blocks() * nearest.blocks();
-                }
-            }
-            if (bestD1Sq == Double.POSITIVE_INFINITY) {
-                return 0.0f;
-            }
-            double effRadius = Math.max(1.0, radius - 1.0);
-            return (float) RiverLakeTransition.mouthWeight(Math.max(0.0, Math.sqrt(bestD1Sq) - 1.0), effRadius);
-        }
-
         private static void resolveRiverMouthWaterAndWeight(
             UkGeoChunkGenerator generator,
             RuntimeData data,
@@ -3891,9 +3528,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         private static boolean isEdtSeed(byte kind, int seedMode) {
             if (seedMode == SEED_DRY) {
                 return kind == KIND_DRY;
-            }
-            if (seedMode == SEED_CHANNEL_EDGE) {
-                return kind == KIND_DRY || kind == KIND_OCEAN;
             }
             if (seedMode == SEED_ANY_WATER) {
                 return kind != KIND_DRY;
@@ -5000,8 +4634,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
 
             // Share water geometry with full generation; independent LOD lake/river
             // approximations can reintroduce raised planes and square shore corners.
-            if ((hasHeight && (vegetationClass == VEGETATION_FRESHWATER || riverReachIdAt(runtime, x, z) != 0))
-                || (!hasHeight && mayCarryOceanChannel(runtime, null, x, z))) {
+            if (hasHeight && (vegetationClass == VEGETATION_FRESHWATER || riverReachIdAt(runtime, x, z) != 0)) {
                 RiverShape shape = computeSurfaceWaterShape(runtime, null, x, z, surface, minY, vegetationClass);
                 riverWater = shape.hasWater();
                 waterSurfaceY = shape.waterSurfaceY();
@@ -7562,7 +7195,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 int surface = surfaceY(worldX, worldZ);
                 boolean hasHeightData = hasHeightData(runtime, null, worldX, worldZ);
                 int vegetationClass = hasHeightData ? sampleVegetationClass(runtime, worldX, worldZ) : 0;
-                RiverShape river = hasHeightData || mayCarryOceanChannel(runtime, null, worldX, worldZ)
+                RiverShape river = hasHeightData
                     ? computeSurfaceWaterShape(runtime, null, worldX, worldZ, surface, minBuildY, vegetationClass)
                     : RiverShape.none(surface);
                 removeDelegateCaveFluids(chunk, cursor, localX, localZ, river.terrainSurfaceY(), true, river, surface, seaLevelY);
@@ -8393,7 +8026,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 RuntimeData runtime = data();
                 boolean hasHeightData = runtime != null && hasHeightData(runtime, null, worldX, worldZ);
                 int vegetationClass = hasHeightData ? sampleVegetationClass(runtime, worldX, worldZ) : 0;
-                RiverShape river = hasHeightData || (runtime != null && mayCarryOceanChannel(runtime, null, worldX, worldZ))
+                RiverShape river = hasHeightData
                     ? computeSurfaceWaterShape(runtime, null, worldX, worldZ, top, minBuildY, vegetationClass)
                     : RiverShape.none(top);
                 if (river.hasWater()) {
@@ -11312,7 +10945,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         int surface = surfaceY(x, z);
         boolean hasHeightData = runtime != null && hasHeightData(runtime, null, x, z);
         int vegetation = hasHeightData ? sampleVegetationClass(runtime, x, z) : 0;
-        RiverShape river = hasHeightData || (runtime != null && mayCarryOceanChannel(runtime, null, x, z))
+        RiverShape river = hasHeightData
             ? computeSurfaceWaterShape(runtime, null, x, z, surface, minBuildY, vegetation)
             : RiverShape.none(surface);
         BlockState surfaceRock = hasHeightData ? sampleSurfaceRock(runtime, x, z, surface) : defaultBaseRock(surface);

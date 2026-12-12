@@ -388,9 +388,9 @@ class RiverOceanNodataRegressionTest {
     }
 
     @Test
-    void marineDtmUnderRiverKeepsPlainSeabedWithoutTrench() throws Exception {
-        // Non-emergent estuary flats with real marine DTM: ocean∪river stays KIND_OCEAN on the
-        // bathymetry floor with no second trench; inland river bowls and sea-level water remain.
+    void marineDtmUnderRiverStaysPlainOceanWithoutChannel() throws Exception {
+        // Hard rule: marine DTM + river GIS is plain ocean — no oceanChannel flag, no river carve.
+        // Inland river bowls and sea-level water planes remain unchanged.
         SyntheticGrid g = new SyntheticGrid(0, 0, 128, 128, 64, 4);
         g.fillHeightMetres(20.0);
         for (int z = 48; z < 128; z++) {
@@ -407,16 +407,18 @@ class RiverOceanNodataRegressionTest {
 
         Col far = h.col(64, 100);
         assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, far.fieldKind, "marine DTM + river stays ocean");
-        assertTrue(far.oceanChannel, "river over marine DTM is still flagged as ocean channel");
+        assertFalse(far.oceanChannel, "ocean∪river GIS must not flag an ocean channel");
+        assertFalse(far.rs.oceanChannel(), "RiverShape.oceanChannel stays false on ocean");
         assertTrue(far.shoreDist >= 16.0f, "wide-estuary site must be far from dry land, got " + far.shoreDist);
-        assertEquals(floor, far.origTop, "ocean channel original surface is the bathymetry floor");
+        assertEquals(floor, far.origTop, "original surface is the bathymetry floor");
         assertEquals(floor, far.terrainTop, "ocean∪river keeps plain seabed, no trench");
         assertEquals(64, far.plannedWaterY);
+        assertFalse(far.rs.hasWater() && far.terrainTop < far.origTop, "no river trench on marine floor");
 
         Col offChannel = h.col(40, 100);
         assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, offChannel.fieldKind);
         assertFalse(offChannel.oceanChannel);
-        assertEquals(floor, offChannel.terrainTop, "seabed outside the channel is untouched");
+        assertEquals(floor, offChannel.terrainTop, "seabed outside the river raster is untouched");
 
         int inlandDepth = assertEmergentInlandRiver(h);
         assertTrue(inlandDepth >= 2, "inland river bowl still present, depth=" + inlandDepth);
@@ -425,7 +427,8 @@ class RiverOceanNodataRegressionTest {
             Col c = h.col(64, z);
             assertEquals(64, c.plannedWaterY, "continuous water from river into estuary at z=" + z);
             if (c.fieldKind == UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN) {
-                assertMouthBlendsIntoSeabed(c, "estuary channel at z=" + z);
+                assertFalse(c.oceanChannel, "no ocean channel at z=" + z);
+                assertMouthBlendsIntoSeabed(c, "estuary ocean at z=" + z);
             } else {
                 assertTrue(c.terrainTop <= 62, "inland river bowl at z=" + z + ", top=" + c.terrainTop);
             }
@@ -590,7 +593,7 @@ class RiverOceanNodataRegressionTest {
     }
 
     /**
-     * WG4.2 river over ocean: KIND_OCEAN / ocean-channel columns must not deepen the seabed
+     * Ocean / NODATA columns must not deepen the seabed
      * ({@code terrainTop == origTop} after {@code RiverShape.none}).
      */
     static void assertMouthBlendsIntoSeabed(Col c, String message) {
