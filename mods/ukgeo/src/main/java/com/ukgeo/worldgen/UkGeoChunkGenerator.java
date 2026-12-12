@@ -8335,14 +8335,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         }
     }
 
-    /**
-     * Open-ocean seabed mouth path only — never planned rivers/lakes, even when their
-     * water surface sits at sea level (common for lowland/tidal channels).
-     */
-    static boolean isOpenOceanSeabedColumn(boolean hasRiverWater, int plannedWater, int seaLevel) {
-        return plannedWater == seaLevel && !hasRiverWater;
-    }
-
     private void applyNoiseCaves(
         WorldGenRegion level,
         long seed,
@@ -8669,18 +8661,10 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             if (plannedWater != Integer.MIN_VALUE) {
                 int floorY = col.terrainTop();
                 columnSurfaceTop[i] = floorY;
-                boolean isSubmergedSea = isOpenOceanSeabedColumn(
-                    col.river().hasWater(), plannedWater, planSeaLevel);
-                if (isSubmergedSea && floorY < planSeaLevel) {
-                    // Allow flooded sea-level caves (targetState == WATER) to join the ocean through the seabed,
-                    // while keeping the 6-block seabed intact over any dry/lava cavern.
-                    maxColY = Math.min(maxCaveY, floorY);
-                    columnOceanFloorGuardY[i] = floorY - WATERBED_PROTECTION_DEPTH;
-                } else {
-                    // Authoritative UKGeo river/lake protection: keep at least 6 solid blocks below the waterbed floor.
-                    maxColY = Math.min(maxCaveY, floorY - WATERBED_PROTECTION_DEPTH);
-                    columnOceanFloorGuardY[i] = Integer.MAX_VALUE;
-                }
+                // Ocean, river, and lake beds all keep a solid 6-block roof — never open cheese-cave
+                // mouths through the waterbed (which produced ring/target patterns on the seabed).
+                maxColY = Math.min(maxCaveY, floorY - WATERBED_PROTECTION_DEPTH);
+                columnOceanFloorGuardY[i] = Integer.MAX_VALUE;
                 columnDryGuardY[i] = Integer.MAX_VALUE;
                 columnSteep[i] = false;
             } else {

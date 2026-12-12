@@ -132,11 +132,17 @@ class CoastalCaveAquiferRegressionTest {
             );
         }
         for (int lx = 5; lx <= 12; lx++) {
-            assertEquals(
-                Blocks.WATER.defaultBlockState(),
-                s2.ukChunk.getBlockState(pos.set(lx, 59, 4)),
-                "No floating 6-block stone slab allowed across submerged cliff cave mouth at lx=" + lx
-            );
+            ChunkTerrainPlanner.ColumnPlan col = s2.plan.columns()[(4 << 4) + lx];
+            int plannedW = ChunkTerrainPlanner.plannedWaterSurfaceY(col, SEA_LEVEL_Y);
+            assertTrue(plannedW != Integer.MIN_VALUE, "Expected planned ocean water at lx=" + lx);
+            int bedTop = col.terrainTop();
+            for (int y = bedTop - 6 + 1; y <= bedTop; y++) {
+                BlockState bed = s2.ukChunk.getBlockState(pos.set(lx, y, 4));
+                assertFalse(
+                    bed.isAir() || bed.is(Blocks.WATER) || bed.is(Blocks.LAVA),
+                    "Ocean seabed protection band must stay solid at lx=" + lx + ", y=" + y
+                );
+            }
         }
         assertTrue(s2.aquiferAgreementRatio >= 0.99, "Scenario 2 steep cliff aquifer agreement too low: " + s2.aquiferAgreementRatio);
 
@@ -186,7 +192,7 @@ class CoastalCaveAquiferRegressionTest {
         assertTrue(dryHighCaveAir >= 10, "Expected natural dry cave opening above sea level in cliff, got " + dryHighCaveAir);
 
         // -----------------------------------------------------------------------------------------
-        // 5. Cave opening below sea level into the submerged ocean (chunk [1, -8], localZ=4, floorY ~ 59..49 < 64)
+        // 5. Submerged ocean bed stays solid under noise caves (chunk [1, -8], localZ=4, floorY < 64)
         // -----------------------------------------------------------------------------------------
         Path submergedMouthDs = buildDataset(
             temp.resolve("c5_submerged_ocean_cave"),
@@ -194,25 +200,28 @@ class CoastalCaveAquiferRegressionTest {
             null, null
         );
         ScenarioResult s5 = evaluateScenario(
-            "5_cave_opening_below_sea_level_into_ocean", submergedMouthDs, new ChunkPos(1, -8), 4, 52, 28, 66, owHolder, rs, router, diag
+            "5_submerged_ocean_bed_stays_solid", submergedMouthDs, new ChunkPos(1, -8), 4, 52, 28, 66, owHolder, rs, router, diag
         );
-        assertCoastalWaterCoherence("5_cave_opening_below_sea_level_into_ocean", s5);
-        // Entire chunk [1, -8] at z=4 is submerged ocean (floorY < 64), and the cave at Y=46..59 opens directly through the seabed
+        assertCoastalWaterCoherence("5_submerged_ocean_bed_stays_solid", s5);
+        // Entire chunk [1, -8] at z=4 is submerged ocean (floorY < 64); cheese caves must not punch through the seabed.
         for (int lx = 1; lx <= 12; lx++) {
-            int plannedFloorY = s5.plan.columns()[(4 << 4) + lx].terrainTop();
+            ChunkTerrainPlanner.ColumnPlan col = s5.plan.columns()[(4 << 4) + lx];
+            int plannedFloorY = col.terrainTop();
             assertTrue(plannedFloorY < SEA_LEVEL_Y, "Expected submerged seabed floorY < 64 at lx=" + lx + ", got " + plannedFloorY);
+            for (int y = plannedFloorY - 6 + 1; y <= plannedFloorY; y++) {
+                BlockState bed = s5.ukChunk.getBlockState(pos.set(lx, y, 4));
+                assertFalse(
+                    bed.isAir() || bed.is(Blocks.WATER) || bed.is(Blocks.LAVA),
+                    "Ocean seabed must stay solid at lx=" + lx + ", y=" + y + ", floorY=" + plannedFloorY
+                );
+            }
             assertEquals(
                 Blocks.WATER.defaultBlockState(),
-                s5.ukChunk.getBlockState(pos.set(lx, plannedFloorY, 4)),
-                "Flooded cave opening below sea level must breach submerged ocean floor cleanly at lx=" + lx + ", floorY=" + plannedFloorY
-            );
-            assertEquals(
-                Blocks.WATER.defaultBlockState(),
-                s5.ukChunk.getBlockState(pos.set(lx, 50, 4)),
-                "Submerged ocean cave interior at Y=50 must connect continuously with ocean water at lx=" + lx
+                s5.ukChunk.getBlockState(pos.set(lx, plannedFloorY + 1, 4)),
+                "Continuous ocean water must sit above solid seabed at lx=" + lx
             );
         }
-        assertEquals(1.0, s5.aquiferAgreementRatio, 1e-6, "Expected 100% vanilla aquifer agreement in submerged ocean opening");
+        assertTrue(s5.aquiferAgreementRatio >= 0.96, "Scenario 5 aquifer agreement too low: " + s5.aquiferAgreementRatio);
 
         // -----------------------------------------------------------------------------------------
         // 6. Underground flooded cavern near the coastline
@@ -647,20 +656,6 @@ class CoastalCaveAquiferRegressionTest {
     }
 
     @Test
-    void openOceanSeabedClassificationNeverTreatsRiverOrLakeAsOcean() {
-        // Sea-level open ocean (no river water) may use the seabed mouth path.
-        assertTrue(UkGeoChunkGenerator.isOpenOceanSeabedColumn(false, SEA_LEVEL_Y, SEA_LEVEL_Y));
-        // Planned river/lake water at sea level must keep the waterbed roof.
-        assertFalse(UkGeoChunkGenerator.isOpenOceanSeabedColumn(true, SEA_LEVEL_Y, SEA_LEVEL_Y));
-        // Inland river above sea level is never open ocean.
-        assertFalse(UkGeoChunkGenerator.isOpenOceanSeabedColumn(true, SEA_LEVEL_Y + 2, SEA_LEVEL_Y));
-        // Dry land / no planned water.
-        assertFalse(UkGeoChunkGenerator.isOpenOceanSeabedColumn(false, Integer.MIN_VALUE, SEA_LEVEL_Y));
-        // Emergent dry column with no planned water plane.
-        assertFalse(UkGeoChunkGenerator.isOpenOceanSeabedColumn(false, SEA_LEVEL_Y - 1, SEA_LEVEL_Y));
-    }
-
-    @Test
     void seaLevelLowlandRiverBedStaysSolidThroughCaveCarving() throws Exception {
         Holder<NoiseGeneratorSettings> owHolder = VanillaCaveSampler.BuiltInWorldgenLookup.noiseSettingsRegistry()
             .getOrThrow(NoiseGeneratorSettings.OVERWORLD);
@@ -702,10 +697,6 @@ class CoastalCaveAquiferRegressionTest {
                 wetCols++;
                 int plannedW = ChunkTerrainPlanner.plannedWaterSurfaceY(col, SEA_LEVEL_Y);
                 assertEquals(SEA_LEVEL_Y, plannedW, "Expected sea-level river water plane");
-                assertFalse(
-                    UkGeoChunkGenerator.isOpenOceanSeabedColumn(true, plannedW, SEA_LEVEL_Y),
-                    "Wet river must not classify as open-ocean seabed"
-                );
                 int bedTop = col.terrainTop();
                 for (int y = bedTop - 6 + 1; y <= bedTop; y++) {
                     BlockState st = chunk.getBlockState(pos.set(lx, y, lz));
@@ -737,19 +728,15 @@ class CoastalCaveAquiferRegressionTest {
                 int plannedW = ChunkTerrainPlanner.plannedWaterSurfaceY(col, SEA_LEVEL_Y);
 
                 if (plannedW != Integer.MIN_VALUE) {
-                    // Find solid floor (<= terrainTop on submerged sea cave openings, == terrainTop on rivers/lakes)
-                    boolean isSubmergedSea = UkGeoChunkGenerator.isOpenOceanSeabedColumn(
-                        col.river().hasWater(), plannedW, SEA_LEVEL_Y);
-                    if (!isSubmergedSea) {
-                        int bedTop = col.terrainTop();
-                        int protectFrom = bedTop - 6 + 1; // WATERBED_PROTECTION_DEPTH
-                        for (int y = protectFrom; y <= bedTop; y++) {
-                            BlockState bed = chunk.getBlockState(pos.set(lx, y, lz));
-                            assertFalse(
-                                bed.isAir() || bed.is(Blocks.WATER) || bed.is(Blocks.LAVA),
-                                label + ": River/lake bed must stay solid at (" + lx + "," + y + "," + lz + ")"
-                            );
-                        }
+                    // Ocean/river/lake beds all keep a solid 6-block waterbed roof (no cheese mouths through the bed).
+                    int bedTop = col.terrainTop();
+                    int protectFrom = bedTop - 6 + 1; // WATERBED_PROTECTION_DEPTH
+                    for (int y = protectFrom; y <= bedTop; y++) {
+                        BlockState bed = chunk.getBlockState(pos.set(lx, y, lz));
+                        assertFalse(
+                            bed.isAir() || bed.is(Blocks.WATER) || bed.is(Blocks.LAVA),
+                            label + ": Water bed must stay solid at (" + lx + "," + y + "," + lz + ")"
+                        );
                     }
                     int solidFloor = -128;
                     for (int y = col.terrainTop(); y >= -127; y--) {
