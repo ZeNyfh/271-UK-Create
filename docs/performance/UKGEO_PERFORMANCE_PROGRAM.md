@@ -1588,7 +1588,7 @@ Focused: `RiverChannelOcean*`, `RiverOceanNodata*`, `Beach*`, `ShoreBeach*`, `Ri
 ## 9n. WG4 revert — Remove EMODnet Bathymetry Integration
 
 **Implementation:** `Implemented` | **AI verification:** `Passing` | **Human verification:** `Pending`  
-**Commit:** `PENDING` — `revert(ukgeo): remove EMODnet bathymetry integration`
+**Commit:** `5e366f0475` — `revert(ukgeo): remove EMODnet bathymetry integration`
 
 ### Why
 
@@ -1927,7 +1927,7 @@ Append newest entries at the top. Every code commit for this programme should ha
 
 | Date | Commit | Work item | Summary | AI verification | Human verification |
 |---|---|---|---|---|---|
-| 2026-12-12 | `PENDING` | WG4 revert (Remove EMODnet bathymetry) | Removed bathymetry preprocessing, `BathymetryLayer`, `DrainedLowGround`, marsh/shelf floors and WG4.1 lowland/ocean-channel river special cases; ocean floor is the pre-WG4 distance-to-land `waterFloorY` again; rivers only on emergent valid heightmap. Not deployed. | Passing (130 focused Java tests, 130 Python tests, parity digests unchanged, assemble) | Pending |
+| 2026-12-12 | `5e366f0475` | WG4 revert (Remove EMODnet bathymetry) | Removed bathymetry preprocessing, `BathymetryLayer`, `DrainedLowGround`, marsh/shelf floors and WG4.1 lowland/ocean-channel river special cases; ocean floor is the pre-WG4 distance-to-land `waterFloorY` again; rivers only on emergent valid heightmap. Not deployed. | Passing (130 focused Java tests, 130 Python tests, parity digests unchanged, assemble) | Pending |
 | 2026-12-12 | `537c5b1971` | WG4.2 (Ocean floors / component beaches / dithered bowls) | No ocean-channel trench; lake beaches by component size; dithered inland bowls; 1-pass bed smooth. | Passing (focused) | Pending |
 | 2026-12-09 | `a8914f0fdf` | WG4.1 (Lowland river beds with bathymetry) | Source-class-gated seabed (`isMarineFloorSample`); active rivers over non-emergent non-marine DEM stay `KIND_RIVER` with DEM surface; ocean-channel bowls follow channel geometry across wide estuaries; preprocessing stops copying low ground into seabed. Runtime-only; deployed, fresh world pregen at 5 sites (r500). | Passing (219 Java tests, Python bathymetry tests) | Pending |
 | 2026-12-09 | `bc96678d8c`, `505ac03e56` | WG4 (Real bathymetry, unified waterbody floor) | EMODnet DTM 2024 + 100 HR DTMs with spatial LAT→ODN into `bathymetry/*.r16` (manifest v2, source layer); runtime seabed from `BathymetryLayer`, legacy distance seabed bypassed; river mouths blend into seabed. Deployed with data; world regenerated at 5 sites. | Passing (215 Java tests, Python bathymetry tests, validate-tiles, Chunky 5×4225 chunks) | Pending |
