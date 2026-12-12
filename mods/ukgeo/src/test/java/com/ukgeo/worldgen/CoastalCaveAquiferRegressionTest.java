@@ -646,6 +646,79 @@ class CoastalCaveAquiferRegressionTest {
         return probe.nearestExclusiveFluidLevel() == DimensionType.WAY_BELOW_MIN_Y ? 'D' : 'A';
     }
 
+    @Test
+    void openOceanSeabedClassificationNeverTreatsRiverOrLakeAsOcean() {
+        // Sea-level open ocean (no river water) may use the seabed mouth path.
+        assertTrue(UkGeoChunkGenerator.isOpenOceanSeabedColumn(false, SEA_LEVEL_Y, SEA_LEVEL_Y));
+        // Planned river/lake water at sea level must keep the waterbed roof.
+        assertFalse(UkGeoChunkGenerator.isOpenOceanSeabedColumn(true, SEA_LEVEL_Y, SEA_LEVEL_Y));
+        // Inland river above sea level is never open ocean.
+        assertFalse(UkGeoChunkGenerator.isOpenOceanSeabedColumn(true, SEA_LEVEL_Y + 2, SEA_LEVEL_Y));
+        // Dry land / no planned water.
+        assertFalse(UkGeoChunkGenerator.isOpenOceanSeabedColumn(false, Integer.MIN_VALUE, SEA_LEVEL_Y));
+        // Emergent dry column with no planned water plane.
+        assertFalse(UkGeoChunkGenerator.isOpenOceanSeabedColumn(false, SEA_LEVEL_Y - 1, SEA_LEVEL_Y));
+    }
+
+    @Test
+    void seaLevelLowlandRiverBedStaysSolidThroughCaveCarving() throws Exception {
+        Holder<NoiseGeneratorSettings> owHolder = VanillaCaveSampler.BuiltInWorldgenLookup.noiseSettingsRegistry()
+            .getOrThrow(NoiseGeneratorSettings.OVERWORLD);
+        NoiseGeneratorSettings owSettings = owHolder.value();
+        RandomState rs = RandomState.create(owSettings, VanillaCaveSampler.BuiltInWorldgenLookup.noises(), SEED);
+
+        // Non-emergent lowland DEM with a wet river corridor whose water plane is exactly sea level.
+        Path ds = buildDataset(
+            temp.resolve("sea_level_lowland_river_bed"),
+            (wx, wz) -> 40, // DEM well below sea level → originalSurfaceY < seaLevel
+            (wx, wz) -> Math.abs(wz - (-124)) <= 2,
+            null,
+            (wx, wz) -> SEA_LEVEL_Y
+        );
+        ScenarioResult res = evaluateScenario(
+            "sea_level_lowland_river_bed",
+            ds,
+            new ChunkPos(1, -8),
+            4,
+            54,
+            34,
+            78,
+            owHolder,
+            rs,
+            VanillaCaveSampler.getOrCompileRouter(owSettings, SEED, rs),
+            new StringBuilder()
+        );
+
+        ChunkAccess chunk = res.ukChunk();
+        ChunkTerrainPlanner.Plan plan = res.plan();
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        int wetCols = 0;
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                ChunkTerrainPlanner.ColumnPlan col = plan.columns()[(lz << 4) + lx];
+                if (!col.river().hasWater()) {
+                    continue;
+                }
+                wetCols++;
+                int plannedW = ChunkTerrainPlanner.plannedWaterSurfaceY(col, SEA_LEVEL_Y);
+                assertEquals(SEA_LEVEL_Y, plannedW, "Expected sea-level river water plane");
+                assertFalse(
+                    UkGeoChunkGenerator.isOpenOceanSeabedColumn(true, plannedW, SEA_LEVEL_Y),
+                    "Wet river must not classify as open-ocean seabed"
+                );
+                int bedTop = col.terrainTop();
+                for (int y = bedTop - 6 + 1; y <= bedTop; y++) {
+                    BlockState st = chunk.getBlockState(pos.set(lx, y, lz));
+                    assertFalse(
+                        st.isAir() || st.is(Blocks.WATER) || st.is(Blocks.LAVA),
+                        "Riverbed protection band carved at (" + lx + "," + y + "," + lz + ")"
+                    );
+                }
+            }
+        }
+        assertTrue(wetCols > 0, "Expected at least one wet river column in synthetic lowland fixture");
+    }
+
     /**
      * Verifies all §8 coastal invariants on a generated UKGeo chunk:
      * 1. No water leaks near dry land or cliff surfaces above sea level.
@@ -665,14 +738,18 @@ class CoastalCaveAquiferRegressionTest {
 
                 if (plannedW != Integer.MIN_VALUE) {
                     // Find solid floor (<= terrainTop on submerged sea cave openings, == terrainTop on rivers/lakes)
-                    boolean isSubmergedSea = plannedW == SEA_LEVEL_Y
-                        && (!col.river().hasWater() || col.originalSurfaceY() < SEA_LEVEL_Y);
+                    boolean isSubmergedSea = UkGeoChunkGenerator.isOpenOceanSeabedColumn(
+                        col.river().hasWater(), plannedW, SEA_LEVEL_Y);
                     if (!isSubmergedSea) {
-                        BlockState bed = chunk.getBlockState(pos.set(lx, col.terrainTop(), lz));
-                        assertFalse(
-                            bed.isAir() || bed.is(Blocks.WATER) || bed.is(Blocks.LAVA),
-                            label + ": River/lake bed must stay solid at (" + lx + "," + col.terrainTop() + "," + lz + ")"
-                        );
+                        int bedTop = col.terrainTop();
+                        int protectFrom = bedTop - 6 + 1; // WATERBED_PROTECTION_DEPTH
+                        for (int y = protectFrom; y <= bedTop; y++) {
+                            BlockState bed = chunk.getBlockState(pos.set(lx, y, lz));
+                            assertFalse(
+                                bed.isAir() || bed.is(Blocks.WATER) || bed.is(Blocks.LAVA),
+                                label + ": River/lake bed must stay solid at (" + lx + "," + y + "," + lz + ")"
+                            );
+                        }
                     }
                     int solidFloor = -128;
                     for (int y = col.terrainTop(); y >= -127; y--) {
@@ -929,6 +1006,16 @@ class CoastalCaveAquiferRegressionTest {
         Bool2Fn riverWetFn,
         Int2Fn vegFn
     ) throws IOException {
+        return buildDataset(root, heightDmFn, riverWetFn, vegFn, null);
+    }
+
+    private static Path buildDataset(
+        Path root,
+        Int2Fn heightDmFn,
+        Bool2Fn riverWetFn,
+        Int2Fn vegFn,
+        Int2Fn riverWaterYFn
+    ) throws IOException {
         Files.createDirectories(root);
         int tileSize = 64, tiles = 8, minX = -256, minZ = -256, span = 512;
         Path hDir = Files.createDirectories(root.resolve("height"));
@@ -966,8 +1053,10 @@ class CoastalCaveAquiferRegressionTest {
                             rArr[idx] = (byte) (wet ? 255 : 0);
                             reachBuf.putInt(inCorridor ? 101 : 0);
                             statBuf.putShort((short) (inCorridor ? Math.max(1, (wx - minX) / 4) : 0));
-                            // Baked river water gently sloping from Y=66 inland down to Y=65 at mouth
-                            short bakedY = (short) (wx < 0 ? 66 : 65);
+                            short bakedY = riverWaterYFn != null
+                                ? (short) riverWaterYFn.apply(wx, wz)
+                                // Baked river water gently sloping from Y=66 inland down to Y=65 at mouth
+                                : (short) (wx < 0 ? 66 : 65);
                             wyBuf.putShort(inCorridor ? bakedY : RiverStationColumn.WATER_NODATA);
                             flowArr[idx] = (byte) (inCorridor ? 64 : 255);
                         }

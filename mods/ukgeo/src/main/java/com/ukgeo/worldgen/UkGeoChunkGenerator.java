@@ -8335,6 +8335,14 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         }
     }
 
+    /**
+     * Open-ocean seabed mouth path only — never planned rivers/lakes, even when their
+     * water surface sits at sea level (common for lowland/tidal channels).
+     */
+    static boolean isOpenOceanSeabedColumn(boolean hasRiverWater, int plannedWater, int seaLevel) {
+        return plannedWater == seaLevel && !hasRiverWater;
+    }
+
     private void applyNoiseCaves(
         WorldGenRegion level,
         long seed,
@@ -8661,8 +8669,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             if (plannedWater != Integer.MIN_VALUE) {
                 int floorY = col.terrainTop();
                 columnSurfaceTop[i] = floorY;
-                boolean isSubmergedSea = plannedWater == planSeaLevel
-                    && (!col.river().hasWater() || col.originalSurfaceY() < planSeaLevel);
+                boolean isSubmergedSea = isOpenOceanSeabedColumn(
+                    col.river().hasWater(), plannedWater, planSeaLevel);
                 if (isSubmergedSea && floorY < planSeaLevel) {
                     // Allow flooded sea-level caves (targetState == WATER) to join the ocean through the seabed,
                     // while keeping the 6-block seabed intact over any dry/lava cavern.
