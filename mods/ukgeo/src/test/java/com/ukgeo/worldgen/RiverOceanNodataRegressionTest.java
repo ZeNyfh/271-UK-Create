@@ -378,6 +378,84 @@ class RiverOceanNodataRegressionTest {
 
         int inlandDepth = assertEmergentInlandRiver(h);
         assertLowlandRiverBowl(h, 64, 0, inlandDepth);
+
+        // The river bowl ramps up to the marsh shelf instead of ending in a cliff against it.
+        int prev = h.col(56, 64).terrainTop;
+        for (int x = 57; x <= 64; x++) {
+            int top = h.col(x, 64).terrainTop;
+            assertTrue(Math.abs(top - prev) <= 1, "no cliff from marsh shelf into river bowl at x=" + x + ": " + prev + " -> " + top);
+            prev = top;
+        }
+    }
+
+    @Test
+    void wideRiverBowlRampsUpToAdjacentMarshShelf() throws Exception {
+        // A deep KIND_RIVER bowl beside non-river marsh shelf rises to the shelf at the contact
+        // instead of dropping three blocks in one step.
+        SyntheticGrid g = new SyntheticGrid(0, 0, 128, 128, 64, 4);
+        g.fillHeightMetres(20.0);
+        for (int z = 40; z <= 88; z++) {
+            for (int x = 40; x <= 88; x++) {
+                setRawDm(g, x, z, (short) 0);
+            }
+        }
+        g.setBathymetry(40, 88, 40, 88, 0, BathymetryLayer.SOURCE_HEIGHT_LAYER);
+        fillOceanNodata(g, 0, 127, 104, 127);
+        fillLandBox(g, 0, 12, 116, 127, 16.0);
+        fillLandBox(g, 115, 127, 116, 127, 16.0);
+        g.stampStraightRiverZ(76, 16, 96, 6, 4, 305, 64);
+        Harness h = new Harness(g.writeTo(temp.resolve("wg42_river_beside_shelf")));
+
+        assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, h.col(69, 64).fieldKind);
+        assertEquals(62, h.col(69, 64).terrainTop, "marsh shelf beside the river");
+        assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_RIVER, h.col(70, 64).fieldKind);
+        assertTrue(h.col(76, 64).terrainTop <= 60, "river centre keeps its bowl, top=" + h.col(76, 64).terrainTop);
+        int prev = h.col(64, 64).terrainTop;
+        for (int x = 65; x <= 76; x++) {
+            int top = h.col(x, 64).terrainTop;
+            assertTrue(Math.abs(top - prev) <= 1, "no cliff from marsh shelf into river bowl at x=" + x + ": " + prev + " -> " + top);
+            prev = top;
+        }
+    }
+
+    @Test
+    void riverOverNonMarineShelfKeepsBowlBelowShelf() throws Exception {
+        // Tidal marsh channels: negative DEM (NODATA to the height pipeline) over height-layer
+        // bathymetry stays KIND_OCEAN, but an active river there still needs a bowl, not the
+        // 2-deep marsh shelf.
+        SyntheticGrid g = new SyntheticGrid(0, 0, 128, 128, 64, 4);
+        g.fillHeightMetres(20.0);
+        for (int z = 40; z <= 88; z++) {
+            for (int x = 40; x <= 88; x++) {
+                setRawDm(g, x, z, (short) -8);
+            }
+        }
+        g.setBathymetry(40, 88, 40, 88, -8, BathymetryLayer.SOURCE_HEIGHT_LAYER);
+        fillOceanNodata(g, 0, 127, 104, 127);
+        fillLandBox(g, 0, 12, 116, 127, 16.0);
+        fillLandBox(g, 115, 127, 116, 127, 16.0);
+        g.stampStraightRiverZ(64, 16, 96, 6, 4, 304, 64);
+        Harness h = new Harness(g.writeTo(temp.resolve("wg42_shelf_river")));
+
+        Col marsh = h.col(46, 64);
+        assertEquals(R16HeightTileLayer.HeightSampleState.NEGATIVE_BATHY, marsh.hState);
+        assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, marsh.fieldKind);
+        assertEquals(62, marsh.terrainTop, "marsh off the river keeps the shallow shelf");
+
+        Col centre = h.col(64, 64);
+        assertEquals(R16HeightTileLayer.HeightSampleState.NEGATIVE_BATHY, centre.hState);
+        assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_OCEAN, centre.fieldKind,
+            "rivers are never placed on represented ocean");
+        assertEquals(64, centre.plannedWaterY);
+        assertTrue(centre.terrainTop <= 60, "shelf river keeps a bowl below the shelf, top=" + centre.terrainTop);
+
+        int prev = h.col(44, 64).terrainTop;
+        for (int x = 45; x <= 84; x++) {
+            int top = h.col(x, 64).terrainTop;
+            assertTrue(top <= 62, "no raised bed across the marsh channel at x=" + x + ", top=" + top);
+            assertTrue(Math.abs(top - prev) <= 2, "no cliff between shelf and river bowl at x=" + x + ": " + prev + " -> " + top);
+            prev = top;
+        }
     }
 
     @Test
