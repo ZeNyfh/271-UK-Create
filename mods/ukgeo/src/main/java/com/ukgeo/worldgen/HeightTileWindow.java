@@ -246,6 +246,17 @@ final class HeightTileWindow {
         return found;
     }
 
+    /**
+     * Eagerly build land and (when needed) ocean-floor EDT fields on the calling thread.
+     * Output-identical to lazy first-touch; avoids synchronized stampede when many cells
+     * first probe distances concurrently.
+     */
+    void warmDistanceFields() {
+        ensureLandDistanceField();
+        if (mayNeedOceanFloorSlope()) {
+            ensureOceanFloorDistanceField();
+        }
+    }
 
     /**
      * Conservative: false only when every sample within {@code margin} of the window's chunk is valid

@@ -1,6 +1,7 @@
 package com.ukgeo.worldgen;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -21,6 +22,25 @@ class HeightTileWindowTest {
         assertEquals(240, HeightTileWindow.sampleDecimetresOrNodata(null, layer, 0, -8));
         assertEquals(HeightTileWindow.NODATA, HeightTileWindow.sampleDecimetresOrNodata(null, layer, 40, -8));
         assertEquals(HeightTileWindow.NODATA, HeightTileWindow.sampleDecimetresOrNodata(null, null, -1, -8));
+    }
+
+    @Test
+    void warmDistanceFieldsMatchesLazyLandEdt() throws Exception {
+        TileManifest manifest = fixture();
+        var layer = new R16HeightTileLayer(manifest);
+        var lazy = HeightTileWindow.forChunk(layer, manifest, -16, -16, 8);
+        var warmed = HeightTileWindow.forChunk(layer, manifest, -16, -16, 8);
+        lazy.setLandSeedPolicy(new DryLandSeedPolicy(1.0, 0.0, 120.0));
+        warmed.setLandSeedPolicy(new DryLandSeedPolicy(1.0, 0.0, 120.0));
+        warmed.warmDistanceFields();
+        for (int z = -16; z <= -1; z++) {
+            for (int x = -16; x <= -1; x++) {
+                double expected = lazy.nearestLandBlocksOrNeg(x, z, 24);
+                double actual = warmed.nearestLandBlocksOrNeg(x, z, 24);
+                assertEquals(expected, actual, "landEdt mismatch at " + x + "," + z);
+            }
+        }
+        assertTrue(warmed.containsAnyLand() || !lazy.containsAnyLand());
     }
 
     @Test

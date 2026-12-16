@@ -5667,7 +5667,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     private static int resolvePlanThreads() {
         int defaultThreads = Math.max(4, Runtime.getRuntime().availableProcessors() - 1);
         int configured = Integer.getInteger("ukgeo.planThreads", defaultThreads);
-        return Math.max(1, Math.min(12, configured));
+        // Cap raised from 12: dedicated Chunky pregen with async plan pool benefits from more
+        // chunk-level planners once nested within-chunk FJP is suppressed.
+        return Math.max(1, Math.min(32, configured));
     }
 
     private static ExecutorService createChunkPlanExecutor() {

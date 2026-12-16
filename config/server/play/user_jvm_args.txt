@@ -14,7 +14,7 @@
 
 -Dukgeo.asyncChunkPlanning=true
 -Dukgeo.useDedicatedPlanPool=true
--Dukgeo.planThreads=6
+-Dukgeo.planThreads=8
 -Dukgeo.enableRiverSearchIndex=true
 -Dukgeo.debugPerfSummary=false
 
@@ -29,3 +29,5 @@
 -Dukgeo.prefetchIntervalTicks=10
 
 -Dukgeo.enableDhLodGenerator=false
+# Nested within-chunk planning auto-suppressed under dedicated plan pool (see ChunkTerrainPlanner).
+# -Dukgeo.enableParallelChunkPlanning=true

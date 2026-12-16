@@ -38,6 +38,18 @@ final class ChunkTerrainPlanner {
     private static final int DEBUG_CAVE_Z = Integer.getInteger("ukgeo.debugCaveZ", 0);
     private static final int DEBUG_CAVE_RADIUS = Integer.getInteger("ukgeo.debugCaveRadius", 0);
     private static final boolean ENABLE_PARALLEL_CHUNK_PLANNING = Boolean.getBoolean("ukgeo.enableParallelChunkPlanning");
+    /**
+     * Escape hatch: keep nested within-chunk FJP even under a multi-thread dedicated plan pool.
+     * Default off — nested {@code submit().join()} collapses effective planners to
+     * {@link #PARALLEL_CHUNK_PLANNING_THREADS} and inflates {@code planQueue} under Chunky.
+     */
+    private static final boolean FORCE_PARALLEL_CHUNK_PLANNING = Boolean.getBoolean("ukgeo.forceParallelChunkPlanning");
+    private static final boolean ASYNC_DEDICATED_PLAN_POOL =
+        Boolean.getBoolean("ukgeo.asyncChunkPlanning") && Boolean.getBoolean("ukgeo.useDedicatedPlanPool");
+    private static final int CONFIGURED_PLAN_THREADS = Math.max(1, Integer.getInteger(
+        "ukgeo.planThreads",
+        Math.max(4, Runtime.getRuntime().availableProcessors() - 1)
+    ));
     private static final int PARALLEL_CHUNK_PLANNING_THREADS = Math.max(1, Integer.getInteger(
         "ukgeo.parallelChunkPlanningThreads",
         Math.max(1, Runtime.getRuntime().availableProcessors() / 2)
@@ -45,8 +57,27 @@ final class ChunkTerrainPlanner {
     private static final int PARALLEL_SURFACE_GRID_THRESHOLD = Integer.getInteger("ukgeo.parallelSurfaceGridThreshold", 256);
     private static final int PARALLEL_COLUMN_THRESHOLD = Integer.getInteger("ukgeo.parallelColumnThreshold", 128);
     private static final int MINERAL_DEPOSIT_SURFACE_DEPTH = Math.max(12, Integer.getInteger("ukgeo.mineralDepositSurfaceDepth", 72));
-    private static final ForkJoinPool PLANNING_POOL = new ForkJoinPool(PARALLEL_CHUNK_PLANNING_THREADS);
+    private static final boolean NESTED_CHUNK_PARALLELISM = resolveNestedChunkParallelism();
+    private static final ForkJoinPool PLANNING_POOL = NESTED_CHUNK_PARALLELISM
+        ? new ForkJoinPool(PARALLEL_CHUNK_PLANNING_THREADS)
+        : null;
     private static final AtomicBoolean PARALLEL_MODE_LOGGED = new AtomicBoolean();
+
+    private static boolean resolveNestedChunkParallelism() {
+        if (!ENABLE_PARALLEL_CHUNK_PLANNING || PARALLEL_CHUNK_PLANNING_THREADS <= 1) {
+            return false;
+        }
+        if (FORCE_PARALLEL_CHUNK_PLANNING) {
+            return true;
+        }
+        // Dedicated multi-thread plan pool already provides chunk-level concurrency. Nested
+        // FJP.submit().join() from those FixedThreadPool workers blocks each plan thread while
+        // all plans share PARALLEL_CHUNK_PLANNING_THREADS FJP workers → planQueue explodes.
+        if (ASYNC_DEDICATED_PLAN_POOL && CONFIGURED_PLAN_THREADS > 1) {
+            return false;
+        }
+        return true;
+    }
 
     private ChunkTerrainPlanner() {
     }
@@ -63,6 +94,9 @@ final class ChunkTerrainPlanner {
         long windowStartNanos = System.nanoTime();
         HeightTileWindow heightWindow = HeightTileWindow.forChunk(data.height(), data.manifest(), chunkMinX, chunkMinZ, margin);
         heightWindow.setLandSeedPolicy(generator.dryLandSeedPolicy());
+        // Build land / ocean-floor EDTs once before surface/water loops so nested (or future)
+        // parallel cells do not stampede synchronized(ensure*DistanceField).
+        heightWindow.warmDistanceFields();
         long windowElapsedNanos = System.nanoTime() - windowStartNanos;
         logTiming("HeightTileWindow.forChunk", chunk, windowStartNanos);
 
@@ -264,11 +298,11 @@ final class ChunkTerrainPlanner {
     }
 
     private static boolean shouldParallelize(int cells, int threshold) {
-        return ENABLE_PARALLEL_CHUNK_PLANNING && PARALLEL_CHUNK_PLANNING_THREADS > 1 && cells >= threshold;
+        return NESTED_CHUNK_PARALLELISM && cells >= threshold;
     }
 
     private static void forEachPlanningCell(int cells, int threshold, IntConsumer action) {
-        if (!shouldParallelize(cells, threshold)) {
+        if (!shouldParallelize(cells, threshold) || PLANNING_POOL == null) {
             for (int i = 0; i < cells; i++) {
                 action.accept(i);
             }
@@ -279,10 +313,25 @@ final class ChunkTerrainPlanner {
 
     private static void logParallelModeOnce() {
         if (PARALLEL_MODE_LOGGED.compareAndSet(false, true)) {
+            String nestedPolicy;
+            if (!ENABLE_PARALLEL_CHUNK_PLANNING) {
+                nestedPolicy = "flag_off";
+            } else if (FORCE_PARALLEL_CHUNK_PLANNING) {
+                nestedPolicy = "forced_on";
+            } else if (ASYNC_DEDICATED_PLAN_POOL && CONFIGURED_PLAN_THREADS > 1) {
+                nestedPolicy = "suppressed_dedicated_plan_pool";
+            } else if (!NESTED_CHUNK_PARALLELISM) {
+                nestedPolicy = "disabled";
+            } else {
+                nestedPolicy = "active";
+            }
             UkGeoMod.LOGGER.info(
-                "UKGeo planner parallelism: enabled={} threads={} surfaceThreshold={} columnThreshold={}",
+                "UKGeo planner parallelism: flag={} nested={} policy={} fjpThreads={} planThreads={} surfaceThreshold={} columnThreshold={}",
                 ENABLE_PARALLEL_CHUNK_PLANNING,
+                NESTED_CHUNK_PARALLELISM,
+                nestedPolicy,
                 PARALLEL_CHUNK_PLANNING_THREADS,
+                CONFIGURED_PLAN_THREADS,
                 PARALLEL_SURFACE_GRID_THRESHOLD,
                 PARALLEL_COLUMN_THRESHOLD
             );

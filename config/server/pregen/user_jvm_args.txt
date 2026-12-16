@@ -16,7 +16,7 @@
 # UKGeo: planning yes; prefetch is for players — off during mass pregen
 -Dukgeo.asyncChunkPlanning=true
 -Dukgeo.useDedicatedPlanPool=true
--Dukgeo.planThreads=8
+-Dukgeo.planThreads=12
 -Dukgeo.enableRiverSearchIndex=true
 -Dukgeo.debugPerfSummary=true
 -Dukgeo.perfLogIntervalChunks=200
@@ -41,3 +41,8 @@
 -Dukgeo.fullBiomeDecorationAutoDisableMs=0
 
 -Dukgeo.chunkyWatchdog=true
+
+# Nested within-chunk FJP is auto-suppressed when async+dedicated plan pool has planThreads>1
+# (submit().join() collapses effective planners to fjp size and inflates planQueue). Leave off.
+# -Dukgeo.enableParallelChunkPlanning=true
+# -Dukgeo.forceParallelChunkPlanning=true
