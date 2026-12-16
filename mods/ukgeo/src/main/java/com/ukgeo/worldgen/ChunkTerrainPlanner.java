@@ -1108,12 +1108,6 @@ final class ChunkTerrainPlanner {
         if (y <= minBuildY || y > ceiling || y >= maxBuildY) {
             return;
         }
-        // Border-band only: flood neighbor cells on the face(s) toward the origin chunk.
-        // Skips deep interior neighbor cave volumes (not bit-identical vs full 3x3 BFS;
-        // edge-seed into origin chunk unchanged).
-        if (!ring.isBorderBandTowardOrigin(wx, wz)) {
-            return;
-        }
         if (!ring.mark(wx, y, wz)) {
             return;
         }
@@ -1232,37 +1226,6 @@ final class ChunkTerrainPlanner {
                 return;
             }
             visited[s].clear(bitIndex(y, minBuildY, wx & 15, wz & 15));
-        }
-
-        /**
-         * True when (wx,wz) lies on a neighbor-chunk face adjacent to the origin chunk
-         * (lx/lz in {0,15} toward origin). Cardinal: that one face; diagonal: either face.
-         */
-        boolean isBorderBandTowardOrigin(int wx, int wz) {
-            int dx = SectionPos.blockToSectionCoord(wx) - originChunkX;
-            int dz = SectionPos.blockToSectionCoord(wz) - originChunkZ;
-            if (dx == 0 && dz == 0) {
-                return false;
-            }
-            if (Math.abs(dx) > 1 || Math.abs(dz) > 1) {
-                return false;
-            }
-            int lx = wx & 15;
-            int lz = wz & 15;
-            boolean onBand = false;
-            if (dx > 0 && lx == 0) {
-                onBand = true;
-            }
-            if (dx < 0 && lx == 15) {
-                onBand = true;
-            }
-            if (dz > 0 && lz == 0) {
-                onBand = true;
-            }
-            if (dz < 0 && lz == 15) {
-                onBand = true;
-            }
-            return onBand;
         }
 
         ChunkAccess chunkAt(int wx, int wz) {
