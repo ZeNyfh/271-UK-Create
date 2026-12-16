@@ -917,11 +917,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 logSlowTiming("fillFromNoise.total", noiseChunk.getPos(), elapsedNanos, SLOW_FILL_FROM_NOISE_WARN_MS);
                 return noiseChunk;
             };
-            // Dedicated plan pool: apply on the same pool so we don't wait for saturated MC background workers.
-            // Default backgroundExecutor path: stay on the completing plan thread via thenApply.
-            if (USE_ASYNC_CHUNK_PLANNING && USE_DEDICATED_PLAN_POOL && CHUNK_PLAN_EXECUTOR != null) {
-                return planFuture.thenApplyAsync(applyPlan, CHUNK_PLAN_EXECUTOR);
-            }
+            // Apply inline on the completing plan thread (thenApply). thenApplyAsync on the dedicated
+            // plan pool requeues behind new plans (huge applyHandoff); backgroundExecutor starves under Chunky.
             return planFuture.thenApply(applyPlan);
         });
         return resultFuture.whenComplete((c, err) ->
