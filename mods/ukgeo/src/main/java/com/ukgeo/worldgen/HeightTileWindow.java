@@ -474,8 +474,16 @@ final class HeightTileWindow {
     private boolean[] buildOceanFloorSeeds() {
         boolean[] emerges = ensureEmergentSamples();
         boolean[] candidates = new boolean[sizeX * sizeZ];
+        int candidateCount = 0;
         for (int i = 0; i < candidates.length; i++) {
-            candidates[i] = isOceanFloorLandSeed(i, emerges);
+            if (isOceanFloorLandSeed(i, emerges)) {
+                candidates[i] = true;
+                candidateCount++;
+            }
+        }
+        // Bit-identical: no component can meet minSize when fewer candidates exist.
+        if (candidateCount < OCEAN_FLOOR_MIN_LAND_COMPONENT) {
+            return new boolean[candidates.length];
         }
         return keepLargeFourConnectedComponents(candidates, OCEAN_FLOOR_MIN_LAND_COMPONENT);
     }

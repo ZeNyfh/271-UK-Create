@@ -2604,7 +2604,12 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         private static final int INF_DIST_SQ = 1_000_000;
         private static final double OCEAN_MOUTH_BLEND_RADIUS = RiverOceanTransition.DEFAULT_BLEND_RADIUS;
         private static final int OCEAN_DIST_INF = 1_000_000;
-        /** Scaled distance cutoff (≥ max mouth span × 1000) for ocean-mouth BFS. */
+        /**
+         * Scaled distance cutoff for ocean-mouth BFS (blocks × 1000).
+         * Must stay ≥ {@link RiverOceanTransition#mouthBlendSpan} max (40.0) so wide tidal
+         * mouths keep full estuary weight; do not lower to 15k — that clipped wide mouths.
+         * BFS already stops at this cutoff; further pruning would change blend reach.
+         */
         private static final int OCEAN_DIST_CUTOFF = 40_000;
         private static final int SEED_DRY = 0;
         private static final int SEED_SHAPED_WATER = 1;
