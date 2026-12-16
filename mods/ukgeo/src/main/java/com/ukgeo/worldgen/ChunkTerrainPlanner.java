@@ -1121,12 +1121,6 @@ final class ChunkTerrainPlanner {
             int lz = wz & 15;
             BlockState state = neighbor.getBlockState(worldCursor.set(lx, y, lz));
             if (state.is(Blocks.WATER)) {
-                // Existing ocean/river water: only BFS from the face toward the origin chunk.
-                // Re-walking deep neighbor water volumes is the coastal cps killer. Air caves
-                // stay unrestricted below so contiguous ravines still flood from the mouth.
-                if (!ring.isBorderBandTowardOrigin(wx, wz)) {
-                    return;
-                }
                 worldPosQueue.add(BlockPos.asLong(wx, y, wz));
                 worldCeilQueue.add(ceiling);
                 return;
@@ -1135,7 +1129,6 @@ final class ChunkTerrainPlanner {
                 ring.unmark(wx, y, wz);
                 return;
             }
-            // Air: fill + enqueue anywhere in the 3×3 ring (no border-band) so deep caves flood.
             setBlock(neighbor, worldCursor, lx, y, lz, Blocks.WATER.defaultBlockState());
             worldPosQueue.add(BlockPos.asLong(wx, y, wz));
             worldCeilQueue.add(ceiling);
@@ -1233,38 +1226,6 @@ final class ChunkTerrainPlanner {
                 return;
             }
             visited[s].clear(bitIndex(y, minBuildY, wx & 15, wz & 15));
-        }
-
-        /**
-         * True when (wx,wz) lies on a neighbor-chunk face adjacent to the origin chunk
-         * (lx/lz in {0,15} toward origin). Cardinal: that one face; diagonal: either face.
-         * Used to limit WATER re-traversal only — AIR fill is unrestricted in the 3×3 ring.
-         */
-        boolean isBorderBandTowardOrigin(int wx, int wz) {
-            int dx = SectionPos.blockToSectionCoord(wx) - originChunkX;
-            int dz = SectionPos.blockToSectionCoord(wz) - originChunkZ;
-            if (dx == 0 && dz == 0) {
-                return false;
-            }
-            if (Math.abs(dx) > 1 || Math.abs(dz) > 1) {
-                return false;
-            }
-            int lx = wx & 15;
-            int lz = wz & 15;
-            boolean onBand = false;
-            if (dx > 0 && lx == 0) {
-                onBand = true;
-            }
-            if (dx < 0 && lx == 15) {
-                onBand = true;
-            }
-            if (dz > 0 && lz == 0) {
-                onBand = true;
-            }
-            if (dz < 0 && lz == 15) {
-                onBand = true;
-            }
-            return onBand;
         }
 
         ChunkAccess chunkAt(int wx, int wz) {
