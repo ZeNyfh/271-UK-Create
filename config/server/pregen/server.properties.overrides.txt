@@ -3,3 +3,4 @@
 max-tick-time=-1
 view-distance=6
 simulation-distance=4
+sync-chunk-writes=false
