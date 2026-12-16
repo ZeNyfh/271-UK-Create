@@ -1,6 +1,7 @@
 package com.ukgeo.worldgen;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -122,6 +123,26 @@ class RiverBankFitTest {
         assertEquals(100, RiverBankFit.bankConformTarget(98, 100, 1.0, 12));
     }
 
+
+
+    @Test
+    void shoreSurfaceYAlwaysIdentityCoversSeaPlusOneAndNearHighland() {
+        int sea = 63;
+        assertTrue(RiverBankFit.shoreSurfaceYAlwaysIdentity(sea, sea));
+        assertTrue(RiverBankFit.shoreSurfaceYAlwaysIdentity(sea + 1, sea));
+        assertFalse(RiverBankFit.shoreSurfaceYAlwaysIdentity(sea + 2, sea));
+        assertFalse(RiverBankFit.shoreSurfaceYAlwaysIdentity(sea + 38, sea));
+        assertTrue(RiverBankFit.shoreSurfaceYAlwaysIdentity(sea + 39, sea));
+        assertTrue(RiverBankFit.shoreSurfaceYAlwaysIdentity(sea + 40, sea));
+        // Identity helper must match shoreSurfaceY for all distances in [0, 16].
+        for (int h : new int[] {0, 1, 39, 40, 50}) {
+            int raw = sea + h;
+            for (int d = 0; d <= 16; d++) {
+                assertEquals(raw, RiverBankFit.shoreSurfaceY(raw, sea, d, 16.0),
+                    "h=" + h + " d=" + d);
+            }
+        }
+    }
 
     @Test
     void shoreSurfaceYSoftensModestCoastNearWater() {

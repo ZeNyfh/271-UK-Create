@@ -4955,7 +4955,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             return rawSurfaceY;
         }
         ChunkLifecycleMetrics.WaterPlanStats stats = activeWaterStats(cache);
-        if (rawSurfaceY - seaLevelY >= RiverBankFit.SHORE_TALUS_MAX_HEIGHT) {
+        // Identity for all water distances: h<=1 (beach target sea+1) and h>=39 (talus fade).
+        if (RiverBankFit.shoreSurfaceYAlwaysIdentity(rawSurfaceY, seaLevelY)) {
             if (stats != null) {
                 stats.shoreSmoothEarlyOuts++;
             }
@@ -5115,6 +5116,24 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             Optional<DistanceSample> result = Double.isInfinite(bestDistanceSquared)
                 ? Optional.empty()
                 : Optional.of(new DistanceSample(Math.sqrt(bestDistanceSquared)));
+            if (cacheKey != null) {
+                cache.heightDistances.put(cacheKey, result);
+            }
+            return result;
+        }
+
+        // P8: amortize shore-smooth water distance with a lattice+refine-equivalent window field.
+        // Exact Euclidean water EDT is NOT used — it changes RiverBankFit.shoreSurfaceY vs step+box.
+        if (water && refine && step > 1
+            && heightWindow != null
+            && heightWindow.coversBox(x - radius, z - radius, x + radius, z + radius)) {
+            if (stats != null) {
+                stats.shoreSmoothRefines++;
+            }
+            double waterBlocks = heightWindow.nearestShoreWaterBlocksOrNeg(x, z, radius, step);
+            Optional<DistanceSample> result = waterBlocks < 0.0
+                ? Optional.empty()
+                : Optional.of(new DistanceSample(waterBlocks));
             if (cacheKey != null) {
                 cache.heightDistances.put(cacheKey, result);
             }

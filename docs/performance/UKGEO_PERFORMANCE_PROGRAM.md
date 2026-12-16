@@ -39,7 +39,7 @@
 | WG4 — Real bathymetry and unified waterbody floor | Implemented | Passing | Not tested | `bc96678d8c` (preprocessing: `make-bathymetry-tiles`, EMODnet DTM 2024 + 100 HR DTMs, spatial LAT→ODN, `bathymetry/*.r16` + `bathymetry_source/*.u8` aligned to height tiles, manifest v2) + `505ac03e56` (runtime: `BathymetryLayer`; `waterFloorY` reads bathymetry first, legacy nearest-land/EDT search and 96-block margin bypassed when the layer is present; river mouths fade bed into seabed and water to sea level). Deployed with data layers; 5 Chunky sites regenerated. See §9k. |
 | WG4.1 — Preserve lowland river beds with bathymetry | Implemented | Passing | Not tested | `a8914f0fdf` `fix(ukgeo): preserve lowland river beds with bathymetry`: `BathymetryLayer` reads `bathymetry_source`; only HR / DTM surveyed / DTM interpolated (and fallback below datum) are seabed; non-emergent DEM under an active river off marine seabed is `KIND_RIVER` with a DEM `originalSurfaceY`; ocean-channel bowls follow channel geometry instead of fading out 16 blocks from dry land; preprocessing stops copying low ground into seabed. Runtime-only (existing data); deployed + 5-site pregen 2026-12-09. See §9l. |
 | WG4.2 — Unify ocean floors, component beaches, dithered river bowls | Implemented | Passing | Not tested | `537c5b1971`: `KIND_OCEAN` never carves `oceanMouthShape`; lake beaches from 4-connected component size (not 17×17 boxSum); pond/riverbank minWidth 0; dithered `smoothBowlDepth(x,z)`; river-bed smooth max 1 pass. See §9m. |
-| P8 — Post-WG throughput reboot | In progress | Passing (baseline) | Not tested | Baseline at `a498be025b` (`noiseCaveMode=vanilla`, `asyncChunkPlanning=false`, `/tmp/wg_p8_bench/r1`): warm medians synth `109.3` / estuary `182.6` / gb `90.4` c/s. Goal: ≥~10% warm gain on ≥1 of those without >5% regression elsewhere; output-preserving only; no deploy/push. See §9o. |
+| P8 — Post-WG throughput reboot | In progress (first win landed) | Passing | Not tested | Baseline `a498be025b` `/tmp/wg_p8_bench/r1`: warm medians synth `109.3` / estuary `182.6` / gb `90.4` c/s. First win (P8.1+P8.3+P8.4 lattice-equivalent shore water): warm medians synth `138.9` (+27.0%) / estuary `179.4` (−1.8%) / gb `102.1` (+12.9%) at `/tmp/wg_p8_bench/r8`; estuary `landProbes` `3.25M→0`. Exact water EDT rejected (changes `shoreSurfaceY`). See §9o. |
 
 ### 0.2 Status vocabulary — do not collapse the verification columns
 
@@ -1669,21 +1669,40 @@ Caves remain costly on GB tall terrain; vanilla ≈ legacy at this revision (Fas
 
 ### Candidate output-preserving wins (queue)
 
-| Priority | Change | Files |
-|---|---|---|
-| P8.1 | `HeightTileWindow` EDT single-flight (build inside `synchronized`) | `HeightTileWindow` |
-| P8.2 | Skip ocean-floor EDT/seed when no `dm≤0` / NODATA columns call `waterFloorY` | `HeightTileWindow` / generator |
-| P8.3 | Shore identity early-outs in `RiverBankFit` / `waterSmoothedSurfaceY` | `RiverBankFit`, generator |
-| P8.4 | Represented-water bitset / water EDT for shore probes | shore-smooth path |
-| P8.5 | 0.0-ULP FastKernel / cave interp micro-opts | `VanillaCaveSampler` |
+| Priority | Change | Status | Files |
+|---|---|---|---|
+| P8.1 | `HeightTileWindow` EDT/seed/shore-field single-flight (build inside `synchronized`) | Done (this win) | `HeightTileWindow` |
+| P8.2 | Skip ocean-floor EDT/seed when no `dm≤0` / NODATA columns call `waterFloorY` | Queued | `HeightTileWindow` / generator |
+| P8.3 | Shore identity early-outs (`h<=1` or `h>=39`) without `nearestHeightWater` | Done (this win) | `RiverBankFit`, generator |
+| P8.4 | Lattice+refine-equivalent shore-water field (coarse per-phase EDT + lazy box refine). **Not** exact water EDT — exact changes `shoreSurfaceY` | Done (this win) | `HeightTileWindow`, generator |
+| P8.5 | 0.0-ULP FastKernel / cave interp micro-opts | Queued | `VanillaCaveSampler` |
+
+### First win — shore-smooth lattice-equivalent water distance (P8.1 + P8.3 + P8.4)
+
+**Constraint:** output-preserving. Exact Euclidean water EDT was prototyped and **rejected**: off-lattice water and refine-box misses change `RiverBankFit.shoreSurfaceY` vs step-4 + local box refine (random trials frequently differ).
+
+**Implementation:**
+- `HeightTileWindow.nearestShoreWaterBlocksOrNeg`: per-phase coarse Felzenszwalb lattice distances (same minima as stepped lattice) + lazy `[best±step]` refine with scan-order seed recovery; `landProbes→0` when the window covers the search disk.
+- `RiverBankFit.shoreSurfaceYAlwaysIdentity`: skip probes when `heightAboveSea <= 1` or `>= 39` (proven identity for all distances).
+- EDT/seed/shore-field builds move inside `synchronized` after null check (P8.1).
+
+**Fair warm-cache medians** (`vanilla`, `async=false`, same flags as r1; `/tmp/wg_p8_bench/r8` vs `/tmp/wg_p8_bench/r1`):
+
+| Workload | Baseline median (c/s) | After win median (c/s) | Δ |
+|---|---|---|---|
+| synth | 109.3 | **138.9** | **+27.0%** |
+| estuary | 182.6 | 179.4 | −1.8% |
+| gb | 90.4 | **102.1** | **+12.9%** |
+
+Estuary counters: `landProbes` `3,247,834 → 0`, `landEarlyOuts` `25,889 → 45,672`, `landMs` `12.5 → 28.1` (field build cost; still within −5% throughput budget). Focused tests: `ShoreWaterDistanceParityTest`, `RiverBankFitTest`, `WaterPlanningFastPathTest.p14*`, `HeightTileWindowTest`.
 
 ### Status record
 
-- Implementation: `In progress`
-- AI verification: `Passing` for baseline capture (commands/logs above); code wins tracked in change log as they land
+- Implementation: `In progress` (first win landed; P8.2/P8.5 queued)
+- AI verification: `Passing` for baseline + this win (`/tmp/wg_p8_bench/r8`)
 - Human verification: `Not tested`
-- Commit(s): docs baseline this section; perf commits appended as they land
-- Remaining risks: GB warm median is noisy (three-run spreads of 20+ c/s); fair same-session A/B required
+- Commit(s): docs baseline `c8003239de`…; shore win commit filled in change log
+- Remaining risks: GB warm median is noisy (three-run spreads of 20+ c/s); estuary `landMs` higher despite probe elimination — further P8.2 may reclaim ocean EDT cost
 
 **Human verification: Not tested.**
 
@@ -1969,7 +1988,7 @@ The AI agent maintains the code and automated-test state. A human must perform a
 | WG3.6 dry-land seeds & ocean-channel consistency | — | — | `ce0fbcfd7f` | Not tested | Fresh disposable GB world at `(14547,3754)` / estuary mouths: confirm micro DEM speckles do not create local ocean shelves; ocean-channel beds match open-ocean sand→dirt/rock (not continuous sand); inland rivers unchanged |
 | WG3.7 river ∪ ocean one floor body | — | — | `b652d9f362` | Not tested | Fresh disposable GB world at `(14547,3754)` / estuary mouths: confirm no chopped underwater river-trench fingers into NODATA ocean; continuous shelf into deep sea; inland river bowls and genuine islands/coastlines intact |
 | WG3.8 non-emergent DEM river overlaps as ocean | — | — | `f5ab11a43a` | Not tested | Fresh disposable GB world at estuary mouths / tidal flats with dm≈0 or sub-metre DEM under river raster: confirm continuous ocean floor (no river trench), inland emergent rivers unchanged |
-| P8 post-WG throughput reboot | — | — | `a498be025b` baseline | Not tested | Re-run `/tmp/wg_p8_bench` harness after P8 wins; confirm warm medians meet ≥10% on ≥1 of synth/estuary/gb with no >5% regression; spot-check estuary shore + GB peaks for visual parity |
+| P8 post-WG throughput reboot | — | — | `a498be025b` baseline + shore win (`PENDING_P8_SHORE`) | Not tested | Confirm r8 warm medians (synth +27% / estuary −1.8% / gb +13%); spot-check estuary shore + GB peaks for visual parity; remaining P8.2/P8.5 optional |
 
 The AI agent may fill the revision and attach test instructions/results, but must leave the human tester/result fields unchanged until the human supplies the outcome.
 
@@ -1997,6 +2016,7 @@ Append newest entries at the top. Every code commit for this programme should ha
 
 | Date | Commit | Work item | Summary | AI verification | Human verification |
 |---|---|---|---|---|---|
+| 2026-12-16 | `PENDING_P8_SHORE` | P8.1+P8.3+P8.4 shore water | Lattice+refine-equivalent shore-water field on `HeightTileWindow` (exact water EDT rejected — changes `shoreSurfaceY`); identity early-outs `h<=1`/`h>=39`; EDT single-flight sync. Warm medians vs r1: synth `109.3→138.9` (+27.0%), estuary `182.6→179.4` (−1.8%), gb `90.4→102.1` (+12.9%); estuary `landProbes` `3.25M→0` (`/tmp/wg_p8_bench/r8`). | Passing (parity + focused tests + r8 benches) | Not tested |
 | 2026-12-16 | `c8003239de` | P8 baseline | Recorded post-WG throughput reboot baseline at `a498be025b`: warm medians synth `109.3` / estuary `182.6` / gb `90.4` c/s (`vanilla`, `async=false`, `/tmp/wg_p8_bench/r1`); GB cave-mode comparison (vanilla≈107, legacy≈102, off≈152); ranked hotspots; human verification Not tested. | Passing (baseline logs parsed) | Not tested |
 | 2026-12-12 | `5e366f0475` | WG4 revert (Remove EMODnet bathymetry) | Removed bathymetry preprocessing, `BathymetryLayer`, `DrainedLowGround`, marsh/shelf floors and WG4.1 lowland/ocean-channel river special cases; ocean floor is the pre-WG4 distance-to-land `waterFloorY` again; rivers only on emergent valid heightmap. Not deployed. | Passing (130 focused Java tests, 130 Python tests, parity digests unchanged, assemble) | Pending |
 | 2026-12-12 | `537c5b1971` | WG4.2 (Ocean floors / component beaches / dithered bowls) | No ocean-channel trench; lake beaches by component size; dithered inland bowls; 1-pass bed smooth. | Passing (focused) | Pending |

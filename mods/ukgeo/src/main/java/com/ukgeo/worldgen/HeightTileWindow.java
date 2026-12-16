@@ -43,8 +43,24 @@ final class HeightTileWindow {
      * (stricter than dry-land: kills 1-wide marsh fingers that paint concentric floor rings).
      */
     private volatile int[] oceanFloorDistSq;
+    /**
+     * Lazy shore-smooth water distance matching stepped lattice + local box refine (historical
+     * {@code nearestHeightSample} water path). Not exact Euclidean EDT — exact water distance
+     * changes {@code RiverBankFit.shoreSurfaceY} vs step-4+refine.
+     * <p>{@link #shoreWaterLatticeDistSq} is the lattice-phase field (coarse EDT per step phase).
+     * {@link #shoreWaterDistSq} caches refined results; {@link #SHORE_WATER_UNCOMPUTED} until refined.
+     */
+    private volatile int[] shoreWaterLatticeDistSq;
+    private volatile int[] shoreWaterDistSq;
+    private volatile boolean[] shoreWaterMask;
+    private volatile int shoreWaterBuildRadius = -1;
+    private volatile int shoreWaterBuildStep = -1;
+    /** Sentinel in {@link #shoreWaterDistSq}: lattice ready, refine not yet applied. */
+    static final int SHORE_WATER_UNCOMPUTED = -1;
     /** Lazy component-filtered ocean-floor seed mask (true = keeps seeding the ocean-floor EDT). */
     private volatile boolean[] oceanFloorSeeds;
+    /** Lazy: any NODATA/dm&lt;=0 sample (ocean-floor EDT may be needed). */
+    private volatile byte anyOceanFloorQueryState;
     /** Cached emergesAboveSea classification for samples; rebuilt when landSeedPolicy changes. */
     private volatile boolean[] emergentSamples;
     private volatile DryLandSeedPolicy landSeedPolicy = new DryLandSeedPolicy(1.0, 0.0, 120.0);
@@ -196,8 +212,14 @@ final class HeightTileWindow {
         landDistSq = null;
         oceanFloorDistSq = null;
         oceanFloorSeeds = null;
+        shoreWaterLatticeDistSq = null;
+        shoreWaterDistSq = null;
+        shoreWaterMask = null;
+        shoreWaterBuildRadius = -1;
+        shoreWaterBuildStep = -1;
         emergentSamples = null;
         anyLandState = 0;
+        anyOceanFloorQueryState = 0;
     }
 
     DryLandSeedPolicy landSeedPolicy() {
@@ -220,6 +242,29 @@ final class HeightTileWindow {
         anyLandState = (byte) (found ? 1 : -1);
         return found;
     }
+
+    /**
+     * True when any sample is represented ocean ({@code NODATA} or {@code dm <= 0}), so
+     * {@code waterFloorY} may call ocean-floor distance. False → skip ocean-floor seed+EDT.
+     */
+    boolean mayNeedOceanFloorSlope() {
+        byte state = anyOceanFloorQueryState;
+        if (state != 0) {
+            return state > 0;
+        }
+        short[] s = samples;
+        boolean found = false;
+        for (int i = 0; i < s.length; i++) {
+            int v = R16HeightTileLayer.normalizeSample(s[i]);
+            if (v == NODATA || v <= 0) {
+                found = true;
+                break;
+            }
+        }
+        anyOceanFloorQueryState = (byte) (found ? 1 : -1);
+        return found;
+    }
+
 
     /**
      * Conservative: false only when every sample within {@code margin} of the window's chunk is valid
@@ -317,7 +362,218 @@ final class HeightTileWindow {
      * Returns {@code -1} when none exists inside the radius (or the query falls outside the window).
      */
     double nearestOceanFloorLandBlocksOrNeg(int worldX, int worldZ, int maxRadius) {
+        if (!mayNeedOceanFloorSlope()) {
+            return -1.0;
+        }
         return nearestBlocksOrNeg(ensureOceanFloorDistanceField(), worldX, worldZ, maxRadius);
+    }
+
+    /**
+     * Shore-smooth water distance matching step+refine lattice search ({@code NODATA} or {@code dm <= 0}).
+     * @return blocks, or {@code -1} if none within {@code maxRadius}.
+     */
+    double nearestShoreWaterBlocksOrNeg(int worldX, int worldZ, int maxRadius, int step) {
+        int safeStep = Math.max(1, step);
+        ensureShoreWaterLatticeField(maxRadius, safeStep);
+        int localX = worldX - originBlockX;
+        int localZ = worldZ - originBlockZ;
+        if (localX < 0 || localZ < 0 || localX >= sizeX || localZ >= sizeZ || maxRadius < 0) {
+            return -1.0;
+        }
+        int idx = localZ * sizeX + localX;
+        int[] refined = shoreWaterDistSq;
+        int distSq = refined[idx];
+        if (distSq == SHORE_WATER_UNCOMPUTED) {
+            distSq = refineShoreWaterAt(idx, localX, localZ, maxRadius, safeStep);
+            refined[idx] = distSq;
+        }
+        if (distSq >= INF_DIST_SQ) {
+            return -1.0;
+        }
+        long maxSq = (long) maxRadius * (long) maxRadius;
+        if (distSq > maxSq) {
+            return -1.0;
+        }
+        return Math.sqrt(distSq);
+    }
+
+    private void ensureShoreWaterLatticeField(int radius, int step) {
+        int[] field = shoreWaterLatticeDistSq;
+        if (field != null && shoreWaterBuildRadius == radius && shoreWaterBuildStep == step) {
+            return;
+        }
+        synchronized (this) {
+            if (shoreWaterLatticeDistSq != null && shoreWaterBuildRadius == radius && shoreWaterBuildStep == step) {
+                return;
+            }
+            buildShoreWaterLatticeField(radius, step);
+        }
+    }
+
+    /**
+     * Lattice-phase distances via per-phase coarse Felzenszwalb EDT (same minima as stepped lattice
+     * scan). Refine is applied lazily per queried cell so inland window cells are not paid for.
+     */
+    private void buildShoreWaterLatticeField(int radius, int step) {
+        int n = sizeX * sizeZ;
+        boolean[] water = new boolean[n];
+        short[] s = samples;
+        boolean any = false;
+        for (int i = 0; i < n; i++) {
+            int v = R16HeightTileLayer.normalizeSample(s[i]);
+            boolean w = v == NODATA || v <= 0;
+            water[i] = w;
+            any |= w;
+        }
+        int[] lattice = new int[n];
+        java.util.Arrays.fill(lattice, INF_DIST_SQ);
+        int[] refined = new int[n];
+        java.util.Arrays.fill(refined, SHORE_WATER_UNCOMPUTED);
+        shoreWaterMask = water;
+        if (!any || radius < 0) {
+            shoreWaterLatticeDistSq = lattice;
+            shoreWaterDistSq = refined;
+            shoreWaterBuildRadius = radius;
+            shoreWaterBuildStep = step;
+            return;
+        }
+
+        EdtScratch scratch = EDT_SCRATCH.get();
+        int maxCoarse = (Math.max(sizeX, sizeZ) + step - 1) / step + 2;
+        scratch.ensure(Math.max(maxCoarse, Math.max(sizeX, sizeZ)));
+        int[] line = scratch.line;
+        int[] envelope = scratch.envelope;
+        double[] zb = scratch.zb;
+        // Temporary coarse buffer reused per phase.
+        int[] coarse = new int[maxCoarse * maxCoarse];
+
+        for (int pz = 0; pz < step; pz++) {
+            for (int px = 0; px < step; px++) {
+                int coarseW = (sizeX - px + step - 1) / step;
+                int coarseH = (sizeZ - pz + step - 1) / step;
+                if (coarseW <= 0 || coarseH <= 0) {
+                    continue;
+                }
+                boolean anySeed = false;
+                for (int cz = 0; cz < coarseH; cz++) {
+                    int wz = pz + cz * step;
+                    int wRow = wz * sizeX;
+                    int cRow = cz * coarseW;
+                    for (int cx = 0; cx < coarseW; cx++) {
+                        int wx = px + cx * step;
+                        if (water[wRow + wx]) {
+                            coarse[cRow + cx] = 0;
+                            anySeed = true;
+                        } else {
+                            coarse[cRow + cx] = INF_DIST_SQ;
+                        }
+                    }
+                }
+                if (!anySeed) {
+                    continue;
+                }
+                for (int x = 0; x < coarseW; x++) {
+                    squaredDistance1d(coarse, x, coarseW, coarseH, line, envelope, zb);
+                }
+                for (int z = 0; z < coarseH; z++) {
+                    squaredDistance1d(coarse, z * coarseW, 1, coarseW, line, envelope, zb);
+                }
+                long stepSq = (long) step * (long) step;
+                for (int cz = 0; cz < coarseH; cz++) {
+                    int wz = pz + cz * step;
+                    int wRow = wz * sizeX;
+                    int cRow = cz * coarseW;
+                    for (int cx = 0; cx < coarseW; cx++) {
+                        int c = coarse[cRow + cx];
+                        if (c >= INF_DIST_SQ) {
+                            continue;
+                        }
+                        long blockSq = c * stepSq;
+                        if (blockSq >= INF_DIST_SQ) {
+                            continue;
+                        }
+                        lattice[wRow + px + cx * step] = (int) blockSq;
+                    }
+                }
+            }
+        }
+
+        shoreWaterLatticeDistSq = lattice;
+        shoreWaterDistSq = refined;
+        shoreWaterBuildRadius = radius;
+        shoreWaterBuildStep = step;
+    }
+
+    /** Lattice seed recovery (scan-order tie-break) + local box refine; returns INF when empty. */
+    private int refineShoreWaterAt(int idx, int localX, int localZ, int radius, int step) {
+        int latticeDistSq = shoreWaterLatticeDistSq[idx];
+        if (latticeDistSq >= INF_DIST_SQ) {
+            return INF_DIST_SQ;
+        }
+        boolean[] water = shoreWaterMask;
+        int radiusSquared = radius * radius;
+        int bestDx = 0;
+        int bestDz = 0;
+        boolean found = false;
+        // First lattice water at this exact distSq in scan order == historical tie-break.
+        outer:
+        for (int dz = -radius; dz <= radius; dz += step) {
+            int wz = localZ + dz;
+            if (wz < 0 || wz >= sizeZ) {
+                continue;
+            }
+            int wRow = wz * sizeX;
+            int dzSq = dz * dz;
+            for (int dx = -radius; dx <= radius; dx += step) {
+                int d2 = dzSq + dx * dx;
+                if (d2 != latticeDistSq || d2 > radiusSquared) {
+                    continue;
+                }
+                int wx = localX + dx;
+                if (wx < 0 || wx >= sizeX) {
+                    continue;
+                }
+                if (water[wRow + wx]) {
+                    bestDx = dx;
+                    bestDz = dz;
+                    found = true;
+                    break outer;
+                }
+            }
+        }
+        if (!found) {
+            return INF_DIST_SQ;
+        }
+        int best = latticeDistSq;
+        if (step <= 1) {
+            return best;
+        }
+        int minDx = Math.max(-radius, bestDx - step);
+        int maxDx = Math.min(radius, bestDx + step);
+        int minDz = Math.max(-radius, bestDz - step);
+        int maxDz = Math.min(radius, bestDz + step);
+        for (int dz = minDz; dz <= maxDz; dz++) {
+            int wz = localZ + dz;
+            if (wz < 0 || wz >= sizeZ) {
+                continue;
+            }
+            int wRow = wz * sizeX;
+            int dzSq = dz * dz;
+            for (int dx = minDx; dx <= maxDx; dx++) {
+                int candidate = dzSq + dx * dx;
+                if (candidate >= best || candidate > radiusSquared) {
+                    continue;
+                }
+                int wx = localX + dx;
+                if (wx < 0 || wx >= sizeX) {
+                    continue;
+                }
+                if (water[wRow + wx]) {
+                    best = candidate;
+                }
+            }
+        }
+        return best;
     }
 
     private double nearestBlocksOrNeg(int[] field, int worldX, int worldZ, int maxRadius) {
@@ -342,12 +598,14 @@ final class HeightTileWindow {
         if (field != null) {
             return field;
         }
-        field = buildDistanceField(true);
         synchronized (this) {
-            if (landDistSq == null) {
-                landDistSq = field;
+            field = landDistSq;
+            if (field != null) {
+                return field;
             }
-            return landDistSq;
+            field = buildDistanceField(true);
+            landDistSq = field;
+            return field;
         }
     }
 
@@ -356,12 +614,14 @@ final class HeightTileWindow {
         if (field != null) {
             return field;
         }
-        field = buildDistanceField(false);
         synchronized (this) {
-            if (oceanFloorDistSq == null) {
-                oceanFloorDistSq = field;
+            field = oceanFloorDistSq;
+            if (field != null) {
+                return field;
             }
-            return oceanFloorDistSq;
+            field = buildDistanceField(false);
+            oceanFloorDistSq = field;
+            return field;
         }
     }
 
@@ -412,12 +672,14 @@ final class HeightTileWindow {
         if (seeds != null) {
             return seeds;
         }
-        seeds = buildOceanFloorSeeds();
         synchronized (this) {
-            if (oceanFloorSeeds == null) {
-                oceanFloorSeeds = seeds;
+            seeds = oceanFloorSeeds;
+            if (seeds != null) {
+                return seeds;
             }
-            return oceanFloorSeeds;
+            seeds = buildOceanFloorSeeds();
+            oceanFloorSeeds = seeds;
+            return seeds;
         }
     }
 

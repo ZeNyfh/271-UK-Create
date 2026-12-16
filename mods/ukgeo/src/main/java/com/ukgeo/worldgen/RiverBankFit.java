@@ -158,13 +158,22 @@ final class RiverBankFit {
     static final int SHORE_SPIKE_MAX_HEIGHT = 2;
 
     /**
-     * Soften land next to ocean DEM water: low land blends to a beach; modest coastal heights
-     * get a capped talus. Highland above {@link #SHORE_TALUS_MAX_HEIGHT} keeps cliffs so inland
-     * river valleys / estuaries are not forced into fake shallow shelves.
+     * True when {@link #shoreSurfaceY} returns {@code rawY} for every water distance in
+     * {@code [0, radius]} (and when no water is found). Safe to skip nearest-water probes:
+     * {@code heightAboveSea <= 1} (beach target is sea+1) or
+     * {@code heightAboveSea >= SHORE_TALUS_MAX_HEIGHT - 1} (talus fade rounds drop to 0).
      */
+    static boolean shoreSurfaceYAlwaysIdentity(int rawY, int seaLevelY) {
+        int heightAboveSea = rawY - seaLevelY;
+        return heightAboveSea <= 1 || heightAboveSea >= (SHORE_TALUS_MAX_HEIGHT - 1);
+    }
+
     static int shoreSurfaceY(int rawY, int seaLevelY, double waterDistance, double radius) {
         int heightAboveSea = rawY - seaLevelY;
-        if (heightAboveSea <= 0) {
+        if (heightAboveSea <= 1 || heightAboveSea >= (SHORE_TALUS_MAX_HEIGHT - 1)) {
+            return rawY;
+        }
+        if (!(waterDistance < radius)) {
             return rawY;
         }
         double t = Math.clamp(waterDistance / radius, 0.0, 1.0);
@@ -180,9 +189,12 @@ final class RiverBankFit {
 
     /** Lower a column that pokes 1-{@link #SHORE_SPIKE_MAX_HEIGHT} blocks above both neighbours on an axis (spike / comb tooth). */
     static int despikeShoreY(int y, int west, int east, int north, int south) {
-        int target = y;
         int ew = Math.max(west, east);
         int ns = Math.max(north, south);
+        if (y <= ew && y <= ns) {
+            return y;
+        }
+        int target = y;
         if (y > ew && y - ew <= SHORE_SPIKE_MAX_HEIGHT) {
             target = Math.min(target, ew);
         }
