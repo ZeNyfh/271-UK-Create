@@ -358,10 +358,19 @@ final class ChunkTerrainPlanner {
         enforceWaterColumns(plan, chunk, null);
     }
 
+    /**
+     * Solid for {@link #enforceWaterColumns} contact search: not air and no fluid
+     * (matches the air / water / non-empty-fluid skip in the scan loop).
+     */
+    private static boolean isSolidContactCandidate(BlockState state) {
+        return !state.isAir() && state.getFluidState().isEmpty();
+    }
+
     static void enforceWaterColumns(Plan plan, ChunkAccess chunk, WorldGenRegion region) {
         long startNanos = System.nanoTime();
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
         int minBuildY = chunk.getMinBuildHeight();
+        boolean anyPlannedWater = false;
         for (int localZ = 0; localZ < CHUNK_SIZE; localZ++) {
             for (int localX = 0; localX < CHUNK_SIZE; localX++) {
                 ColumnPlan column = plan.columns[localZ * CHUNK_SIZE + localX];
@@ -370,16 +379,33 @@ final class ChunkTerrainPlanner {
                     clearUnplannedSurfaceWater(chunk, cursor, localX, localZ, column.terrainTop());
                     continue;
                 }
+                anyPlannedWater = true;
                 int solidContact = Math.max(minBuildY, column.terrainTop());
                 boolean foundSolid = false;
-                for (int y = waterSurfaceY; y >= minBuildY + 1; y--) {
-                    BlockState existing = chunk.getBlockState(cursor.set(localX, y, localZ));
-                    if (existing.isAir() || existing.is(Blocks.WATER) || !existing.getFluidState().isEmpty()) {
+                // Scan down for the highest solid at/below the water plane. Skip air-only /
+                // fluid-only sections (ocean water columns) without per-block reads.
+                for (int y = waterSurfaceY; y >= minBuildY + 1; ) {
+                    int sectionIndex = chunk.getSectionIndex(y);
+                    LevelChunkSection section = chunk.getSection(sectionIndex);
+                    int sectionBottom = y & ~15;
+                    int yEnd = Math.max(minBuildY + 1, sectionBottom);
+                    if (section.hasOnlyAir() || !section.maybeHas(ChunkTerrainPlanner::isSolidContactCandidate)) {
+                        y = sectionBottom - 1;
                         continue;
                     }
-                    solidContact = y;
-                    foundSolid = true;
-                    break;
+                    for (int sy = y; sy >= yEnd; sy--) {
+                        BlockState existing = section.getBlockState(localX, sy & 15, localZ);
+                        if (existing.isAir() || existing.is(Blocks.WATER) || !existing.getFluidState().isEmpty()) {
+                            continue;
+                        }
+                        solidContact = sy;
+                        foundSolid = true;
+                        break;
+                    }
+                    if (foundSolid) {
+                        break;
+                    }
+                    y = sectionBottom - 1;
                 }
                 if (!foundSolid) {
                     solidContact = minBuildY;
@@ -400,7 +426,10 @@ final class ChunkTerrainPlanner {
                 clearWaterAboveSurface(chunk, cursor, localX, localZ, waterSurfaceY);
             }
         }
-        floodSurfaceConnectedCaves(plan, chunk, region);
+        // No planned water and no neighbor region → flood cannot seed; skip BitSet/BFS entirely.
+        if (anyPlannedWater || region != null) {
+            floodSurfaceConnectedCaves(plan, chunk, region);
+        }
         logTiming("ChunkTerrainPlanner.enforceWaterColumns", chunk, startNanos);
     }
 
@@ -440,31 +469,72 @@ final class ChunkTerrainPlanner {
                 }
             }
         }
-        BitSet visited = new BitSet(Math.max(1, (maxBuildY - minBuildY) * CHUNK_SIZE * CHUNK_SIZE));
+        // No planned water and no neighbor region → nothing to seed.
+        if (maxPlannedCeiling == Integer.MIN_VALUE && region == null) {
+            return;
+        }
+        // Neighbor scannedTop can exceed planned ceiling by at most +32; size BitSet to that band.
+        int visitMaxY;
+        if (maxPlannedCeiling == Integer.MIN_VALUE) {
+            visitMaxY = maxBuildY - 1;
+        } else if (region == null) {
+            visitMaxY = maxPlannedCeiling;
+        } else {
+            visitMaxY = Math.min(maxBuildY - 1, maxPlannedCeiling + 32);
+        }
+        BitSet visited = new BitSet(Math.max(1, (visitMaxY - minBuildY + 1) * CHUNK_SIZE * CHUNK_SIZE));
         ArrayDeque<Long> queue = new ArrayDeque<>();
         HashSet<Long> worldVisited = region == null ? null : new HashSet<>();
         ArrayDeque<Long> worldPosQueue = region == null ? null : new ArrayDeque<>();
         ArrayDeque<Integer> worldCeilQueue = region == null ? null : new ArrayDeque<>();
-        for (int localZ = 0; localZ < CHUNK_SIZE; localZ++) {
-            for (int localX = 0; localX < CHUNK_SIZE; localX++) {
-                int ceiling = ceilings[localZ * CHUNK_SIZE + localX];
-                if (ceiling == Integer.MIN_VALUE) {
-                    continue;
-                }
-                for (int y = minBuildY + 1; y <= ceiling; y++) {
-                    if (!chunk.getBlockState(cursor.set(localX, y, localZ)).is(Blocks.WATER)) {
+
+        // Seed planned-water columns; skip sections that cannot contain water.
+        if (maxPlannedCeiling != Integer.MIN_VALUE) {
+            int sectionsCount = chunk.getSectionsCount();
+            LevelChunkSection[] sections = new LevelChunkSection[sectionsCount];
+            boolean[] sectionHasWater = new boolean[sectionsCount];
+            for (int s = 0; s < sectionsCount; s++) {
+                LevelChunkSection sec = chunk.getSection(s);
+                sections[s] = sec;
+                sectionHasWater[s] = !sec.hasOnlyAir() && sec.maybeHas(ChunkTerrainPlanner::isWaterBlockState);
+            }
+            for (int localZ = 0; localZ < CHUNK_SIZE; localZ++) {
+                for (int localX = 0; localX < CHUNK_SIZE; localX++) {
+                    int ceiling = ceilings[localZ * CHUNK_SIZE + localX];
+                    if (ceiling == Integer.MIN_VALUE) {
                         continue;
                     }
-                    int idx = ((y - minBuildY) * CHUNK_SIZE + localZ) * CHUNK_SIZE + localX;
-                    if (visited.get(idx)) {
+                    int yLo = minBuildY + 1;
+                    if (yLo > ceiling) {
                         continue;
                     }
-                    visited.set(idx);
-                    queue.add(packFloodNode(localX, y, localZ, ceiling));
+                    int minSec = chunk.getSectionIndex(yLo);
+                    int maxSec = chunk.getSectionIndex(ceiling);
+                    for (int s = minSec; s <= maxSec; s++) {
+                        if (!sectionHasWater[s]) {
+                            continue;
+                        }
+                        int secBottom = chunk.getSectionYFromSectionIndex(s) << 4;
+                        int yStart = Math.max(yLo, secBottom);
+                        int yEnd = Math.min(ceiling, secBottom + 15);
+                        LevelChunkSection sec = sections[s];
+                        for (int y = yStart; y <= yEnd; y++) {
+                            if (!sec.getBlockState(localX, y & 15, localZ).is(Blocks.WATER)) {
+                                continue;
+                            }
+                            int idx = ((y - minBuildY) * CHUNK_SIZE + localZ) * CHUNK_SIZE + localX;
+                            if (visited.get(idx)) {
+                                continue;
+                            }
+                            visited.set(idx);
+                            queue.add(packFloodNode(localX, y, localZ, ceiling));
+                        }
+                    }
                 }
             }
         }
         // Surface-open air on dry columns next to planned water: seed flood up to neighbor plane.
+        if (maxPlannedCeiling != Integer.MIN_VALUE) {
         for (int localZ = 0; localZ < CHUNK_SIZE; localZ++) {
             for (int localX = 0; localX < CHUNK_SIZE; localX++) {
                 int index = localZ * CHUNK_SIZE + localX;
@@ -508,6 +578,7 @@ final class ChunkTerrainPlanner {
                     queue.add(packFloodNode(localX, y, localZ, neighborCeil));
                 }
             }
+        }
         }
         // Seed from loaded neighbor-chunk edge water into this chunk's border air.
         if (region != null) {

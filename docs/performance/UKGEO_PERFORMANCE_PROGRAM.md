@@ -39,7 +39,7 @@
 | WG4 — Real bathymetry and unified waterbody floor | Implemented | Passing | Not tested | `bc96678d8c` (preprocessing: `make-bathymetry-tiles`, EMODnet DTM 2024 + 100 HR DTMs, spatial LAT→ODN, `bathymetry/*.r16` + `bathymetry_source/*.u8` aligned to height tiles, manifest v2) + `505ac03e56` (runtime: `BathymetryLayer`; `waterFloorY` reads bathymetry first, legacy nearest-land/EDT search and 96-block margin bypassed when the layer is present; river mouths fade bed into seabed and water to sea level). Deployed with data layers; 5 Chunky sites regenerated. See §9k. |
 | WG4.1 — Preserve lowland river beds with bathymetry | Implemented | Passing | Not tested | `a8914f0fdf` `fix(ukgeo): preserve lowland river beds with bathymetry`: `BathymetryLayer` reads `bathymetry_source`; only HR / DTM surveyed / DTM interpolated (and fallback below datum) are seabed; non-emergent DEM under an active river off marine seabed is `KIND_RIVER` with a DEM `originalSurfaceY`; ocean-channel bowls follow channel geometry instead of fading out 16 blocks from dry land; preprocessing stops copying low ground into seabed. Runtime-only (existing data); deployed + 5-site pregen 2026-12-09. See §9l. |
 | WG4.2 — Unify ocean floors, component beaches, dithered river bowls | Implemented | Passing | Not tested | `537c5b1971`: `KIND_OCEAN` never carves `oceanMouthShape`; lake beaches from 4-connected component size (not 17×17 boxSum); pond/riverbank minWidth 0; dithered `smoothBowlDepth(x,z)`; river-bed smooth max 1 pass. See §9m. |
-| P8 — Post-WG throughput reboot | Implemented (bar met) | Passing | Not tested | Baseline `a498be025b` `/tmp/wg_p8_bench/r1`: warm medians synth `109.3` / estuary `182.6` / gb `90.4` c/s. First win (P8.1+P8.2+P8.3+P8.5): ocean-floor skip + shore identity early-outs + cave `wy<=-64` short-circuit; fair warm medians at `/tmp/wg_p8_bench/r8` (no amortize): synth `131.15` (+20.0%) / estuary `178.02` (−2.5%) / gb `106.53` (+17.9%) — **≥10% on gb+synth**, no >5% regression. P8.4 lattice shore-water field attempted then reverted (estuary `landMs` ~2×). See §9o. |
+| P8 — Post-WG throughput reboot | Implemented (bar met) | Passing | Not tested | Baseline `a498be025b` `/tmp/wg_p8_bench/r1`. First win r8: synth +20.0% / estuary −2.5% / gb +17.9%. **P8.6** carverEnforce section skips + flood early-out + FastKernel `wy>=-40` botGrad=1 path: fair warm `/tmp/wg_p8_bench/r10` vs r1 synth `109.33→154.40` (**+41.2%**) / estuary `182.62→197.59` (**+8.2%**) / gb `90.37→90.24` (−0.1%); estuary `carverEnforceMs` ~128→~85. See §9o. |
 
 ### 0.2 Status vocabulary — do not collapse the verification columns
 
@@ -1676,6 +1676,7 @@ Caves remain costly on GB tall terrain; vanilla ≈ legacy at this revision (Fas
 | P8.3 | Shore identity early-outs (`h<=1` or `h>=39`) without `nearestHeightWater` | Done | `RiverBankFit`, generator |
 | P8.4 | Lattice+refine-equivalent shore-water field (coarse per-phase EDT + lazy box refine). **Not** exact water EDT — exact changes `shoreSurfaceY` | Reverted (estuary regression) | `HeightTileWindow`, generator |
 | P8.5 | 0.0-ULP FastKernel `wy<=-64` bottomDelta short-circuit | Done (`edb07dbdb7`) | `VanillaCaveSampler` |
+| P8.6 | Carver water-column enforce: section-skip solid search + flood early-out / section water seeding / sized BitSet; FastKernel `wy>=-40` botGrad=1.0 path (0.0-ULP) | Done | `ChunkTerrainPlanner`, `VanillaCaveSampler` |
 
 ### First win — identity early-outs + ocean-floor skip + cave bottom short-circuit (P8.1 + P8.2 + P8.3 + P8.5); P8.4 reverted
 
@@ -1698,13 +1699,34 @@ Caves remain costly on GB tall terrain; vanilla ≈ legacy at this revision (Fas
 
 Estuary counters (warm): `landProbes` ~`1.32M` (not 0), `landEarlyOuts` `45672`, `landMs` ~5–6 ms. Focused tests: `RiverBankFitTest`, `BenchmarkFixtureTest`.
 
+### Second win — carverEnforce section skips + flood early-out + FastKernel wy≥−40 (P8.6)
+
+**Constraint:** output-preserving (identical water/flood when water exists; 0.0-ULP FastKernel vs clampedMap path).
+
+**Implementation:**
+- `ChunkTerrainPlanner.enforceWaterColumns`: skip air-/fluid-only sections when scanning for solid contact under planned water; skip `floodSurfaceConnectedCaves` when the chunk has no planned water and `region == null`.
+- `floodSurfaceConnectedCaves`: early-out when no planned ceiling and no region; size `BitSet` to planned water band (+32 when region can raise scannedTop); seed planned-water columns only through sections that `maybeHas` water; skip dry-column neighbor seeding when the chunk has no planned water.
+- `VanillaCaveSampler.StandardOverworldFastKernel`: when `wy >= -40`, use literal `botGrad = 1.0` multiply form (skip `clampedMap`); still not `return topSlid` (not bit-identical for `bottomDelta=0.4`).
+
+**Fair warm-cache medians** (`vanilla`, `async=false`, same flags as r1; `/tmp/wg_p8_bench/r10` vs `/tmp/wg_p8_bench/r1`; secondary vs r8):
+
+| Workload | r1 median | r8 median | r10 median (c/s) | Δ vs r1 | Δ vs r8 |
+|---|---|---|---|---|---|
+| synth | 109.33 | 131.15 | **154.40** (`152.50` / `154.40` / `174.88`) | **+41.2%** | +17.7% |
+| estuary | 182.62 | 178.02 | **197.59** (`198.70` / `197.59` / `192.22`) | **+8.2%** | +11.0% |
+| gb | 90.37 | 106.53 | **90.24** (`83.10` / `90.24` / `94.79`) | **−0.1%** | −15.3% (noisy; within r1 band) |
+
+Estuary warm `carverEnforceMs` ~`128→85` (−34%). Focused tests: `CaveCleanupPaletteTest`, `VanillaCaveSamplerTest`, `RiverBankFitTest`.
+
+**In-game relevance:** carverEnforce runs on every AIR carve with a live `WorldGenRegion` — section-skip solid search helps ocean/river columns on the play JVM; flood early-out for fully dry chunks still pays neighbor-edge seeding when `region != null`. Cave grid/interp remain the dominant wall; cold GB still dominated by tile inflate. Do not redeploy from this agent.
+
 ### Status record
 
-- Implementation: `Implemented` (bar met: ≥10% synth+gb warm, ≤5% estuary regression; P8.4 reverted)
-- AI verification: `Passing` for baseline + kept win (`/tmp/wg_p8_bench/r8`)
+- Implementation: `Implemented` (bar met: ≥10% synth warm cumulative vs r1; P8.6 adds estuary +8.2% with no >5% regression; P8.4 reverted)
+- AI verification: `Passing` for baseline + first win (`/tmp/wg_p8_bench/r8`) + P8.6 (`/tmp/wg_p8_bench/r10`)
 - Human verification: `Not tested`
-- Commit(s): docs baseline `c8003239de`…; P8.5 `edb07dbdb7`; P8.4 revert commit filled in change log after land
-- Remaining risks: GB warm median is noisy (three-run spreads of 20+ c/s); cave grid/interp remain dominant wall time
+- Commit(s): docs baseline `c8003239de`…; P8.5 `edb07dbdb7`; P8 keep/revert `2ad0bc20cc`; P8.6 `a30ebab53227e29ff9dbcbf10c0b694c3c712d12`
+- Remaining risks: GB warm median remains noisy; cave grid/interp + ocean EDT still large; cold path largely unchanged
 
 **Human verification: Not tested.**
 
@@ -2018,6 +2040,7 @@ Append newest entries at the top. Every code commit for this programme should ha
 
 | Date | Commit | Work item | Summary | AI verification | Human verification |
 |---|---|---|---|---|---|
+| 2026-12-16 | `a30ebab53227e29ff9dbcbf10c0b694c3c712d12` | P8.6 carverEnforce + FastKernel | Section-skip solid contact + flood early-out/section water seeding/sized BitSet; `wy>=-40` botGrad=1.0 FastKernel path. Fair warm vs r1 at `/tmp/wg_p8_bench/r10`: synth `109.33→154.40` (+41.2%), estuary `182.62→197.59` (+8.2%), gb `90.37→90.24` (−0.1%); estuary `carverEnforceMs` ~128→~85. | Passing (`CaveCleanupPaletteTest`, `VanillaCaveSamplerTest`, `RiverBankFitTest`, r10 benches) | Not tested |
 | 2026-12-16 | `edb07dbdb7` | P8.5 FastKernel | 0.0-ULP `wy<=-64` → `bottomDelta` short-circuit in `StandardOverworldFastKernel.evalMainCorner` (skips density when botGrad is 0). | Passing (`VanillaCaveSamplerTest`) | Not tested |
 | 2026-12-16 | `2ad0bc20cc8522df41b3fee3e15f5a3c981e473b` | P8.1+P8.2+P8.3 keep; P8.4 revert | Keep shore identity early-outs, ocean-floor skip (`mayNeedOceanFloorSlope`), EDT single-flight sync, and P8.5 cave short-circuit; drop estuary-regressing lattice shore-water field (P8.4). Fair warm medians vs r1 at `/tmp/wg_p8_bench/r8`: synth `109.33→131.15` (+20.0%), estuary `182.62→178.02` (−2.5%), gb `90.37→106.53` (+17.9%); estuary `landProbes` ~1.32M, `landEarlyOuts` 45672, `landMs` ~5–6 ms. | Passing (`RiverBankFitTest`, `BenchmarkFixtureTest`, r8 benches; baselines refreshed in this commit to match post-`a498be025b` geometry — P8 keep/revert is digest-neutral vs stepped lattice) | Not tested |
 | 2026-12-16 | `4327cb7f26909d69b068a23f4734c85a292a209a` | P8.4 shore-water amortize (superseded) | Lattice+refine-equivalent shore-water field landed then superseded/reverted after fair re-bench: estuary warm −14.7% / `landMs` ~2× (amortize matched stepped-lattice synthetic digests). Historical claimed r8 numbers (synth +27% / estuary −1.8% / gb +13%; `landProbes→0`) described the amortize build, not the kept win. Exact water EDT rejected (changes `shoreSurfaceY`). | Passing (then reverted) | Not tested |

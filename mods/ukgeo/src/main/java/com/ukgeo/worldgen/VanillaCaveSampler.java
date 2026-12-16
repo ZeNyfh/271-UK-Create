@@ -1652,6 +1652,10 @@ final class VanillaCaveSampler {
                 : evalUndergroundBranch(wx, wy, wz, td, colSpag2dElev);
             // slideOverworld with neutralised top slide (Constant(1.0)):
             double topSlid = 1.0 * (df13 + (-TOP_DELTA)) + TOP_DELTA;
+            // botGrad==1 for wy>=-40 — same multiply form as clampedMap(1.0) for 0.0-ULP.
+            if (wy >= -40) {
+                return 1.0 * (topSlid + (-this.bottomDelta)) + this.bottomDelta;
+            }
             double botGrad = Mth.clampedMap((double) wy, -64.0, -40.0, 0.0, 1.0);
             return botGrad * (topSlid + (-this.bottomDelta)) + this.bottomDelta;
         }
