@@ -242,9 +242,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     /** 8×8-chunk regions map ore → origins whose SliceBag AABB overlaps the region (safer than dense voxel bags). */
     private static final boolean ENABLE_ORE_REGION_INDEX = !Boolean.getBoolean("ukgeo.disableOreRegionIndex");
     private static final int ORE_REGION_CHUNK_SIZE = Math.max(2, Integer.getInteger("ukgeo.oreRegionChunkSize", 8));
-    // ponytail: ceiling 131072 recent empties — upgrade to sharded LRU if CSV pregen still rebuild-storms.
-    private static final int MAX_ORE_EMPTY_ORIGIN_CACHE = Integer.getInteger("ukgeo.maxOreEmptyOriginCache", 131072);
-    private static final int MAX_ORE_REGION_INDEX_ENTRIES = Integer.getInteger("ukgeo.maxOreRegionIndexEntries", 16384);
+    // FIFO recent empties — keep across watchdog clears; bump further / sharded LRU if CSV still storms.
+    private static final int MAX_ORE_EMPTY_ORIGIN_CACHE = Integer.getInteger("ukgeo.maxOreEmptyOriginCache", 262144);
+    private static final int MAX_ORE_REGION_INDEX_ENTRIES = Integer.getInteger("ukgeo.maxOreRegionIndexEntries", 65536);
     private static final VeinPlan[] NO_ORE_VEIN_PLANS = new VeinPlan[0];
     private static final OreSliceBag EMPTY_ORE_SLICE_BAG = new OreSliceBag(
         new double[0], new double[0], new double[0],
@@ -3903,9 +3903,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                     if (!originCanReachChunk(chunk, originChunkX, originChunkZ, maxTravelBlocks)) {
                         continue;
                     }
-                    // Mineral ores have baseAttempts=0 — score 0 at origin means empty forever (skip bag rebuild).
-                    if (mineralVeinOre && scoreLayer != null
-                        && scoreLayer.sampleOrDefault(originChunkX * 16 + 8, originChunkZ * 16 + 8, 0) == 0) {
+                    // baseAttempts=0 + score 0 ⇒ scaled attempts always 0 (minerals, gold, …) — skip bag rebuild.
+                    if (originIsDeterministicallyEmpty(ore, scoreLayer, originChunkX, originChunkZ)) {
                         rememberEmptyOrigin(originChunkX, originChunkZ, ore.name());
                         continue;
                     }
@@ -4020,6 +4019,12 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             if (perf != null) perf.recordSliceBagHit();
             return EMPTY_ORE_SLICE_BAG;
         }
+        // Cheap tile read beats vein/slice rebuild when score guarantees zero attempts.
+        if (originIsDeterministicallyEmpty(ore, scoreLayer, originChunkX, originChunkZ)) {
+            rememberEmptyOrigin(originChunkX, originChunkZ, ore.name());
+            if (perf != null) perf.recordSliceBagHit();
+            return EMPTY_ORE_SLICE_BAG;
+        }
         OriginOreKey key = new OriginOreKey(originChunkX, originChunkZ, ore.name());
         OreSliceBag cached = ORE_SLICE_BAG_CACHE.get(key);
         if (cached != null) {
@@ -4038,6 +4043,19 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             return built;
         }
         return existing;
+    }
+
+    /** score-layer ore with baseAttempts=0 and tile score 0 can never roll a vein at this origin. */
+    private static boolean originIsDeterministicallyEmpty(
+        OreDefinition ore,
+        U8OreTileLayer scoreLayer,
+        int originChunkX,
+        int originChunkZ
+    ) {
+        if (scoreLayer == null || ore.baseAttempts() != 0.0) {
+            return false;
+        }
+        return scoreLayer.sampleOrDefault(originChunkX * 16 + 8, originChunkZ * 16 + 8, 0) == 0;
     }
 
     private static OreSliceBag buildOreSliceBag(
@@ -4245,9 +4263,15 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         return ORE_EMPTY_ORIGIN_NAME_IDS.computeIfAbsent(oreName, n -> ORE_EMPTY_ORIGIN_NEXT_ID.getAndIncrement());
     }
 
+    /**
+     * Collision-free pack: oreId (16) | chunkX (24) | chunkZ (24). XOR with full packOriginChunk
+     * overlapped oreId into chunkX bits and could alias distinct (ore, origin) pairs.
+     */
     private static long packEmptyOriginKey(int originChunkX, int originChunkZ, String oreName) {
         int oreId = oreEmptyOriginNameId(oreName);
-        return ((long) oreId << 42) ^ packOriginChunk(originChunkX, originChunkZ);
+        return ((long) (oreId & 0xffff) << 48)
+            | ((long) (originChunkX & 0xffffff) << 24)
+            | ((long) (originChunkZ & 0xffffff));
     }
 
     private static boolean isRememberedEmptyOrigin(int ox, int oz, String oreName) {
@@ -5879,14 +5903,20 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
           .append(",evict=").append(s.evictions()).append("}");
     }
 
-    /** Clears ore vein / empty-origin / region-index caches used during bulk pregen. Safe to call mid-run after Chunky pause. */
+    /**
+     * Clears vein/slice/region-index caches used during bulk pregen. Safe mid-run after Chunky pause.
+     * Keeps empty-origin negatives: they are deterministic from tiles+defs, and clearing them under the
+     * Chunky watchdog caused rebuild storms (emptyOriginsCached≈0, avgOre dominated plan).
+     */
     public static void clearPregenCaches() {
         ORE_VEIN_PLAN_CACHE.clear();
         ORE_SLICE_BAG_CACHE.clear();
-        ORE_EMPTY_ORIGINS.clear();
-        // Do NOT clear ORE_EMPTY_ORIGIN_NAME_IDS (stable ids) unless you also reset NEXT_ID — safer leave name ids.
+        // Do NOT clear ORE_EMPTY_ORIGINS or ORE_EMPTY_ORIGIN_NAME_IDS.
         ORE_REGION_INDEX.clear();
-        UkGeoMod.LOGGER.info("UKGeo cleared pregen caches (vein plans, slice bags, empty origins, region index)");
+        UkGeoMod.LOGGER.info(
+            "UKGeo cleared pregen caches (vein plans, slice bags, region index; empty origins kept size={})",
+            ORE_EMPTY_ORIGINS.size()
+        );
     }
 
     public static int pregenEmptyOriginCacheSize() {

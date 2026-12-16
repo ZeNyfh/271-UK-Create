@@ -25,10 +25,12 @@
 -Dukgeo.slowPlanWarnMs=500
 
 # Larger ore caches than play: CSV jumps across deposits; 65k thrashed (veinPlanHitRate~0.1%).
+# Region index 16k thrashed under multi-ore CSV (oreIndexHitRate~40%); empty origins must stay large
+# so watchdog vein/slice clears do not force full origin rebuild storms.
 -Dukgeo.maxOreVeinPlanCache=262144
 -Dukgeo.maxOreSliceBagCache=262144
--Dukgeo.maxOreEmptyOriginCache=131072
--Dukgeo.maxOreRegionIndexEntries=16384
+-Dukgeo.maxOreEmptyOriginCache=262144
+-Dukgeo.maxOreRegionIndexEntries=65536
 # 0 = partial FileChannel reads (avoid caching 20MB+ .r16rg blobs / humongous GC).
 # Do NOT raise regionFileCacheEntries — use decoded layer caches + shared channels instead.
 -Dukgeo.regionFileCacheEntries=0

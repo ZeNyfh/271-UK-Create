@@ -189,7 +189,7 @@ Pregen generation must match normal play. Optimize with caches and IO only — n
 - FIFO empty-origin `BoundedCache` (soft-cap-without-eviction removed; recent empties stay useful under churn)
 - Larger ore caches (`maxOreVeinPlanCache` / `maxOreSliceBagCache` / `maxOreEmptyOriginCache` / `maxOreRegionIndexEntries`)
 - Packed region reads use partial FileChannel I/O by default (`ukgeo.regionFileCacheEntries=0`); full-file cache is an opt-in escape hatch only (height `.r16rg` files are ~20MB+ and thrash humongous GC under CSV pregen). Pregen instead raises decoded tile caches (`heightTileCacheEntries`) and uses a shared read-only region channel cache (`regionChannelCacheEntries`) so mass plan threads avoid open/stat serialization without caching whole 20MB blobs
-- Mineral score=0 empty-origin skip (content-preserving: score 0 means no veins forever, so bag rebuild is skipped)
+- Score=0 + baseAttempts=0 empty-origin skip for all score-layer ores (content-preserving: attempts always 0, so bag rebuild is skipped)
 - `-Dukgeo.sulfurCaveAutoDisableMs=0` and `-Dukgeo.fullBiomeDecorationAutoDisableMs=0` so slow chunks cannot permanently disable features
 - Chunky watchdog resume fix (`continueTask` after cache clear / failed mid-pause recover)
 
@@ -210,7 +210,7 @@ Tunables (defaults shown):
 -Dukgeo.chunkyWatchdog.pauseMillis=3000
 ```
 
-When progress rate stays below `lowRate` for `badSamples` consecutive samples, the watchdog pauses the Chunky task for that world, clears vein-plan / slice-bag / empty-origin / region-index caches, waits `pauseMillis`, then **continues** the task (never cancel). Empty-origin cache is FIFO-bounded and normally sits near its max during healthy pregen, so size alone is not a recover trigger. Manual ops: `/ukgeo pregen-recover [world]` (permission 2; default world is the current dimension id). If recover fails mid-pause, UKGeo still attempts `continueTask` so Chunky is not left paused.
+When progress rate stays below `lowRate` for `badSamples` consecutive samples, the watchdog pauses the Chunky task for that world, clears vein-plan / slice-bag / region-index caches (**keeps** empty-origin negatives — clearing them caused rebuild storms with `emptyOriginsCached≈0`), waits `pauseMillis`, then **continues** the task (never cancel). Empty-origin cache is FIFO-bounded and normally sits near its max during healthy pregen, so size alone is not a recover trigger. Manual ops: `/ukgeo pregen-recover [world]` (permission 2; default world is the current dimension id). If recover fails mid-pause, UKGeo still attempts `continueTask` so Chunky is not left paused.
 
 ## Distant Horizons (LOD)
 

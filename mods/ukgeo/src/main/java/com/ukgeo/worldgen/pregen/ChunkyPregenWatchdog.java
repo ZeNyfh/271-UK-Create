@@ -11,9 +11,9 @@ import net.minecraft.server.MinecraftServer;
 import net.neoforged.fml.ModList;
 
 /**
- * Optional Chunky pregen watchdog: when generation rate collapses (or empty-origin cache
- * nears cap), pause the task, clear UKGeo ore caches, then resume. Bound via reflection —
- * no compile dependency on Chunky.
+ * Optional Chunky pregen watchdog: when generation rate collapses, pause the task, clear
+ * UKGeo vein/slice/region-index caches (empty-origin negatives are kept), then resume.
+ * Bound via reflection — no compile dependency on Chunky.
  */
 public final class ChunkyPregenWatchdog {
     private static final boolean ENABLED = Boolean.getBoolean("ukgeo.chunkyWatchdog");
