@@ -904,13 +904,23 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 );
                 perf.maybeLog(noiseChunk.getPos(), DEBUG_PERF_SUMMARY, PERF_LOG_INTERVAL_CHUNKS);
                 logTiming("fillFromNoise.total", noiseChunk.getPos(), fillStartNanos);
-                logSlowFillBreakdown(noiseChunk.getPos(), fillStartNanos, planSubmitNanos, planStartNanos.get(), planElapsedNanos.get(), applyElapsedNanos, elapsedNanos);
+                logSlowFillBreakdown(
+                    noiseChunk.getPos(),
+                    fillStartNanos,
+                    planSubmitNanos,
+                    planStartNanos.get(),
+                    planElapsedNanos.get(),
+                    applyHandoffNanos,
+                    applyElapsedNanos,
+                    elapsedNanos
+                );
                 logSlowTiming("fillFromNoise.total", noiseChunk.getPos(), elapsedNanos, SLOW_FILL_FROM_NOISE_WARN_MS);
                 return noiseChunk;
             };
-            // Dedicated pool: hop apply onto MC background workers. Default backgroundExecutor: stay on same thread.
+            // Dedicated plan pool: apply on the same pool so we don't wait for saturated MC background workers.
+            // Default backgroundExecutor path: stay on the completing plan thread via thenApply.
             if (USE_ASYNC_CHUNK_PLANNING && USE_DEDICATED_PLAN_POOL && CHUNK_PLAN_EXECUTOR != null) {
-                return planFuture.thenApplyAsync(applyPlan, Util.backgroundExecutor());
+                return planFuture.thenApplyAsync(applyPlan, CHUNK_PLAN_EXECUTOR);
             }
             return planFuture.thenApply(applyPlan);
         });
@@ -8321,6 +8331,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         long planSubmitNanos,
         long planStartNanos,
         long planElapsedNanos,
+        long applyHandoffNanos,
         long applyElapsedNanos,
         long totalElapsedNanos
     ) {
@@ -8329,14 +8340,15 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         }
         long baseWaitNanos = Math.max(0L, planSubmitNanos - fillStartNanos);
         long planQueueNanos = Math.max(0L, planStartNanos - planSubmitNanos);
-        long accountedNanos = baseWaitNanos + planQueueNanos + planElapsedNanos + applyElapsedNanos;
+        long accountedNanos = baseWaitNanos + planQueueNanos + planElapsedNanos + applyHandoffNanos + applyElapsedNanos;
         long otherNanos = Math.max(0L, totalElapsedNanos - accountedNanos);
         UkGeoMod.LOGGER.warn(
-            "UKGeo slow fill breakdown chunk {} baseWait={}ms planQueue={}ms plan={}ms apply={}ms other={}ms total={}ms",
+            "UKGeo slow fill breakdown chunk {} baseWait={}ms planQueue={}ms plan={}ms applyHandoff={}ms apply={}ms other={}ms total={}ms",
             chunkPos,
             baseWaitNanos / 1_000_000.0,
             planQueueNanos / 1_000_000.0,
             planElapsedNanos / 1_000_000.0,
+            applyHandoffNanos / 1_000_000.0,
             applyElapsedNanos / 1_000_000.0,
             otherNanos / 1_000_000.0,
             totalElapsedNanos / 1_000_000.0
