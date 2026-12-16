@@ -1643,6 +1643,10 @@ final class VanillaCaveSampler {
             double td,
             double colSpag2dElev
         ) {
+            // botGrad==0 for wy<=-64 → result is bottomDelta (0.0-ULP; skip density eval).
+            if (wy <= -64) {
+                return this.bottomDelta;
+            }
             double df13 = td < 1.5625
                 ? evalSurfaceBranch(wx, wy, wz, td)
                 : evalUndergroundBranch(wx, wy, wz, td, colSpag2dElev);
