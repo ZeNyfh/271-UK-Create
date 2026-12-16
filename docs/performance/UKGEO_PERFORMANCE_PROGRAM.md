@@ -1725,7 +1725,7 @@ Estuary warm `carverEnforceMs` ~`128→85` (−34%). Focused tests: `CaveCleanup
 - Implementation: `Implemented` (bar met: ≥10% synth warm cumulative vs r1; P8.6 adds estuary +8.2% with no >5% regression; P8.4 reverted)
 - AI verification: `Passing` for baseline + first win (`/tmp/wg_p8_bench/r8`) + P8.6 (`/tmp/wg_p8_bench/r10`)
 - Human verification: `Not tested`
-- Commit(s): docs baseline `c8003239de`…; P8.5 `edb07dbdb7`; P8 keep/revert `2ad0bc20cc`; P8.6 `a30ebab53227e29ff9dbcbf10c0b694c3c712d12`
+- Commit(s): docs baseline `c8003239de`…; P8.5 `edb07dbdb7`; P8 keep/revert `2ad0bc20cc`; P8.6 `86e1e046957a4359f2bcbea044446a1886df0342`
 - Remaining risks: GB warm median remains noisy; cave grid/interp + ocean EDT still large; cold path largely unchanged
 
 **Human verification: Not tested.**
@@ -2040,7 +2040,7 @@ Append newest entries at the top. Every code commit for this programme should ha
 
 | Date | Commit | Work item | Summary | AI verification | Human verification |
 |---|---|---|---|---|---|
-| 2026-12-16 | `a30ebab53227e29ff9dbcbf10c0b694c3c712d12` | P8.6 carverEnforce + FastKernel | Section-skip solid contact + flood early-out/section water seeding/sized BitSet; `wy>=-40` botGrad=1.0 FastKernel path. Fair warm vs r1 at `/tmp/wg_p8_bench/r10`: synth `109.33→154.40` (+41.2%), estuary `182.62→197.59` (+8.2%), gb `90.37→90.24` (−0.1%); estuary `carverEnforceMs` ~128→~85. | Passing (`CaveCleanupPaletteTest`, `VanillaCaveSamplerTest`, `RiverBankFitTest`, r10 benches) | Not tested |
+| 2026-12-16 | `86e1e046957a4359f2bcbea044446a1886df0342` | P8.6 carverEnforce + FastKernel | Section-skip solid contact + flood early-out/section water seeding/sized BitSet; `wy>=-40` botGrad=1.0 FastKernel path. Fair warm vs r1 at `/tmp/wg_p8_bench/r10`: synth `109.33→154.40` (+41.2%), estuary `182.62→197.59` (+8.2%), gb `90.37→90.24` (−0.1%); estuary `carverEnforceMs` ~128→~85. | Passing (`CaveCleanupPaletteTest`, `VanillaCaveSamplerTest`, `RiverBankFitTest`, r10 benches) | Not tested |
 | 2026-12-16 | `edb07dbdb7` | P8.5 FastKernel | 0.0-ULP `wy<=-64` → `bottomDelta` short-circuit in `StandardOverworldFastKernel.evalMainCorner` (skips density when botGrad is 0). | Passing (`VanillaCaveSamplerTest`) | Not tested |
 | 2026-12-16 | `2ad0bc20cc8522df41b3fee3e15f5a3c981e473b` | P8.1+P8.2+P8.3 keep; P8.4 revert | Keep shore identity early-outs, ocean-floor skip (`mayNeedOceanFloorSlope`), EDT single-flight sync, and P8.5 cave short-circuit; drop estuary-regressing lattice shore-water field (P8.4). Fair warm medians vs r1 at `/tmp/wg_p8_bench/r8`: synth `109.33→131.15` (+20.0%), estuary `182.62→178.02` (−2.5%), gb `90.37→106.53` (+17.9%); estuary `landProbes` ~1.32M, `landEarlyOuts` 45672, `landMs` ~5–6 ms. | Passing (`RiverBankFitTest`, `BenchmarkFixtureTest`, r8 benches; baselines refreshed in this commit to match post-`a498be025b` geometry — P8 keep/revert is digest-neutral vs stepped lattice) | Not tested |
 | 2026-12-16 | `4327cb7f26909d69b068a23f4734c85a292a209a` | P8.4 shore-water amortize (superseded) | Lattice+refine-equivalent shore-water field landed then superseded/reverted after fair re-bench: estuary warm −14.7% / `landMs` ~2× (amortize matched stepped-lattice synthetic digests). Historical claimed r8 numbers (synth +27% / estuary −1.8% / gb +13%; `landProbes→0`) described the amortize build, not the kept win. Exact water EDT rejected (changes `shoreSurfaceY`). | Passing (then reverted) | Not tested |
