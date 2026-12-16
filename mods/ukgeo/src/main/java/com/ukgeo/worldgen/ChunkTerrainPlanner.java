@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.BitSet;
-import java.util.HashSet;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.concurrent.ForkJoinPool;
@@ -561,7 +560,9 @@ final class ChunkTerrainPlanner {
         }
         BitSet visited = new BitSet(Math.max(1, (visitMaxY - minBuildY + 1) * CHUNK_SIZE * CHUNK_SIZE));
         ArrayDeque<Long> queue = new ArrayDeque<>();
-        HashSet<Long> worldVisited = region == null ? null : new HashSet<>();
+        WorldFloodRing worldRing = region == null
+            ? null
+            : WorldFloodRing.create(region, originChunkX, originChunkZ, minBuildY, visitMaxY);
         ArrayDeque<Long> worldPosQueue = region == null ? null : new ArrayDeque<>();
         ArrayDeque<Integer> worldCeilQueue = region == null ? null : new ArrayDeque<>();
 
@@ -697,9 +698,8 @@ final class ChunkTerrainPlanner {
                             continue;
                         }
                         enqueueWorldFlood(
-                            region, worldCursor, worldVisited, worldPosQueue, worldCeilQueue,
-                            chunkMinX + nx, ny, chunkMinZ + nz, ceiling,
-                            originChunkX, originChunkZ, minBuildY, maxBuildY
+                            worldRing, worldCursor, worldPosQueue, worldCeilQueue,
+                            chunkMinX + nx, ny, chunkMinZ + nz, ceiling, maxBuildY
                         );
                         continue;
                     }
@@ -780,8 +780,8 @@ final class ChunkTerrainPlanner {
                     continue;
                 }
                 enqueueWorldFlood(
-                    region, worldCursor, worldVisited, worldPosQueue, worldCeilQueue,
-                    nx, ny, nz, ceiling, originChunkX, originChunkZ, minBuildY, maxBuildY
+                    worldRing, worldCursor, worldPosQueue, worldCeilQueue,
+                    nx, ny, nz, ceiling, maxBuildY
                 );
             }
         }
@@ -1094,55 +1094,143 @@ final class ChunkTerrainPlanner {
     }
 
     private static void enqueueWorldFlood(
-        WorldGenRegion region,
+        WorldFloodRing ring,
         BlockPos.MutableBlockPos worldCursor,
-        HashSet<Long> worldVisited,
         ArrayDeque<Long> worldPosQueue,
         ArrayDeque<Integer> worldCeilQueue,
         int wx,
         int y,
         int wz,
         int ceiling,
-        int originChunkX,
-        int originChunkZ,
-        int minBuildY,
         int maxBuildY
     ) {
+        int minBuildY = ring.minBuildY;
         if (y <= minBuildY || y > ceiling || y >= maxBuildY) {
             return;
         }
-        int sectionX = SectionPos.blockToSectionCoord(wx);
-        int sectionZ = SectionPos.blockToSectionCoord(wz);
-        if (Math.abs(sectionX - originChunkX) > 1 || Math.abs(sectionZ - originChunkZ) > 1) {
-            return;
-        }
-        long key = BlockPos.asLong(wx, y, wz);
-        if (!worldVisited.add(key)) {
+        if (!ring.mark(wx, y, wz)) {
             return;
         }
         try {
-            if (!region.hasChunk(sectionX, sectionZ)) {
-                worldVisited.remove(key);
+            ChunkAccess neighbor = ring.chunkAt(wx, wz);
+            if (neighbor == null) {
+                ring.unmark(wx, y, wz);
                 return;
             }
-            ChunkAccess neighbor = region.getChunk(sectionX, sectionZ);
             int lx = wx & 15;
             int lz = wz & 15;
             BlockState state = neighbor.getBlockState(worldCursor.set(lx, y, lz));
             if (state.is(Blocks.WATER)) {
-                worldPosQueue.add(key);
+                worldPosQueue.add(BlockPos.asLong(wx, y, wz));
                 worldCeilQueue.add(ceiling);
                 return;
             }
             if (!state.isAir()) {
-                worldVisited.remove(key);
+                ring.unmark(wx, y, wz);
                 return;
             }
             setBlock(neighbor, worldCursor, lx, y, lz, Blocks.WATER.defaultBlockState());
-            worldPosQueue.add(key);
+            worldPosQueue.add(BlockPos.asLong(wx, y, wz));
             worldCeilQueue.add(ceiling);
         } catch (RuntimeException ignored) {
-            worldVisited.remove(key);
+            ring.unmark(wx, y, wz);
+        }
+    }
+
+    /**
+     * Cached 3×3 neighbor ring for a498be world-flood: chunk lookups once + BitSet visit marks
+     * (no {@code HashSet<Long>} boxing). Origin chunk slot is unused (local BFS owns that).
+     */
+    private static final class WorldFloodRing {
+        private final ChunkAccess[] chunks;
+        private final BitSet[] visited;
+        private final int originChunkX;
+        private final int originChunkZ;
+        final int minBuildY;
+        private final int visitMaxY;
+
+        private WorldFloodRing(
+            ChunkAccess[] chunks,
+            BitSet[] visited,
+            int originChunkX,
+            int originChunkZ,
+            int minBuildY,
+            int visitMaxY
+        ) {
+            this.chunks = chunks;
+            this.visited = visited;
+            this.originChunkX = originChunkX;
+            this.originChunkZ = originChunkZ;
+            this.minBuildY = minBuildY;
+            this.visitMaxY = visitMaxY;
+        }
+
+        static WorldFloodRing create(
+            WorldGenRegion region,
+            int originChunkX,
+            int originChunkZ,
+            int minBuildY,
+            int visitMaxY
+        ) {
+            ChunkAccess[] chunks = new ChunkAccess[9];
+            BitSet[] visited = new BitSet[9];
+            int bits = Math.max(1, (visitMaxY - minBuildY + 1) * CHUNK_SIZE * CHUNK_SIZE);
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    int slot = (dz + 1) * 3 + (dx + 1);
+                    visited[slot] = new BitSet(bits);
+                    if (dx == 0 && dz == 0) {
+                        continue;
+                    }
+                    int cx = originChunkX + dx;
+                    int cz = originChunkZ + dz;
+                    if (region.hasChunk(cx, cz)) {
+                        chunks[slot] = region.getChunk(cx, cz);
+                    }
+                }
+            }
+            return new WorldFloodRing(chunks, visited, originChunkX, originChunkZ, minBuildY, visitMaxY);
+        }
+
+        private int slot(int wx, int wz) {
+            int dx = SectionPos.blockToSectionCoord(wx) - originChunkX;
+            int dz = SectionPos.blockToSectionCoord(wz) - originChunkZ;
+            if (Math.abs(dx) > 1 || Math.abs(dz) > 1) {
+                return -1;
+            }
+            return (dz + 1) * 3 + (dx + 1);
+        }
+
+        private static int bitIndex(int y, int minBuildY, int lx, int lz) {
+            return ((y - minBuildY) * CHUNK_SIZE + lz) * CHUNK_SIZE + lx;
+        }
+
+        /** @return false if already marked or outside the 3×3 / Y band */
+        boolean mark(int wx, int y, int wz) {
+            int s = slot(wx, wz);
+            if (s < 0 || y < minBuildY || y > visitMaxY) {
+                return false;
+            }
+            int bit = bitIndex(y, minBuildY, wx & 15, wz & 15);
+            BitSet bs = visited[s];
+            if (bs.get(bit)) {
+                return false;
+            }
+            bs.set(bit);
+            return true;
+        }
+
+        void unmark(int wx, int y, int wz) {
+            int s = slot(wx, wz);
+            if (s < 0 || y < minBuildY || y > visitMaxY) {
+                return;
+            }
+            visited[s].clear(bitIndex(y, minBuildY, wx & 15, wz & 15));
+        }
+
+        ChunkAccess chunkAt(int wx, int wz) {
+            int s = slot(wx, wz);
+            return s < 0 ? null : chunks[s];
         }
     }
 
