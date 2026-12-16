@@ -58,10 +58,18 @@ final class ChunkTerrainPlanner {
     private static final int PARALLEL_COLUMN_THRESHOLD = Integer.getInteger("ukgeo.parallelColumnThreshold", 128);
     private static final int MINERAL_DEPOSIT_SURFACE_DEPTH = Math.max(12, Integer.getInteger("ukgeo.mineralDepositSurfaceDepth", 72));
     private static final boolean NESTED_CHUNK_PARALLELISM = resolveNestedChunkParallelism();
+    /**
+     * When false ({@code -Dukgeo.floodNeighborChunks=false}), skip a498be cross-chunk neighbor
+     * flood / world-queue enqueue. Same-chunk planned-water BFS and dry-neighbor surface-open
+     * air seeds still run. Default true preserves current river look.
+     */
+    private static final boolean FLOOD_NEIGHBOR_CHUNKS =
+        !"false".equalsIgnoreCase(System.getProperty("ukgeo.floodNeighborChunks", "true"));
     private static final ForkJoinPool PLANNING_POOL = NESTED_CHUNK_PARALLELISM
         ? new ForkJoinPool(PARALLEL_CHUNK_PLANNING_THREADS)
         : null;
     private static final AtomicBoolean PARALLEL_MODE_LOGGED = new AtomicBoolean();
+    private static final AtomicBoolean FLOOD_NEIGHBOR_CHUNKS_LOGGED = new AtomicBoolean();
 
     private static boolean resolveNestedChunkParallelism() {
         if (!ENABLE_PARALLEL_CHUNK_PLANNING || PARALLEL_CHUNK_PLANNING_THREADS <= 1) {
@@ -494,6 +502,16 @@ final class ChunkTerrainPlanner {
     }
 
     static void floodSurfaceConnectedCaves(Plan plan, ChunkAccess chunk, WorldGenRegion region) {
+        if (FLOOD_NEIGHBOR_CHUNKS_LOGGED.compareAndSet(false, true)) {
+            UkGeoMod.LOGGER.info(
+                "UKGeo floodSurfaceConnectedCaves neighbor flood enabled={}",
+                FLOOD_NEIGHBOR_CHUNKS
+            );
+        }
+        // A/B: disable expensive cross-chunk neighbor flood without removing same-chunk BFS.
+        if (!FLOOD_NEIGHBOR_CHUNKS) {
+            region = null;
+        }
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
         BlockPos.MutableBlockPos worldCursor = new BlockPos.MutableBlockPos();
         int minBuildY = chunk.getMinBuildHeight();

@@ -53,6 +53,10 @@
 
 -Dukgeo.chunkyWatchdog=true
 
+# Temporary A/B: disable a498be cross-chunk neighbor flood for Chunky throughput.
+# Play profile omits this (default true) so players keep full neighbor flood.
+-Dukgeo.floodNeighborChunks=false
+
 # Nested within-chunk FJP is auto-suppressed when async+dedicated plan pool has planThreads>1
 # (submit().join() collapses effective planners to fjp size and inflates planQueue). Leave off.
 # -Dukgeo.enableParallelChunkPlanning=true
