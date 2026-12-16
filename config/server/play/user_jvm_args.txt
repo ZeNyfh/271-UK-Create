@@ -21,6 +21,11 @@
 -Dukgeo.maxOreVeinPlanCache=131072
 -Dukgeo.maxOreSliceBagCache=131072
 -Dukgeo.maxOreRegionIndexEntries=16384
+# Keep partial region reads; modest decoded-tile caches for travel without humongous .r16rg blobs.
+-Dukgeo.regionFileCacheEntries=0
+-Dukgeo.regionChannelCacheEntries=48
+-Dukgeo.heightTileCacheEntries=768
+-Dukgeo.r16IntTileCacheEntries=384
 
 -Dukgeo.enableTravelPrefetch=true
 -Dukgeo.prefetchMaxTickets=96

@@ -188,7 +188,7 @@ Pregen generation must match normal play. Optimize with caches and IO only — n
 
 - FIFO empty-origin `BoundedCache` (soft-cap-without-eviction removed; recent empties stay useful under churn)
 - Larger ore caches (`maxOreVeinPlanCache` / `maxOreSliceBagCache` / `maxOreEmptyOriginCache` / `maxOreRegionIndexEntries`)
-- Packed region reads use partial FileChannel I/O by default (`ukgeo.regionFileCacheEntries=0`); full-file cache is an opt-in escape hatch only (height `.r16rg` files are ~20MB+ and thrash humongous GC under CSV pregen)
+- Packed region reads use partial FileChannel I/O by default (`ukgeo.regionFileCacheEntries=0`); full-file cache is an opt-in escape hatch only (height `.r16rg` files are ~20MB+ and thrash humongous GC under CSV pregen). Pregen instead raises decoded tile caches (`heightTileCacheEntries`) and uses a shared read-only region channel cache (`regionChannelCacheEntries`) so mass plan threads avoid open/stat serialization without caching whole 20MB blobs
 - Mineral score=0 empty-origin skip (content-preserving: score 0 means no veins forever, so bag rebuild is skipped)
 - `-Dukgeo.sulfurCaveAutoDisableMs=0` and `-Dukgeo.fullBiomeDecorationAutoDisableMs=0` so slow chunks cannot permanently disable features
 - Chunky watchdog resume fix (`continueTask` after cache clear / failed mid-pause recover)

@@ -29,8 +29,17 @@
 -Dukgeo.maxOreSliceBagCache=262144
 -Dukgeo.maxOreEmptyOriginCache=131072
 -Dukgeo.maxOreRegionIndexEntries=16384
-# 0 = partial FileChannel reads (avoid caching 20MB+ .r16rg blobs)
+# 0 = partial FileChannel reads (avoid caching 20MB+ .r16rg blobs / humongous GC).
+# Do NOT raise regionFileCacheEntries — use decoded layer caches + shared channels instead.
 -Dukgeo.regionFileCacheEntries=0
+-Dukgeo.regionChannelCacheEntries=96
+-Dukgeo.regionTocCacheEntries=1024
+# Height tiles are 512 KiB decoded (tileSize=512). 2048 ≈ 1 GiB; stops Chunky frontier thrash.
+-Dukgeo.heightTileCacheEntries=2048
+-Dukgeo.r16IntTileCacheEntries=1024
+-Dukgeo.u16TileCacheEntries=512
+-Dukgeo.u32TileCacheEntries=512
+-Dukgeo.u8TileCacheEntries=1024
 
 -Dukgeo.enableTravelPrefetch=false
 
