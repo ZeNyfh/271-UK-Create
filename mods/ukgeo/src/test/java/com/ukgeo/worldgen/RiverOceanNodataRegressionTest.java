@@ -305,7 +305,7 @@ class RiverOceanNodataRegressionTest {
         fillLandBox(g, 0, 10, 116, 127, 20.0);
         fillLandBox(g, 116, 127, 116, 127, 20.0);
         // Put a river mouth at x=48 so chunk (3, 3) covering x=48..63, z=48..63 builds CombinedWaterField,
-        // while x=62, z=62 is 14 blocks away from the river (> BANK_CARVE_REACH=8) and 2 blocks from KIND_OCEAN (z=64)!
+        // while x=62, z=62 is 14 blocks away from the river (> BANK_CARVE_REACH=10) and 2 blocks from KIND_OCEAN (z=64)!
         for (int z = 0; z < 64; z++) {
             for (int x = 38; x <= 56; x++) {
                 g.setHeightMetres(x, z, 15.0);
@@ -390,6 +390,60 @@ class RiverOceanNodataRegressionTest {
         assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_RIVER, landRiver.fieldKind,
             "emergent dry-land river must remain KIND_RIVER");
         assertTrue(landRiver.terrainTop <= 62, "inland river bowl still carved, top=" + landRiver.terrainTop);
+    }
+
+    @Test
+    void inlandPositiveNonEmergentFloodplainStaysDryAtSeaLevel() throws Exception {
+        // Positive non-emergent DEM far from NODATA and without river claim must stay KIND_DRY
+        // at sea level (flat shelf), not flooded as KIND_OCEAN / open-ocean floor.
+        SyntheticGrid g = new SyntheticGrid(0, 0, 128, 128, 64, 4);
+        g.fillHeightMetres(20.0);
+        for (int z = 16; z <= 80; z++) {
+            for (int x = 16; x <= 80; x++) {
+                setRawDm(g, x, z, (short) 3);
+            }
+        }
+        // True NODATA ocean only at the far south edge — >12 blocks from the shelf probe.
+        fillOceanNodata(g, 0, 127, 112, 127);
+        fillLandBox(g, 0, 12, 100, 111, 16.0);
+        fillLandBox(g, 115, 127, 100, 111, 16.0);
+
+        DryLandSeedPolicy policy = new DryLandSeedPolicy(
+            BenchmarkWorkloads.HEIGHT_SCALE,
+            BenchmarkWorkloads.LOWLAND_EXTRA_SCALE,
+            BenchmarkWorkloads.LOWLAND_CEILING_METRES
+        );
+        assertFalse(policy.emergesAboveSea(3), "dm=3 must not emerge under test heightScale");
+
+        Harness h = new Harness(g.writeTo(temp.resolve("inland_non_emergent_shelf")));
+        UkGeoChunkGenerator gen = h.rig.generator();
+
+        Col shelf = h.col(48, 48);
+        assertEquals(R16HeightTileLayer.HeightSampleState.VALID, shelf.hState);
+        assertEquals(3, h.rig.runtimeData().height().sampleDecimetresOrNodata(48, 48));
+        assertEquals(UkGeoChunkGenerator.CombinedWaterField.KIND_DRY, shelf.fieldKind,
+            "inland positive non-emergent floodplain must stay KIND_DRY, not KIND_OCEAN");
+        assertEquals(64, shelf.origTop, "computeSurfaceY must return seaLevel for dry shelf, got " + shelf.origTop);
+        assertEquals(64, shelf.terrainTop, "dry shelf terrain top must sit at sea level");
+        assertFalse(shelf.rs.hasWater(), "inland non-emergent shelf must not be flooded");
+        assertEquals(Integer.MIN_VALUE, shelf.plannedWaterY, "no planned open-water surface on dry shelf");
+
+        // Direct surface probe agrees with column plan.
+        assertEquals(64, gen.computeSurfaceY(h.rig.runtimeData(), null, 48, 48));
+        assertFalse(gen.nearOpenOceanNodata(null, h.rig.runtimeData(), 48, 48),
+            "shelf probe must be outside OPEN_OCEAN_NODATA_RADIUS of true NODATA");
+
+        // No open-coast/estuary beach from the dry shelf (null grid = no wet seeds at all).
+        UkGeoChunkGenerator.CombinedWaterField field = gen.debugCombinedWaterField(h.rig.runtimeData(), 48, 48);
+        UkGeoChunkGenerator.CombinedWaterField.BeachGrid beach = field.beachGrid();
+        if (beach != null) {
+            int gi = ((48 & 15) + UkGeoChunkGenerator.CombinedWaterField.BEACH_BORDER)
+                * UkGeoChunkGenerator.CombinedWaterField.BEACH_SIZE
+                + (48 & 15) + UkGeoChunkGenerator.CombinedWaterField.BEACH_BORDER;
+            byte body = beach.body()[gi];
+            assertTrue(body != ShoreBeach.BODY_OPEN_COAST && body != ShoreBeach.BODY_ESTUARY,
+                "dry inland shelf must not seed OPEN_COAST/ESTUARY sand, body=" + body);
+        }
     }
 
     @Test

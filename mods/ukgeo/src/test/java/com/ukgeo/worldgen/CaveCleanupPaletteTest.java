@@ -140,8 +140,12 @@ class CaveCleanupPaletteTest {
         ChunkTerrainPlanner.stripStrayCaveWaterAfterCarving(plan, fastChunk, metrics);
         ChunkTerrainPlanner.stripStrayCaveWaterUnprunedForTest(plan, oracleChunk);
 
-        assertChunkBlocksEqual(oracleChunk, fastChunk);
-        assertEquals(Blocks.AIR.defaultBlockState(), fastChunk.getBlockState(new BlockPos(2, -100, 2)));
+        // keepThrough = maxPlannedWaterInChunk on dry columns: deep water below the river plane is kept.
+        // Unpruned oracle still strips all dry-land water, so only compare wet/above-plane cases bit-for-bit via asserts.
+        assertEquals(Blocks.WATER.defaultBlockState(), fastChunk.getBlockState(new BlockPos(2, -100, 2)),
+            "dry column keeps water at/below max planned water plane");
+        assertEquals(Blocks.AIR.defaultBlockState(), oracleChunk.getBlockState(new BlockPos(2, -100, 2)),
+            "unpruned oracle still strips deep dry-land water");
         assertEquals(Blocks.AIR.defaultBlockState(), fastChunk.getBlockState(new BlockPos(2, 70, 2)));
         assertEquals(Blocks.WATER.defaultBlockState(), fastChunk.getBlockState(new BlockPos(8, 66, 4)));
         assertEquals(Blocks.AIR.defaultBlockState(), fastChunk.getBlockState(new BlockPos(8, 67, 4)));
@@ -210,9 +214,9 @@ class CaveCleanupPaletteTest {
     }
 
     @Test
-    void vanillaCanyonUnderMarshWaterIsResealedAtPlannedFloorNotFloodedIntoTrench() {
+    void vanillaCanyonUnderMarshWaterFloodsSurfaceOpenTrench() {
         // Server (14424, 3728): class-6 marsh water planned at floor 62, but a vanilla canyon carved
-        // after the base fill left water down to a gravel floor at Y=36.
+        // after the base fill left an open trench under the water plane — flood it, do not re-seal.
         ProtoChunk chunk = new ProtoChunk(
             new ChunkPos(901, 233),
             UpgradeData.EMPTY,
@@ -247,14 +251,274 @@ class CaveCleanupPaletteTest {
         ChunkTerrainPlanner.Plan plan = new ChunkTerrainPlanner.Plan(cols, new ChunkTerrainPlanner.OrePlacement[0], 64);
         ChunkTerrainPlanner.enforceWaterColumns(plan, chunk);
 
-        assertEquals(62, waterFloorY(chunk, 8, 8), "carved marsh column keeps its planned floor");
+        assertEquals(36, waterFloorY(chunk, 8, 8), "carved marsh trench floods down to solid under the canyon");
         assertEquals(62, waterFloorY(chunk, 2, 2), "uncarved marsh column unchanged");
-        for (int y = 62 - 6; y <= 62; y++) {
-            BlockState state = chunk.getBlockState(pos.set(8, y, 8));
-            assertTrue(!state.isAir() && state.getFluidState().isEmpty(), "waterbed roof solid at y=" + y + " was " + state);
+        for (int y = 37; y <= 64; y++) {
+            assertEquals(Blocks.WATER.defaultBlockState(), chunk.getBlockState(pos.set(8, y, 8)),
+                "flooded trench water at y=" + y);
         }
-        assertEquals(Blocks.WATER.defaultBlockState(), chunk.getBlockState(pos.set(8, 63, 8)));
-        assertEquals(Blocks.WATER.defaultBlockState(), chunk.getBlockState(pos.set(8, 64, 8)));
+    }
+
+    @Test
+    void dryBankSurfaceCaveMouthFloodsFromNeighborRiver() {
+        ProtoChunk chunk = new ProtoChunk(
+            new ChunkPos(12, 34),
+            UpgradeData.EMPTY,
+            LevelHeightAccessor.create(-64, 384),
+            biomeRegistry,
+            (BlendingData) null
+        );
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        for (int y = -64; y <= 66; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    chunk.setBlockState(pos.set(x, y, z), Blocks.STONE.defaultBlockState(), false);
+                }
+            }
+        }
+        // Wet river column (8,8): solid bed at 62, water 63-64.
+        chunk.setBlockState(pos.set(8, 62, 8), Blocks.STONE.defaultBlockState(), false);
+        for (int y = 63; y <= 64; y++) {
+            chunk.setBlockState(pos.set(8, y, 8), Blocks.WATER.defaultBlockState(), false);
+        }
+        for (int y = 65; y <= 66; y++) {
+            chunk.setBlockState(pos.set(8, y, 8), Blocks.AIR.defaultBlockState(), false);
+        }
+        // Dry bank column (7,8): surface-open air shaft from 50..66.
+        for (int y = 50; y <= 66; y++) {
+            chunk.setBlockState(pos.set(7, y, 8), Blocks.AIR.defaultBlockState(), false);
+        }
+
+        ChunkTerrainPlanner.ColumnPlan[] cols = new ChunkTerrainPlanner.ColumnPlan[256];
+        for (int i = 0; i < cols.length; i++) {
+            cols[i] = new ChunkTerrainPlanner.ColumnPlan(66, 66, 66, false, 0, UkGeoChunkGenerator.RiverShape.none(66), 0,
+                Blocks.STONE.defaultBlockState(), Blocks.GRASS_BLOCK.defaultBlockState(), true);
+        }
+        cols[8 * 16 + 8] = new ChunkTerrainPlanner.ColumnPlan(
+            62, 62, 64, false, 0,
+            new UkGeoChunkGenerator.RiverShape(true, true, 62, 64, Blocks.GRAVEL.defaultBlockState()),
+            0, Blocks.STONE.defaultBlockState(), Blocks.GRASS_BLOCK.defaultBlockState(), true
+        );
+        cols[8 * 16 + 7] = new ChunkTerrainPlanner.ColumnPlan(
+            66, 66, 66, false, 0, UkGeoChunkGenerator.RiverShape.none(66), 0,
+            Blocks.STONE.defaultBlockState(), Blocks.GRASS_BLOCK.defaultBlockState(), true
+        );
+        ChunkTerrainPlanner.Plan plan = new ChunkTerrainPlanner.Plan(cols, new ChunkTerrainPlanner.OrePlacement[0], 64);
+        ChunkTerrainPlanner.enforceWaterColumns(plan, chunk);
+        ChunkTerrainPlanner.stripStrayCaveWaterAfterCarving(plan, chunk, null, true);
+
+        for (int y = 50; y <= 64; y++) {
+            assertEquals(Blocks.WATER.defaultBlockState(), chunk.getBlockState(pos.set(7, y, 8)),
+                "dry bank shaft flooded up to neighbor water plane at y=" + y);
+        }
+        assertTrue(chunk.getBlockState(pos.set(7, 65, 8)).isAir(), "above water plane stays air at y=65");
+        assertTrue(chunk.getBlockState(pos.set(7, 66, 8)).isAir(), "above water plane stays air at y=66");
+    }
+
+    @Test
+    void ravineSeparatedByOneBlockWallFloodsFromRiver() {
+        ProtoChunk chunk = new ProtoChunk(
+            new ChunkPos(13, 35),
+            UpgradeData.EMPTY,
+            LevelHeightAccessor.create(-64, 384),
+            biomeRegistry,
+            (BlendingData) null
+        );
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        for (int y = -64; y <= 66; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    chunk.setBlockState(pos.set(x, y, z), Blocks.STONE.defaultBlockState(), false);
+                }
+            }
+        }
+        // Wet river column (8,8): water 63-64.
+        for (int y = 63; y <= 64; y++) {
+            chunk.setBlockState(pos.set(8, y, 8), Blocks.WATER.defaultBlockState(), false);
+        }
+        for (int y = 65; y <= 66; y++) {
+            chunk.setBlockState(pos.set(8, y, 8), Blocks.AIR.defaultBlockState(), false);
+        }
+        // One-block stone wall at (7,8) stays solid at contact Ys (already stone).
+        // Dry ravine air shaft at (6,8), surface-open 50..66.
+        for (int y = 50; y <= 66; y++) {
+            chunk.setBlockState(pos.set(6, y, 8), Blocks.AIR.defaultBlockState(), false);
+        }
+
+        ChunkTerrainPlanner.ColumnPlan[] cols = new ChunkTerrainPlanner.ColumnPlan[256];
+        for (int i = 0; i < cols.length; i++) {
+            cols[i] = new ChunkTerrainPlanner.ColumnPlan(66, 66, 66, false, 0, UkGeoChunkGenerator.RiverShape.none(66), 0,
+                Blocks.STONE.defaultBlockState(), Blocks.GRASS_BLOCK.defaultBlockState(), true);
+        }
+        cols[8 * 16 + 8] = new ChunkTerrainPlanner.ColumnPlan(
+            62, 62, 64, false, 0,
+            new UkGeoChunkGenerator.RiverShape(true, true, 62, 64, Blocks.GRAVEL.defaultBlockState()),
+            0, Blocks.STONE.defaultBlockState(), Blocks.GRASS_BLOCK.defaultBlockState(), true
+        );
+        ChunkTerrainPlanner.Plan plan = new ChunkTerrainPlanner.Plan(cols, new ChunkTerrainPlanner.OrePlacement[0], 64);
+        ChunkTerrainPlanner.enforceWaterColumns(plan, chunk);
+        ChunkTerrainPlanner.stripStrayCaveWaterAfterCarving(plan, chunk, null, true);
+
+        for (int y = 50; y <= 64; y++) {
+            assertEquals(Blocks.WATER.defaultBlockState(), chunk.getBlockState(pos.set(6, y, 8)),
+                "ravine beyond 1-block wall flooded at y=" + y);
+        }
+        // Wall column may be punched through at contact water Ys by the leap.
+        assertEquals(Blocks.WATER.defaultBlockState(), chunk.getBlockState(pos.set(7, 63, 8)),
+            "1-block wall at water contact becomes flooded");
+        assertEquals(Blocks.WATER.defaultBlockState(), chunk.getBlockState(pos.set(7, 64, 8)),
+            "1-block wall at water plane becomes flooded");
+    }
+
+    @Test
+    void dryColumnThreeBlocksFromRiverKeepsFloodWaterAfterStrip() {
+        ProtoChunk chunk = new ProtoChunk(
+            new ChunkPos(15, 37),
+            UpgradeData.EMPTY,
+            LevelHeightAccessor.create(-64, 384),
+            biomeRegistry,
+            (BlendingData) null
+        );
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        for (int y = -64; y <= 66; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    chunk.setBlockState(pos.set(x, y, z), Blocks.STONE.defaultBlockState(), false);
+                }
+            }
+        }
+        // Wet river column (8,8): water 63-64.
+        for (int y = 63; y <= 64; y++) {
+            chunk.setBlockState(pos.set(8, y, 8), Blocks.WATER.defaultBlockState(), false);
+        }
+        for (int y = 65; y <= 66; y++) {
+            chunk.setBlockState(pos.set(8, y, 8), Blocks.AIR.defaultBlockState(), false);
+        }
+        // Air corridor + shaft 4 blocks from river (beyond old 2-hop Moore halo).
+        for (int x = 4; x <= 7; x++) {
+            for (int y = 50; y <= 66; y++) {
+                chunk.setBlockState(pos.set(x, y, 8), Blocks.AIR.defaultBlockState(), false);
+            }
+        }
+
+        ChunkTerrainPlanner.ColumnPlan[] cols = new ChunkTerrainPlanner.ColumnPlan[256];
+        for (int i = 0; i < cols.length; i++) {
+            cols[i] = new ChunkTerrainPlanner.ColumnPlan(66, 66, 66, false, 0, UkGeoChunkGenerator.RiverShape.none(66), 0,
+                Blocks.STONE.defaultBlockState(), Blocks.GRASS_BLOCK.defaultBlockState(), true);
+        }
+        cols[8 * 16 + 8] = new ChunkTerrainPlanner.ColumnPlan(
+            62, 62, 64, false, 0,
+            new UkGeoChunkGenerator.RiverShape(true, true, 62, 64, Blocks.GRAVEL.defaultBlockState()),
+            0, Blocks.STONE.defaultBlockState(), Blocks.GRASS_BLOCK.defaultBlockState(), true
+        );
+        ChunkTerrainPlanner.Plan plan = new ChunkTerrainPlanner.Plan(cols, new ChunkTerrainPlanner.OrePlacement[0], 64);
+        ChunkTerrainPlanner.enforceWaterColumns(plan, chunk);
+        ChunkTerrainPlanner.stripStrayCaveWaterAfterCarving(plan, chunk, null, true);
+
+        for (int y = 50; y <= 64; y++) {
+            assertEquals(Blocks.WATER.defaultBlockState(), chunk.getBlockState(pos.set(4, y, 8)),
+                "dry column 4 blocks from river keeps flood water after strip at y=" + y);
+        }
+        assertTrue(chunk.getBlockState(pos.set(4, 65, 8)).isAir(), "above water plane stays air");
+    }
+
+    @Test
+    void stripThenEnforceLeavesFloodedShaftFull() {
+        ProtoChunk chunk = new ProtoChunk(
+            new ChunkPos(16, 38),
+            UpgradeData.EMPTY,
+            LevelHeightAccessor.create(-64, 384),
+            biomeRegistry,
+            (BlendingData) null
+        );
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        for (int y = -64; y <= 66; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    chunk.setBlockState(pos.set(x, y, z), Blocks.STONE.defaultBlockState(), false);
+                }
+            }
+        }
+        chunk.setBlockState(pos.set(8, 62, 8), Blocks.STONE.defaultBlockState(), false);
+        for (int y = 63; y <= 64; y++) {
+            chunk.setBlockState(pos.set(8, y, 8), Blocks.WATER.defaultBlockState(), false);
+        }
+        for (int y = 65; y <= 66; y++) {
+            chunk.setBlockState(pos.set(8, y, 8), Blocks.AIR.defaultBlockState(), false);
+        }
+        for (int y = 50; y <= 66; y++) {
+            chunk.setBlockState(pos.set(7, y, 8), Blocks.AIR.defaultBlockState(), false);
+        }
+
+        ChunkTerrainPlanner.ColumnPlan[] cols = new ChunkTerrainPlanner.ColumnPlan[256];
+        for (int i = 0; i < cols.length; i++) {
+            cols[i] = new ChunkTerrainPlanner.ColumnPlan(66, 66, 66, false, 0, UkGeoChunkGenerator.RiverShape.none(66), 0,
+                Blocks.STONE.defaultBlockState(), Blocks.GRASS_BLOCK.defaultBlockState(), true);
+        }
+        cols[8 * 16 + 8] = new ChunkTerrainPlanner.ColumnPlan(
+            62, 62, 64, false, 0,
+            new UkGeoChunkGenerator.RiverShape(true, true, 62, 64, Blocks.GRAVEL.defaultBlockState()),
+            0, Blocks.STONE.defaultBlockState(), Blocks.GRASS_BLOCK.defaultBlockState(), true
+        );
+        cols[8 * 16 + 7] = new ChunkTerrainPlanner.ColumnPlan(
+            66, 66, 66, false, 0, UkGeoChunkGenerator.RiverShape.none(66), 0,
+            Blocks.STONE.defaultBlockState(), Blocks.GRASS_BLOCK.defaultBlockState(), true
+        );
+        ChunkTerrainPlanner.Plan plan = new ChunkTerrainPlanner.Plan(cols, new ChunkTerrainPlanner.OrePlacement[0], 64);
+        // New carver order: strip first (nothing flooded yet), then enforce+flood.
+        ChunkTerrainPlanner.stripStrayCaveWaterAfterCarving(plan, chunk, null, true);
+        ChunkTerrainPlanner.enforceWaterColumns(plan, chunk);
+
+        for (int y = 50; y <= 64; y++) {
+            assertEquals(Blocks.WATER.defaultBlockState(), chunk.getBlockState(pos.set(7, y, 8)),
+                "strip-then-enforce leaves flooded shaft full at y=" + y);
+        }
+    }
+
+    @Test
+    void sealedUndergroundPocketUnderDryBankDoesNotFloodViaSurfaceOpenSeed() {
+        ProtoChunk chunk = new ProtoChunk(
+            new ChunkPos(14, 36),
+            UpgradeData.EMPTY,
+            LevelHeightAccessor.create(-64, 384),
+            biomeRegistry,
+            (BlendingData) null
+        );
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        for (int y = -64; y <= 66; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    chunk.setBlockState(pos.set(x, y, z), Blocks.STONE.defaultBlockState(), false);
+                }
+            }
+        }
+        // Wet river at (8,8): water 63-64 only — no lateral connection into the sealed pocket.
+        for (int y = 63; y <= 64; y++) {
+            chunk.setBlockState(pos.set(8, y, 8), Blocks.WATER.defaultBlockState(), false);
+        }
+        // Sealed air pocket under dry bank (7,8) at y=40..45 with solid roof at 46..66 (no surface opening).
+        for (int y = 40; y <= 45; y++) {
+            chunk.setBlockState(pos.set(7, y, 8), Blocks.AIR.defaultBlockState(), false);
+        }
+        // Ensure wall between river and pocket stays solid (already stone at all Y).
+
+        ChunkTerrainPlanner.ColumnPlan[] cols = new ChunkTerrainPlanner.ColumnPlan[256];
+        for (int i = 0; i < cols.length; i++) {
+            cols[i] = new ChunkTerrainPlanner.ColumnPlan(66, 66, 66, false, 0, UkGeoChunkGenerator.RiverShape.none(66), 0,
+                Blocks.STONE.defaultBlockState(), Blocks.GRASS_BLOCK.defaultBlockState(), true);
+        }
+        cols[8 * 16 + 8] = new ChunkTerrainPlanner.ColumnPlan(
+            62, 62, 64, false, 0,
+            new UkGeoChunkGenerator.RiverShape(true, true, 62, 64, Blocks.GRAVEL.defaultBlockState()),
+            0, Blocks.STONE.defaultBlockState(), Blocks.GRASS_BLOCK.defaultBlockState(), true
+        );
+        ChunkTerrainPlanner.Plan plan = new ChunkTerrainPlanner.Plan(cols, new ChunkTerrainPlanner.OrePlacement[0], 64);
+        ChunkTerrainPlanner.enforceWaterColumns(plan, chunk);
+
+        for (int y = 40; y <= 45; y++) {
+            assertTrue(chunk.getBlockState(pos.set(7, y, 8)).isAir(),
+                "sealed pocket must stay air at y=" + y);
+        }
     }
 
     private static int waterFloorY(ProtoChunk chunk, int x, int z) {

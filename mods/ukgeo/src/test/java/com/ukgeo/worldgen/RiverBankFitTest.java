@@ -13,8 +13,8 @@ class RiverBankFitTest {
         assertEquals(raw, RiverBankFit.preserveValleyMetres(raw, average, 0, 2));
         assertEquals(raw, RiverBankFit.preserveValleyMetres(raw, average, 2.5, 2));
         assertEquals((raw + average) / 2,
-            RiverBankFit.preserveValleyMetres(raw, average, 6.5, 2), 1e-10);
-        assertEquals(average, RiverBankFit.preserveValleyMetres(raw, average, 10.5, 2));
+            RiverBankFit.preserveValleyMetres(raw, average, 7.5, 2), 1e-10);
+        assertEquals(average, RiverBankFit.preserveValleyMetres(raw, average, 12.5, 2));
         assertEquals(average, RiverBankFit.preserveValleyMetres(raw, average, 100, 2));
         // Smoothing that lowers a ridge still applies; this guard only prevents valley fill.
         assertEquals(600, RiverBankFit.preserveValleyMetres(raw, 600, 0, 2));

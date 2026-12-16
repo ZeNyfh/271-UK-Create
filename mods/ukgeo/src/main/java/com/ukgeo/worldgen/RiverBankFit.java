@@ -8,8 +8,11 @@ package com.ukgeo.worldgen;
  */
 final class RiverBankFit {
     static final int MAX_BANK_RAISE = 2;
-    /** Inland bank influence; must match Python {@code BANK_CARVE_REACH}. */
-    static final double BANK_CARVE_REACH = 8.0;
+    /**
+     * Inland bank influence. Softened vs Python bake {@code BANK_CARVE_REACH=8}
+     * so dry banks rise more gently without widening the wet mask.
+     */
+    static final double BANK_CARVE_REACH = 10.0;
     /**
      * Max DEM → bed drop for mountain notches (includes channel depth).
      * Target ~2–3 blocks of visible incision into local mountain terrain.
@@ -28,7 +31,7 @@ final class RiverBankFit {
     /** Near-water bank drop cap on mountain stamps; tapers to 1 at reach. */
     static final int MAX_BANK_INCISION_NEAR = 3;
     /** Linear rise so dry banks climb into land sooner (soup-bowl rim, not flat brim). */
-    private static final double BANK_CARVE_TALUS = 0.5;
+    private static final double BANK_CARVE_TALUS = 0.40;
 
     /** Alias for tests / older call sites. */
     static final int MAX_CHANNEL_INCISION = MOUNTAIN_TOTAL_INCISION;

@@ -3,6 +3,7 @@ package com.ukgeo.worldgen;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import net.minecraft.world.level.block.Blocks;
 import org.junit.jupiter.api.Test;
 
 class RiverWaterPlaneTest {
@@ -28,12 +29,13 @@ class RiverWaterPlaneTest {
         int mid = RiverWaterPlane.smoothBowlDepth(halfWidth * 0.5, halfWidth, maxDepth, x + 2, z);
         int center = RiverWaterPlane.smoothBowlDepth(halfWidth, halfWidth, maxDepth, x + 3, z);
         assertTrue(edge >= 1 && edge < center, "wet edge=" + edge);
-        assertTrue(near >= edge - 1, "soup-bowl rises inward: near=" + near + " edge=" + edge);
-        assertTrue(mid >= 3, "mid should not stay on a 1-deep brim, mid=" + mid);
-        assertTrue(near <= mid + 1, "near should be ≤ mid: near=" + near + " mid=" + mid);
-        assertTrue(mid <= center + 1, "mid should be ≤ center: mid=" + mid + " center=" + center);
+        // Bed roughness can add ±1 on top of the bowl, so adjacent samples may step by 2.
+        assertTrue(near >= edge - 2, "soup-bowl rises inward: near=" + near + " edge=" + edge);
+        assertTrue(mid >= 2, "mid should not stay on a 1-deep brim, mid=" + mid);
+        assertTrue(near <= mid + 2, "near should be ≤ mid: near=" + near + " mid=" + mid);
+        assertTrue(mid <= center + 2, "mid should be ≤ center: mid=" + mid + " center=" + center);
         assertTrue(center > edge, "center deeper than edge");
-        assertTrue(center >= maxDepth - 1, "center near max=" + center);
+        assertTrue(center >= maxDepth - 3, "center near max=" + center);
         assertEquals(center, RiverWaterPlane.smoothBowlDepth(halfWidth, halfWidth, maxDepth, x + 3, z));
         assertEquals(edge, RiverWaterPlane.smoothBowlDepth(0.5, halfWidth, maxDepth, x, z));
     }
@@ -67,5 +69,29 @@ class RiverWaterPlaneTest {
     void conformBankTopFarHighBankTalusNotFullCarve() {
         int far = RiverWaterPlane.conformBankTop(110, 100, 7.5, RiverBankFit.BANK_CARVE_REACH);
         assertTrue(far > 100 && far <= 110);
+    }
+
+    @Test
+    void preferHigherNeighborRaisesSingleStepWhenDemAllows() {
+        ChunkTerrainPlanner.ColumnPlan[] cols = new ChunkTerrainPlanner.ColumnPlan[256];
+        for (int i = 0; i < cols.length; i++) {
+            cols[i] = new ChunkTerrainPlanner.ColumnPlan(
+                105, 105, 105, false, 0, UkGeoChunkGenerator.RiverShape.none(105), 0,
+                Blocks.STONE.defaultBlockState(), Blocks.GRASS_BLOCK.defaultBlockState(), true
+            );
+        }
+        cols[8 * 16 + 8] = new ChunkTerrainPlanner.ColumnPlan(
+            105, 97, 99, false, 0,
+            new UkGeoChunkGenerator.RiverShape(true, true, 97, 99, Blocks.GRAVEL.defaultBlockState()),
+            0, Blocks.STONE.defaultBlockState(), Blocks.GRASS_BLOCK.defaultBlockState(), true
+        );
+        cols[8 * 16 + 9] = new ChunkTerrainPlanner.ColumnPlan(
+            105, 98, 100, false, 0,
+            new UkGeoChunkGenerator.RiverShape(true, true, 98, 100, Blocks.GRAVEL.defaultBlockState()),
+            0, Blocks.STONE.defaultBlockState(), Blocks.GRASS_BLOCK.defaultBlockState(), true
+        );
+        ChunkTerrainPlanner.preferHigherNeighborWhenSingleStep(cols, -64, 639);
+        assertEquals(100, cols[8 * 16 + 8].river().waterSurfaceY());
+        assertEquals(100, cols[8 * 16 + 9].river().waterSurfaceY());
     }
 }

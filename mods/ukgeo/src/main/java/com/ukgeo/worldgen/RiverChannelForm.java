@@ -7,8 +7,11 @@ package com.ukgeo.worldgen;
  * the surrounding terrain.
  */
 final class RiverChannelForm {
-    private static final double SHORE_DEPTH_SLOPE = 1.25;
+    /** Max depth increase per block from the wet rim (gentle bowl walls). */
+    private static final double MAX_SHORE_DEPTH_SLOPE = 0.85;
+    private static final double MIN_SHORE_DEPTH_SLOPE = 0.55;
     private static final int DEPTH_DITHER_SEED = 0xB01D7E57;
+    private static final int BED_ROUGH_SEED = 0xBED20471;
     /** Sub-block edge-distance micro-jitter amplitude (~0.45–0.55 blocks). */
     private static final double EDGE_JITTER_AMP = 0.5;
 
@@ -17,17 +20,18 @@ final class RiverChannelForm {
 
     /**
      * Bowl factor from normalized lateral offset.
-     * Rounded bowl: horizontal tangent at the centre (0) and finite gentle
-     * slope at the water's edge (1), avoiding the vertical rim wall of a
-     * semicircle.
+     * Raised-cosine style: shallow rim, rounded thalweg, finite gentle slope
+     * at the water's edge (no vertical shoreline cliffs).
      *
      * @param lateral01 0 at centerline, 1 at channel edge
      * @return depth factor in [0,1] (1 = deepest)
      */
     static double bowlDepth01(double lateral01) {
         double s = Math.clamp(lateral01, 0.0, 1.0);
-        double u = 1.0 - s;
-        return u * (2.0 - u) * (0.65 + 0.35 * u);
+        // Raised cosine: 1 at centre, 0 at edge, finite gentle rim slope.
+        double c = 0.5 * (1.0 + Math.cos(Math.PI * s));
+        // Smoothstep the cosine so the mid-channel stays fuller without a sharp rim cliff.
+        return c * c * (3.0 - 2.0 * c);
     }
 
     /**
@@ -76,6 +80,19 @@ final class RiverChannelForm {
     }
 
     /**
+     * Half-width used for bowl shaping; expands when depth would otherwise force steep walls.
+     */
+    static double bowlShapingHalfWidth(double halfWidth, int maxDepth) {
+        double hw = Math.max(1.0, halfWidth);
+        int capped = Math.max(1, maxDepth);
+        if (capped <= 1) {
+            return hw;
+        }
+        double needed = 0.5 + (capped - 1) / MAX_SHORE_DEPTH_SLOPE;
+        return Math.max(hw, needed);
+    }
+
+    /**
      * Continuous channel depth from edge distance: 1 at the water's edge,
      * gradually deepening toward the channel centre without shoreline cliffs.
      */
@@ -84,17 +101,38 @@ final class RiverChannelForm {
         if (edgeDistance <= 0.0 || capped == 1) {
             return 1.0;
         }
-        double lateral = normalizedLateral01(edgeDistance, halfWidth);
+        double shapeHw = bowlShapingHalfWidth(halfWidth, capped);
+        double lateral = normalizedLateral01(edgeDistance, shapeHw);
         double factor = bowlDepth01(lateral);
         double bowl = 1.0 + factor * (capped - 1);
-        double shoreSlope = Math.max(SHORE_DEPTH_SLOPE, (capped - 1) / Math.max(1.0, Math.max(1.0, halfWidth) - 0.5));
+        double naturalSlope = (capped - 1) / Math.max(1.5, shapeHw - 0.5);
+        double shoreSlope = Math.clamp(naturalSlope, MIN_SHORE_DEPTH_SLOPE, MAX_SHORE_DEPTH_SLOPE);
         double shoreLimit = 1.0 + Math.max(0.0, edgeDistance - 0.5) * shoreSlope;
         return Math.clamp(Math.min(bowl, shoreLimit), 1.0, capped);
     }
 
     /**
+     * Vanilla-like bed bumps: low-freq undulation + fine grain, stronger toward thalweg.
+     * Applied after the continuous bowl so wet-rim columns stay depth 1.
+     */
+    static double bedRoughnessDelta(double edgeDistance, double halfWidth, int maxDepth, int x, int z) {
+        int capped = Math.max(1, maxDepth);
+        if (edgeDistance <= 0.5 || capped <= 1) {
+            return 0.0;
+        }
+        double towardCenter = Math.clamp(edgeDistance / Math.max(1.0, halfWidth), 0.0, 1.0);
+        // Stronger in channel centre (vanilla bed roughness lives on the valley floor).
+        double amp = towardCenter * Math.min(2.0, 0.55 + 0.35 * (capped - 1));
+        double undulation = SurfaceExposureNoise.valueNoise2(x / 13.0, z / 13.0, BED_ROUGH_SEED) - 0.5;
+        double fine = SurfaceExposureNoise.valueNoise2(x / 5.5, z / 5.5, BED_ROUGH_SEED ^ 0x51A7E) - 0.5;
+        // Bias slightly deeper on average so rivers don't shoal into flats.
+        return amp * (1.15 * undulation + 0.55 * fine - 0.08);
+    }
+
+    /**
      * Integer channel depth with world-stable sub-block edge-distance jitter so
-     * iso-distance depth bands break into irregular edges without terrace steps.
+     * iso-distance depth bands break into irregular edges without terrace steps,
+     * plus bed-roughness noise for a bumpy valley floor (vanilla-like, not a smooth trough).
      * True wet-rim columns ({@code edgeDistance <= 0.5}) stay at depth 1.
      */
     static int bowlDepthBlocks(double edgeDistance, double halfWidth, int maxDepth, int x, int z) {
@@ -108,11 +146,13 @@ final class RiverChannelForm {
         }
         double jitter = (unitHash01(x, z) - 0.5) * EDGE_JITTER_AMP;
         double jitteredEdge = Math.max(0.0, edgeDistance + jitter);
-        return Math.clamp(
+        int base = Math.clamp(
             (int) Math.round(continuousBowlDepth(jitteredEdge, halfWidth, capped)),
             1,
             capped
         );
+        double rough = bedRoughnessDelta(edgeDistance, halfWidth, capped, x, z);
+        return Math.clamp((int) Math.round(base + rough), 1, capped);
     }
 
     /**

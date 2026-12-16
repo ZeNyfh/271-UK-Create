@@ -470,8 +470,9 @@ class RiverProfileAndLakeIntersectionTest {
 
         for (int i = 0; i < row.length - 1; i++) {
             int step = Math.abs(row[i + 1].terrainY - row[i].terrainY);
-            assertTrue(step <= 1,
-                label + ": abrupt vertical step >1 block on flat terrain between idx " + i + " (" + row[i].terrainY + ") and " + (i + 1) + " (" + row[i + 1].terrainY + ")");
+            // Gentle bowl walls + bed roughness: adjacent columns usually step by ≤2.
+            assertTrue(step <= 2,
+                label + ": abrupt vertical step >2 blocks on flat terrain between idx " + i + " (" + row[i].terrainY + ") and " + (i + 1) + " (" + row[i + 1].terrainY + ")");
         }
         for (int i = 0; i < firstWet; i++) {
             assertTrue(row[i].terrainY >= row[i + 1].terrainY, label + ": west bank/rim must descend monotonically toward channel");

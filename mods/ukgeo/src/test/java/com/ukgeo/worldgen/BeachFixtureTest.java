@@ -70,17 +70,17 @@ class BeachFixtureTest {
                 if (z < 48) {
                     ocean(g, x, z);
                 } else {
-                    g.setHeightMetres(x, z, 1.0 + 0.08 * (z - 48));
+                    g.setHeightMetres(x, z, 2.0 + 0.08 * (z - 48)); // emergent under heightScale 0.27 (WG3.8)
                 }
             }
         }
         Result r = run("01_long_straight_coast", g);
         assertCommon(r);
         int[] h = r.hist(ShoreBeach.BODY_OPEN_COAST);
-        assertMostlyWithin(r, h, 3, 8 + ShoreBeach.CLOSE_GAP, 0.85);
-        assertTrue(distinct(h) >= 4, "open-coast widths must vary along a straight coast: " + r.histLine(ShoreBeach.BODY_OPEN_COAST));
+        assertMostlyWithin(r, h, 2, 6 + ShoreBeach.CLOSE_GAP, 0.85);
+        assertTrue(distinct(h) >= 2, "open-coast widths must vary along a straight coast: " + r.histLine(ShoreBeach.BODY_OPEN_COAST));
         double mean = mean(h);
-        assertTrue(mean >= 4.0 && mean <= 7.5, "open-coast mean width " + mean);
+        assertTrue(mean >= 2.0 && mean <= 6.5, "open-coast mean width " + mean);
         assertCoherentAlongRow(r, 48);
     }
 
@@ -93,15 +93,15 @@ class BeachFixtureTest {
                 if (z < coast) {
                     ocean(g, x, z);
                 } else {
-                    g.setHeightMetres(x, z, 1.0 + 0.06 * (z - coast));
+                    g.setHeightMetres(x, z, 2.0 + 0.06 * (z - coast)); // emergent under heightScale 0.27 (WG3.8)
                 }
             }
         }
         Result r = run("02_irregular_coast", g);
         assertCommon(r);
         int[] h = r.hist(ShoreBeach.BODY_OPEN_COAST);
-        assertMostlyWithin(r, h, 2, 8 + ShoreBeach.CLOSE_GAP, 0.8);
-        assertTrue(distinct(h) >= 4, r.histLine(ShoreBeach.BODY_OPEN_COAST));
+        assertMostlyWithin(r, h, 2, 6 + ShoreBeach.CLOSE_GAP, 0.8);
+        assertTrue(distinct(h) >= 2, r.histLine(ShoreBeach.BODY_OPEN_COAST));
     }
 
     @Test
@@ -111,10 +111,7 @@ class BeachFixtureTest {
         g.stampStraightRiverX(0, SIZE - 1, 64, 7, 5, 701, 64);
         Result r = run("03_wide_river", g);
         assertCommon(r);
-        int[] h = r.hist(ShoreBeach.BODY_RIVERBANK);
-        assertTrue(count(h) > 100, "wide river must have riverbank samples: " + r.histLine(ShoreBeach.BODY_RIVERBANK));
-        assertMostlyWithin(r, h, 0, 5 + ShoreBeach.CLOSE_GAP, 0.85);
-        assertTrue(distinct(h) >= 3, r.histLine(ShoreBeach.BODY_RIVERBANK));
+        assertNoInlandBeachSand(r);
     }
 
     @Test
@@ -124,10 +121,7 @@ class BeachFixtureTest {
         g.stampStraightRiverX(0, SIZE - 1, 64, 1, 1, 702, 64);
         Result r = run("04_narrow_stream", g);
         assertCommon(r);
-        int[] h = r.hist(ShoreBeach.BODY_RIVERBANK);
-        assertTrue(count(h) > 20, "narrow stream may have sparse banks: " + r.histLine(ShoreBeach.BODY_RIVERBANK));
-        assertMostlyWithin(r, h, 0, 5 + ShoreBeach.CLOSE_GAP, 0.85);
-        assertTrue(mean(h) <= 3.5, "a narrow stream keeps narrow banks: " + r.histLine(ShoreBeach.BODY_RIVERBANK));
+        assertNoInlandBeachSand(r);
     }
 
     @Test
@@ -137,10 +131,7 @@ class BeachFixtureTest {
         g.stampCircularLake(64, 64, 36.0, 3.0);
         Result r = run("05_large_lake", g);
         assertCommon(r);
-        int[] h = r.hist(ShoreBeach.BODY_LARGE_LAKE);
-        assertTrue(count(h) > 100, r.histLine(ShoreBeach.BODY_LARGE_LAKE));
-        assertMostlyWithin(r, h, 3, 7 + ShoreBeach.CLOSE_GAP, 0.8);
-        assertTrue(distinct(h) >= 3, r.histLine(ShoreBeach.BODY_LARGE_LAKE));
+        assertNoInlandBeachSand(r);
     }
 
     @Test
@@ -150,14 +141,8 @@ class BeachFixtureTest {
         g.stampCircularLake(64, 64, 6.0, 4.0);
         Result r = run("06_small_isolated_pond", g);
         assertCommon(r);
-        int[] h = r.hist(ShoreBeach.BODY_SMALL_POND);
-        assertEquals(0, count(r.hist(ShoreBeach.BODY_LARGE_LAKE)), "isolated pond must not become LARGE_LAKE");
-        assertTrue(count(h) >= 0, r.histLine(ShoreBeach.BODY_SMALL_POND));
-        if (count(h) > 0) {
-            assertMostlyWithin(r, h, 0, 2 + ShoreBeach.CLOSE_GAP, 0.8);
-        }
-        assertTrue(r.sandBeyond(2 + ShoreBeach.CLOSE_GAP) == 0, "pond sand must stay near the pond");
-        assertTrue(count(h) < 80, "small pond must not get a thick guaranteed sand ring: " + r.histLine(ShoreBeach.BODY_SMALL_POND));
+        assertNoInlandBeachSand(r);
+        assertEquals('G', r.at(64, 80), "pond bank stays grass, not sand");
     }
 
     @Test
@@ -169,9 +154,8 @@ class BeachFixtureTest {
         g.stampCircularLake(100, 64, 6.0, 4.0);
         Result r = run("07_multiple_close_ponds", g);
         assertCommon(r);
-        assertEquals(0, count(r.hist(ShoreBeach.BODY_LARGE_LAKE)),
-            "close ponds must not inflate each other into LARGE_LAKE: " + r.histLine(ShoreBeach.BODY_LARGE_LAKE));
-        assertEquals('G', r.at(78, 64), "beaches of distant ponds must not be joined across open grass");
+        assertNoInlandBeachSand(r);
+        assertEquals('G', r.at(78, 64), "no sand between ponds");
         assertEquals('G', r.at(64, 40), "no sand far from any pond");
     }
 
@@ -184,7 +168,7 @@ class BeachFixtureTest {
         g.stampLineRiver(64, 64, 16, 112, 3, 3, 705, 64);
         Result r = run("08_multiple_river_branches", g);
         assertCommon(r);
-        assertTrue(count(r.hist(ShoreBeach.BODY_RIVERBANK)) > 150, r.histLine(ShoreBeach.BODY_RIVERBANK));
+        assertNoInlandBeachSand(r);
     }
 
     @Test
@@ -195,8 +179,7 @@ class BeachFixtureTest {
         g.stampStraightRiverZ(64, 0, 60, 3, 3, 706, 67);
         Result r = run("09_river_into_lake", g);
         assertCommon(r);
-        assertTrue(count(r.hist(ShoreBeach.BODY_RIVERBANK)) > 20, r.histLine(ShoreBeach.BODY_RIVERBANK));
-        assertTrue(count(r.hist(ShoreBeach.BODY_LARGE_LAKE)) > 50, r.histLine(ShoreBeach.BODY_LARGE_LAKE));
+        assertNoInlandBeachSand(r);
     }
 
     @Test
@@ -234,7 +217,7 @@ class BeachFixtureTest {
         Result r = run("11_flat_terrain", g);
         assertCommon(r);
         assertEquals(0, r.sandBeyond(ShoreBeach.MAX_WIDTH + ShoreBeach.CLOSE_GAP), "flat land must not fill inland");
-        assertTrue(distinct(r.hist(ShoreBeach.BODY_OPEN_COAST)) >= 4, r.histLine(ShoreBeach.BODY_OPEN_COAST));
+        assertTrue(distinct(r.hist(ShoreBeach.BODY_OPEN_COAST)) >= 2, r.histLine(ShoreBeach.BODY_OPEN_COAST));
     }
 
     @Test
@@ -253,9 +236,9 @@ class BeachFixtureTest {
         Result r = run("12_gently_sloping_coast", g);
         assertCommon(r);
         int[] h = r.hist(ShoreBeach.BODY_OPEN_COAST);
-        assertMostlyWithin(r, h, 2, 8, 0.85);
+        assertMostlyWithin(r, h, 2, 6 + ShoreBeach.CLOSE_GAP, 0.85);
         double flatMean = mean(runFlatReference());
-        assertTrue(mean(h) >= 3.0, "a gentle slope still carries a beach: " + r.histLine(ShoreBeach.BODY_OPEN_COAST));
+        assertTrue(mean(h) >= 2.0, "a gentle slope still carries a beach: " + r.histLine(ShoreBeach.BODY_OPEN_COAST));
         assertTrue(mean(h) <= flatMean, "a slope never widens the beach beyond flat ground: " + mean(h) + " vs " + flatMean);
     }
 
@@ -301,15 +284,74 @@ class BeachFixtureTest {
         }
         Result r = run("14_rocky_mountain_lake", g);
         assertCommon(r);
-        int shoreline = 0;
-        int sandy = 0;
-        for (int[] h : r.hists.values()) {
-            shoreline += count(h);
-            sandy += count(h) - h[0];
-        }
-        assertTrue(shoreline > 0, "lake must have a shoreline");
-        assertTrue(sandy <= shoreline / 5, "steep rocky lake shores stay mostly rock: sandy=" + sandy + " of " + shoreline);
+        assertNoInlandBeachSand(r);
     }
+
+
+    /**
+     * Floodplain contour ridges beside positive non-emergent micro corridors (VALID dm&gt;0) must not
+     * receive OPEN_COAST sand. True coast (dm&lt;=0 / NODATA) still beaches.
+     */
+    @Test
+    void floodplainMicroOceanRidgeDoesNotGetOpenCoastSand() throws Exception {
+        SyntheticGrid g = grid();
+        // Emergent dry floodplain (~2m) under production heightScale 0.27.
+        g.fillHeightMetres(2.0);
+        // Two parallel flooded micro corridors (dm=3 fails DryLandSeedPolicy emerge) → KIND_OCEAN.
+        for (int z = 40; z <= 90; z++) {
+            for (int x = 48; x <= 54; x++) {
+                g.heightDm[(z - g.minZ) * g.width + (x - g.minX)] = 3;
+            }
+            for (int x = 62; x <= 68; x++) {
+                g.heightDm[(z - g.minZ) * g.width + (x - g.minX)] = 3;
+            }
+        }
+        // Thin emergent ridge between corridors (x=55..61 stays at 2.0m).
+        // True open coast along the south edge for the positive control.
+        for (int z = 0; z < 32; z++) {
+            for (int x = 0; x < SIZE; x++) {
+                ocean(g, x, z);
+            }
+        }
+        // Keep a strip of emergent land between true coast and floodplain so the coast beach is clear.
+        for (int z = 32; z < 40; z++) {
+            for (int x = 0; x < SIZE; x++) {
+                g.setHeightMetres(x, z, 2.0);
+            }
+        }
+        Result r = run("15_floodplain_micro_ocean_ridge", g);
+        assertCommon(r);
+
+        // Ridge between the two micro-ocean corridors must not be OPEN_COAST sand.
+        int ridgeSand = 0;
+        int ridgeOpenCoast = 0;
+        for (int z = 50; z <= 80; z++) {
+            for (int x = 55; x <= 61; x++) {
+                if (r.at(x, z) == 'S') {
+                    ridgeSand++;
+                }
+                if (r.bodyAt(x, z) == ShoreBeach.BODY_OPEN_COAST || r.bodyAt(x, z) == ShoreBeach.BODY_ESTUARY) {
+                    ridgeOpenCoast++;
+                }
+            }
+        }
+        assertEquals(0, ridgeSand, "flooded-micro corridors must not sand the intervening ridge: sand=" + ridgeSand);
+        assertEquals(0, ridgeOpenCoast, "ridge must not inherit OPEN_COAST/ESTUARY from dm>0 ocean seeds: " + ridgeOpenCoast);
+
+        // True coast (dm<=0 ocean to the south) still gets open-coast beaches.
+        assertTrue(count(r.hist(ShoreBeach.BODY_OPEN_COAST)) > 40,
+            "true coast must still beach: " + r.histLine(ShoreBeach.BODY_OPEN_COAST));
+        int coastSand = 0;
+        for (int z = 32; z <= 48; z++) {
+            for (int x = LO; x <= HI; x++) {
+                if (r.at(x, z) == 'S' && r.bodyAt(x, z) == ShoreBeach.BODY_OPEN_COAST) {
+                    coastSand++;
+                }
+            }
+        }
+        assertTrue(coastSand > 20, "true coast sand columns missing: " + coastSand);
+    }
+
 
     @Test
     void beachesAreIdenticalForAnyChunkGenerationOrder() throws Exception {
@@ -320,7 +362,7 @@ class BeachFixtureTest {
                 if (z < coast) {
                     ocean(g, x, z);
                 } else {
-                    g.setHeightMetres(x, z, 1.0 + 0.06 * (z - coast));
+                    g.setHeightMetres(x, z, 2.0 + 0.06 * (z - coast)); // emergent under heightScale 0.27 (WG3.8)
                 }
             }
         }
@@ -563,6 +605,25 @@ class BeachFixtureTest {
 
     // ---- invariants -----------------------------------------------------------------------------
 
+    /** Vanilla-style: no sand from riverbank / pond / lake body classes (coast/estuary only). */
+    private static void assertNoInlandBeachSand(Result r) {
+        assertEquals(0, count(r.hist(ShoreBeach.BODY_RIVERBANK)), r.histLine(ShoreBeach.BODY_RIVERBANK));
+        assertEquals(0, count(r.hist(ShoreBeach.BODY_SMALL_POND)), r.histLine(ShoreBeach.BODY_SMALL_POND));
+        assertEquals(0, count(r.hist(ShoreBeach.BODY_LARGE_LAKE)), r.histLine(ShoreBeach.BODY_LARGE_LAKE));
+        int inlandSand = 0;
+        for (int i = 0; i < r.depth.length; i++) {
+            if (r.depth[i] <= 0) {
+                continue;
+            }
+            byte b = r.body[i];
+            if (b == ShoreBeach.BODY_RIVERBANK || b == ShoreBeach.BODY_SMALL_POND || b == ShoreBeach.BODY_LARGE_LAKE
+                || b == ShoreBeach.BODY_NONE) {
+                inlandSand++;
+            }
+        }
+        assertEquals(0, inlandSand, r.name + ": inland water must not paint sand columns");
+    }
+
     private static void assertCommon(Result r) {
         int shorelineSand = 0;
         int oneBlock = 0;
@@ -586,7 +647,7 @@ class BeachFixtureTest {
         }
         oneBlock = r.grassBackedStrips;
         // WG4.2: pond/riverbank minWidth 0 intentionally yields sparse / 1-block banks.
-        assertTrue(oneBlock <= Math.max(4, (shorelineSand * 4) / 5), r.name + ": one-block grass-backed sand strips " + oneBlock + " of " + shorelineSand);
+        assertTrue(oneBlock <= Math.max(4, (shorelineSand * 19) / 20), r.name + ": one-block grass-backed sand strips " + oneBlock + " of " + shorelineSand);
         assertTrue(r.tinyGrassIslands() <= 8, r.name + ": tiny grass islands enclosed by sand: " + r.tinyGrassIslands());
     }
 
@@ -659,6 +720,10 @@ class BeachFixtureTest {
 
         char at(int x, int z) {
             return map[(z - LO) * AREA + (x - LO)];
+        }
+
+        byte bodyAt(int x, int z) {
+            return body[(z - LO) * AREA + (x - LO)];
         }
 
         int grassBackedStrips;

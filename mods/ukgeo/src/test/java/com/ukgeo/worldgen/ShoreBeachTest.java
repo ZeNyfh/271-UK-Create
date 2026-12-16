@@ -2,7 +2,10 @@ package com.ukgeo.worldgen;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
@@ -14,11 +17,12 @@ class ShoreBeachTest {
 
     @Test
     void widthRangesMatchTheSpecification() {
-        assertRange(ShoreBeach.BODY_OPEN_COAST, 3, 8);
-        assertRange(ShoreBeach.BODY_ESTUARY, 3, 8);
-        assertRange(ShoreBeach.BODY_LARGE_LAKE, 3, 7);
-        assertRange(ShoreBeach.BODY_SMALL_POND, 0, 2);
-        assertRange(ShoreBeach.BODY_RIVERBANK, 0, 5);
+        assertRange(ShoreBeach.BODY_OPEN_COAST, 2, 6);
+        assertRange(ShoreBeach.BODY_ESTUARY, 2, 6);
+        // Vanilla-style: inland water never gets sand (widths forced to 0).
+        assertRange(ShoreBeach.BODY_LARGE_LAKE, 0, 0);
+        assertRange(ShoreBeach.BODY_SMALL_POND, 0, 0);
+        assertRange(ShoreBeach.BODY_RIVERBANK, 0, 0);
     }
 
     @Test
@@ -36,8 +40,13 @@ class ShoreBeachTest {
                 maxStep = Math.max(maxStep, Math.abs(w - ShoreBeach.width(body, 0.5f, x + 1, z)));
             }
             int span = ShoreBeach.maxWidth(body) - ShoreBeach.minWidth(body);
-            assertTrue(min <= ShoreBeach.minWidth(body) + 0.25 * span, body + " never reaches narrow widths: " + min);
-            assertTrue(max >= ShoreBeach.maxWidth(body) - 0.25 * span, body + " never reaches wide widths: " + max);
+            if (span == 0) {
+                assertEquals(ShoreBeach.minWidth(body), min, body + " inland width must stay fixed");
+                assertEquals(ShoreBeach.maxWidth(body), max, body + " inland width must stay fixed");
+            } else {
+                assertTrue(min <= ShoreBeach.minWidth(body) + 0.25 * span, body + " never reaches narrow widths: " + min);
+                assertTrue(max >= ShoreBeach.maxWidth(body) - 0.25 * span, body + " never reaches wide widths: " + max);
+            }
             assertTrue(maxStep <= 1.0, body + " width is not coherent: step " + maxStep);
         }
     }
@@ -63,12 +72,12 @@ class ShoreBeachTest {
                 }
                 lines++;
                 uniform += distinct <= 1 ? 1 : 0;
-                varied += distinct >= 4 ? 1 : 0;
+                varied += distinct >= 3 ? 1 : 0;
             }
         }
         assertTrue(uniform <= 0.01 * lines, uniform + "/" + lines + " coast stretches have one constant width");
-        assertTrue(varied >= 0.6 * lines, "only " + varied + "/" + lines + " coast stretches vary across 4+ widths");
-        for (int w = 4; w <= 8; w++) {
+        assertTrue(varied >= 0.6 * lines, "only " + varied + "/" + lines + " coast stretches vary across 3+ widths");
+        for (int w = 2; w <= ShoreBeach.MAX_WIDTH; w++) {
             assertTrue(seen[w] > 0, "open-coast width " + w + " never occurs: " + java.util.Arrays.toString(seen));
         }
     }
@@ -186,7 +195,112 @@ class ShoreBeachTest {
                 assertArrayEquals(expected, out, "chunk " + cx + "," + cz);
             }
         }
-        assertTrue(sand > 300, "fixture must contain beaches: " + sand);
+        assertTrue(sand > 100, "fixture must contain beaches: " + sand);
+    }
+
+
+    /**
+     * Cardinal gap-close stays; long diagonal bridges stay closed; stair notches on diagonal
+     * shores fill via {@code fillsStairCorner} without re-enabling diagonal AXES.
+     */
+    @Test
+    void gapCloseCardinalAndStairCorner() {
+        // Cardinal: beach anchors at (-1,0) and (1,0), NEAR cell at (0,0) — gap closes (CLOSE_GAP=3).
+        ShoreBeach.Cells cardinal = cells(
+            Map.of(pack(0, 0), state(0, 0, ShoreBeach.STATE_NEAR, 2.0f, ShoreBeach.BODY_OPEN_COAST),
+                pack(-1, 0), state(-1, 0, ShoreBeach.STATE_BEACH, 1.0f, ShoreBeach.BODY_OPEN_COAST),
+                pack(1, 0), state(1, 0, ShoreBeach.STATE_BEACH, 1.0f, ShoreBeach.BODY_OPEN_COAST))
+        );
+        assertTrue(ShoreBeach.isSand(0, 0, cardinal, false), "cardinal gap must still close");
+
+        // Long diagonal: beach anchors at (±2,±2), NEAR at (0,0) — must NOT close into a bridge.
+        ShoreBeach.Cells diagonal = cells(
+            Map.of(pack(0, 0), state(0, 0, ShoreBeach.STATE_NEAR, 2.0f, ShoreBeach.BODY_OPEN_COAST),
+                pack(-2, -2), state(-2, -2, ShoreBeach.STATE_BEACH, 1.0f, ShoreBeach.BODY_OPEN_COAST),
+                pack(2, 2), state(2, 2, ShoreBeach.STATE_BEACH, 1.0f, ShoreBeach.BODY_OPEN_COAST),
+                pack(-2, 2), state(-2, 2, ShoreBeach.STATE_BEACH, 1.0f, ShoreBeach.BODY_OPEN_COAST),
+                pack(2, -2), state(2, -2, ShoreBeach.STATE_BEACH, 1.0f, ShoreBeach.BODY_OPEN_COAST))
+        );
+        assertFalse(ShoreBeach.isSand(0, 0, diagonal, false), "diagonal gap must not close into a sand bridge");
+
+        // Stair with mutual NEAR corners: beaches at (0,0) and (1,1); NEAR at (1,0) and (0,1).
+        ShoreBeach.Cells stairNear = cells(
+            Map.of(pack(0, 0), state(0, 0, ShoreBeach.STATE_BEACH, 1.0f, ShoreBeach.BODY_OPEN_COAST),
+                pack(1, 1), state(1, 1, ShoreBeach.STATE_BEACH, 1.0f, ShoreBeach.BODY_RIVERBANK),
+                pack(1, 0), state(1, 0, ShoreBeach.STATE_NEAR, 2.0f, ShoreBeach.BODY_OPEN_COAST),
+                pack(0, 1), state(0, 1, ShoreBeach.STATE_NEAR, 2.0f, ShoreBeach.BODY_RIVERBANK))
+        );
+        assertTrue(ShoreBeach.isSand(1, 0, stairNear, false), "stair notch NEAR (1,0) must fill");
+        assertTrue(ShoreBeach.isSand(0, 1, stairNear, false), "stair notch NEAR (0,1) must fill");
+
+        // River stair: corner of the two beaches is WATER — G at (0,1) must still fill.
+        //   S W
+        //   G S
+        ShoreBeach.Cells stairWater = cells(
+            Map.of(pack(0, 0), state(0, 0, ShoreBeach.STATE_BEACH, 1.0f, ShoreBeach.BODY_RIVERBANK),
+                pack(1, 0), state(1, 0, ShoreBeach.STATE_WATER, 0.0f, ShoreBeach.BODY_RIVERBANK),
+                pack(0, 1), state(0, 1, ShoreBeach.STATE_NEAR, 2.0f, ShoreBeach.BODY_RIVERBANK),
+                pack(1, 1), state(1, 1, ShoreBeach.STATE_BEACH, 1.0f, ShoreBeach.BODY_RIVERBANK))
+        );
+        assertTrue(ShoreBeach.isSand(0, 1, stairWater, false), "stair with WATER corner must fill G");
+
+        assertFalse(ShoreBeach.isSand(0, 0, diagonal, false), "long diagonal must still not close");
+    }
+
+    /** One-wide shore sand with modest beach/water support must not be stripped as a thin strip. */
+    @Test
+    void normalOneWideShoreSandIsKept() {
+        // Typical 1-wide shore: water on one side, beach along the shore, support ~3–4.
+        ShoreBeach.Cells shore = cells(
+            Map.of(pack(0, 0), state(0, 0, ShoreBeach.STATE_BEACH, 1.0f, ShoreBeach.BODY_RIVERBANK),
+                pack(-1, 0), state(-1, 0, ShoreBeach.STATE_WATER, 0.0f, ShoreBeach.BODY_RIVERBANK),
+                pack(0, -1), state(0, -1, ShoreBeach.STATE_BEACH, 1.0f, ShoreBeach.BODY_RIVERBANK),
+                pack(0, 1), state(0, 1, ShoreBeach.STATE_BEACH, 1.0f, ShoreBeach.BODY_RIVERBANK),
+                pack(-1, -1), state(-1, -1, ShoreBeach.STATE_WATER, 0.0f, ShoreBeach.BODY_RIVERBANK),
+                pack(-1, 1), state(-1, 1, ShoreBeach.STATE_WATER, 0.0f, ShoreBeach.BODY_RIVERBANK))
+        );
+        assertTrue(ShoreBeach.isSand(0, 0, shore, false), "1-wide shore with support>=3 must keep sand");
+
+        // Truly isolated beach (support < 3) is still removed.
+        ShoreBeach.Cells isolated = cells(
+            Map.of(pack(0, 0), state(0, 0, ShoreBeach.STATE_BEACH, 1.0f, ShoreBeach.BODY_RIVERBANK),
+                pack(-1, 0), state(-1, 0, ShoreBeach.STATE_WATER, 0.0f, ShoreBeach.BODY_RIVERBANK))
+        );
+        assertFalse(ShoreBeach.isSand(0, 0, isolated, false), "isolated beach with support<3 must be stripped");
+    }
+
+    private static long pack(int x, int z) {
+        return ((long) x << 32) ^ (z & 0xffffffffL);
+    }
+
+    private static record Cell(byte state, float dist, byte body) {
+    }
+
+    private static Cell state(int x, int z, byte st, float dist, byte body) {
+        return new Cell(st, dist, body);
+    }
+
+    private static ShoreBeach.Cells cells(java.util.Map<Long, Cell> map) {
+        return new ShoreBeach.Cells() {
+            private Cell at(int x, int z) {
+                return map.getOrDefault(pack(x, z), new Cell(ShoreBeach.STATE_NONE, ShoreBeach.NO_WATER, ShoreBeach.BODY_NONE));
+            }
+
+            @Override
+            public byte state(int x, int z) {
+                return at(x, z).state();
+            }
+
+            @Override
+            public float dist(int x, int z) {
+                return at(x, z).dist();
+            }
+
+            @Override
+            public byte body(int x, int z) {
+                return at(x, z).body();
+            }
+        };
     }
 
     private static void assertRange(byte body, int lo, int hi) {

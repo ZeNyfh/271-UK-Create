@@ -1,7 +1,8 @@
 package com.ukgeo.worldgen;
 
 /**
- * Variable-width sand beaches around every kind of surface water.
+ * Variable-width sand beaches on ocean coasts (open coast / estuary), matching vanilla 1.21
+ * continentalness beaches — not along rivers, ponds, or inland lakes.
  *
  * <p>Inputs are pure functions of world position (distance to the nearest water cell, the class of
  * that water body, its surface elevation and a local size factor, all from
@@ -17,9 +18,7 @@ final class ShoreBeach {
     static final byte BODY_SMALL_POND = 4;
     static final byte BODY_RIVERBANK = 5;
 
-    static final int MAX_WIDTH = 8;
-    /** Water-edge cells with this many beach/water neighbours are wedges between channels, not strips. */
-    private static final int WEDGE_SUPPORT = 6;
+    static final int MAX_WIDTH = 6;
     /** Longest run of non-beach columns (the column itself included) closed between two beach anchors. */
     static final int CLOSE_GAP = 3;
     /** Neighbourhood needed around a column by gap closing and thin-strip removal. */
@@ -34,7 +33,8 @@ final class ShoreBeach {
     static final byte STATE_BEACH = 2;
     static final byte STATE_WATER = 3;
 
-    private static final int[][] AXES = {{1, 0}, {0, 1}, {1, 1}, {1, -1}};
+    // Cardinal only: diagonal gap-close painted NW–SE sand bridges on floodplain contour ridges.
+    private static final int[][] AXES = {{1, 0}, {0, 1}};
     private static final int[][] NEIGHBOURS_8 = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
     private static final int WIDTH_SEED = 0x5EA5A4D1;
     private static final int DEPTH_SEED = 0x51D7DE9;
@@ -54,19 +54,16 @@ final class ShoreBeach {
     }
 
     static int minWidth(byte body) {
+        // Inland body ids kept for fixtures/compat; width 0 so they never paint sand.
         return switch (body) {
-            case BODY_OPEN_COAST, BODY_ESTUARY, BODY_LARGE_LAKE -> 3;
-            case BODY_SMALL_POND, BODY_RIVERBANK -> 0;
+            case BODY_OPEN_COAST, BODY_ESTUARY -> 2;
             default -> 0;
         };
     }
 
     static int maxWidth(byte body) {
         return switch (body) {
-            case BODY_OPEN_COAST, BODY_ESTUARY -> 8;
-            case BODY_LARGE_LAKE -> 7;
-            case BODY_RIVERBANK -> 5;
-            case BODY_SMALL_POND -> 2;
+            case BODY_OPEN_COAST, BODY_ESTUARY -> 6;
             default -> 0;
         };
     }
@@ -131,23 +128,51 @@ final class ShoreBeach {
         if (own == STATE_BEACH) {
             return !isThinStrip(x, z, cells);
         }
-        return own == STATE_NEAR && closesGap(x, z, cells);
+        if (own == STATE_NEAR) {
+            return closesGap(x, z, cells) || fillsStairCorner(x, z, cells);
+        }
+        return false;
+    }
+
+    /** Fill NEAR cells that sit in the L of two orthogonal beach neighbours (stair notch). */
+    private static boolean fillsStairCorner(int x, int z, Cells cells) {
+        // Mutual stair only: exactly two adjacent cardinal beaches whose corner is
+        // NEAR, WATER, or BEACH (river stairs often have WATER at the 2x2 corner).
+        int[][] dirs = {{0, -1}, {1, 0}, {0, 1}, {-1, 0}};
+        boolean[] beach = new boolean[4];
+        int beachCount = 0;
+        for (int i = 0; i < 4; i++) {
+            beach[i] = cells.state(x + dirs[i][0], z + dirs[i][1]) == STATE_BEACH;
+            if (beach[i]) {
+                beachCount++;
+            }
+        }
+        if (beachCount != 2) {
+            return false;
+        }
+        for (int i = 0; i < 4; i++) {
+            if (!(beach[i] && beach[(i + 1) % 4])) {
+                continue;
+            }
+            int[] a = dirs[i];
+            int[] b = dirs[(i + 1) % 4];
+            byte corner = cells.state(x + a[0] + b[0], z + a[1] + b[1]);
+            if (corner == STATE_NEAR || corner == STATE_WATER || corner == STATE_BEACH) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isThinStrip(int x, int z, Cells cells) {
-        float d = cells.dist(x, z);
         int support = 0;
-        boolean inward = false;
         for (int[] n : NEIGHBOURS_8) {
             byte s = cells.state(x + n[0], z + n[1]);
             if (s == STATE_BEACH || s == STATE_WATER) {
                 support++;
             }
-            if (s == STATE_BEACH && cells.dist(x + n[0], z + n[1]) > d + 0.5f) {
-                inward = true;
-            }
         }
-        return support < 3 || (d < 1.5f && !inward && support < WEDGE_SUPPORT);
+        return support < 3;
     }
 
     private static boolean closesGap(int x, int z, Cells cells) {

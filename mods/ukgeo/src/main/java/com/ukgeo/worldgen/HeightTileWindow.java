@@ -11,6 +11,11 @@ final class HeightTileWindow {
     static final short NODATA = R16HeightTileLayer.NODATA;
     /** Squared-distance sentinel larger than any searchable ocean-floor radius squared. */
     static final int INF_DIST_SQ = 1 << 28;
+    /**
+     * Minimum 4-connected ocean-floor seed component size. Smaller islets/marsh patches are
+     * dropped so they cannot paint circular nearshore shelves in open water.
+     */
+    static final int OCEAN_FLOOR_MIN_LAND_COMPONENT = Integer.getInteger("ukgeo.oceanFloorMinLandComponent", 48);
 
     private final int originBlockX;
     private final int originBlockZ;
@@ -33,6 +38,13 @@ final class HeightTileWindow {
     private volatile ShoreWaterBox shoreWaterBox;
     /** Lazy Felzenszwalb Euclidean squared distance to nearest dry-land seed (emergent after scaling). */
     private volatile int[] landDistSq;
+    /**
+     * Lazy Felzenszwalb Euclidean squared distance to nearest ocean-floor land seed
+     * (stricter than dry-land: kills 1-wide marsh fingers that paint concentric floor rings).
+     */
+    private volatile int[] oceanFloorDistSq;
+    /** Lazy component-filtered ocean-floor seed mask (true = keeps seeding the ocean-floor EDT). */
+    private volatile boolean[] oceanFloorSeeds;
     /** Cached emergesAboveSea classification for samples; rebuilt when landSeedPolicy changes. */
     private volatile boolean[] emergentSamples;
     private volatile DryLandSeedPolicy landSeedPolicy = new DryLandSeedPolicy(1.0, 0.0, 120.0);
@@ -182,6 +194,8 @@ final class HeightTileWindow {
     void setLandSeedPolicy(DryLandSeedPolicy policy) {
         this.landSeedPolicy = policy == null ? new DryLandSeedPolicy(1.0, 0.0, 120.0) : policy;
         landDistSq = null;
+        oceanFloorDistSq = null;
+        oceanFloorSeeds = null;
         emergentSamples = null;
         anyLandState = 0;
     }
@@ -295,12 +309,23 @@ final class HeightTileWindow {
      * @return Euclidean land distance in blocks, or {@code -1} when none exists within {@code maxRadius}.
      */
     double nearestLandBlocksOrNeg(int worldX, int worldZ, int maxRadius) {
+        return nearestBlocksOrNeg(ensureLandDistanceField(), worldX, worldZ, maxRadius);
+    }
+
+    /**
+     * Exact Euclidean distance in blocks to the nearest ocean-floor land seed within {@code maxRadius}.
+     * Returns {@code -1} when none exists inside the radius (or the query falls outside the window).
+     */
+    double nearestOceanFloorLandBlocksOrNeg(int worldX, int worldZ, int maxRadius) {
+        return nearestBlocksOrNeg(ensureOceanFloorDistanceField(), worldX, worldZ, maxRadius);
+    }
+
+    private double nearestBlocksOrNeg(int[] field, int worldX, int worldZ, int maxRadius) {
         int localX = worldX - originBlockX;
         int localZ = worldZ - originBlockZ;
         if (localX < 0 || localZ < 0 || localX >= sizeX || localZ >= sizeZ || maxRadius < 0) {
             return -1.0;
         }
-        int[] field = ensureLandDistanceField();
         int distSq = field[localZ * sizeX + localX];
         if (distSq >= INF_DIST_SQ) {
             return -1.0;
@@ -317,7 +342,7 @@ final class HeightTileWindow {
         if (field != null) {
             return field;
         }
-        field = buildLandDistanceField();
+        field = buildDistanceField(true);
         synchronized (this) {
             if (landDistSq == null) {
                 landDistSq = field;
@@ -326,16 +351,43 @@ final class HeightTileWindow {
         }
     }
 
-    private int[] buildLandDistanceField() {
+    private int[] ensureOceanFloorDistanceField() {
+        int[] field = oceanFloorDistSq;
+        if (field != null) {
+            return field;
+        }
+        field = buildDistanceField(false);
+        synchronized (this) {
+            if (oceanFloorDistSq == null) {
+                oceanFloorDistSq = field;
+            }
+            return oceanFloorDistSq;
+        }
+    }
+
+    /** @param dryLand true → dry-land seeds (beaches); false → ocean-floor seeds (shelf slope). */
+    private int[] buildDistanceField(boolean dryLand) {
         int[] field = new int[sizeX * sizeZ];
-        boolean[] emerges = ensureEmergentSamples();
         boolean anyLand = false;
-        for (int i = 0; i < field.length; i++) {
-            if (isDryLandSeed(i, emerges)) {
-                field[i] = 0;
-                anyLand = true;
-            } else {
-                field[i] = INF_DIST_SQ;
+        if (dryLand) {
+            boolean[] emerges = ensureEmergentSamples();
+            for (int i = 0; i < field.length; i++) {
+                if (isDryLandSeed(i, emerges)) {
+                    field[i] = 0;
+                    anyLand = true;
+                } else {
+                    field[i] = INF_DIST_SQ;
+                }
+            }
+        } else {
+            boolean[] seeds = ensureOceanFloorSeeds();
+            for (int i = 0; i < field.length; i++) {
+                if (seeds[i]) {
+                    field[i] = 0;
+                    anyLand = true;
+                } else {
+                    field[i] = INF_DIST_SQ;
+                }
             }
         }
         if (!anyLand) {
@@ -353,6 +405,88 @@ final class HeightTileWindow {
             squaredDistance1d(field, z * sizeX, 1, sizeX, line, envelope, zb);
         }
         return field;
+    }
+
+    private boolean[] ensureOceanFloorSeeds() {
+        boolean[] seeds = oceanFloorSeeds;
+        if (seeds != null) {
+            return seeds;
+        }
+        seeds = buildOceanFloorSeeds();
+        synchronized (this) {
+            if (oceanFloorSeeds == null) {
+                oceanFloorSeeds = seeds;
+            }
+            return oceanFloorSeeds;
+        }
+    }
+
+    /**
+     * Candidate ocean-floor seeds filtered to 4-connected components of size
+     * {@link #OCEAN_FLOOR_MIN_LAND_COMPONENT} or larger (drops bay islets that paint circular shelves).
+     */
+    private boolean[] buildOceanFloorSeeds() {
+        boolean[] emerges = ensureEmergentSamples();
+        boolean[] candidates = new boolean[sizeX * sizeZ];
+        for (int i = 0; i < candidates.length; i++) {
+            candidates[i] = isOceanFloorLandSeed(i, emerges);
+        }
+        return keepLargeFourConnectedComponents(candidates, OCEAN_FLOOR_MIN_LAND_COMPONENT);
+    }
+
+    private boolean[] keepLargeFourConnectedComponents(boolean[] candidates, int minSize) {
+        int n = candidates.length;
+        boolean[] kept = new boolean[n];
+        boolean[] visited = new boolean[n];
+        int[] queue = new int[n];
+        for (int start = 0; start < n; start++) {
+            if (!candidates[start] || visited[start]) {
+                continue;
+            }
+            int head = 0;
+            int tail = 0;
+            queue[tail++] = start;
+            visited[start] = true;
+            while (head < tail) {
+                int i = queue[head++];
+                int x = i % sizeX;
+                int z = i / sizeX;
+                if (x > 0) {
+                    int j = i - 1;
+                    if (candidates[j] && !visited[j]) {
+                        visited[j] = true;
+                        queue[tail++] = j;
+                    }
+                }
+                if (x + 1 < sizeX) {
+                    int j = i + 1;
+                    if (candidates[j] && !visited[j]) {
+                        visited[j] = true;
+                        queue[tail++] = j;
+                    }
+                }
+                if (z > 0) {
+                    int j = i - sizeX;
+                    if (candidates[j] && !visited[j]) {
+                        visited[j] = true;
+                        queue[tail++] = j;
+                    }
+                }
+                if (z + 1 < sizeZ) {
+                    int j = i + sizeX;
+                    if (candidates[j] && !visited[j]) {
+                        visited[j] = true;
+                        queue[tail++] = j;
+                    }
+                }
+            }
+            if (tail >= minSize) {
+                for (int k = 0; k < tail; k++) {
+                    kept[queue[k]] = true;
+                }
+            }
+        }
+        return kept;
     }
 
     private boolean[] ensureEmergentSamples() {
@@ -398,6 +532,40 @@ final class HeightTileWindow {
     }
 
     /**
+     * Ocean-floor land seed: emergent solid land ({@code blocksAboveSea >= 2}) or a compact
+     * emergent patch (at least 5 of 8 neighbours emergent). Rejects 1-wide marsh fingers that
+     * otherwise seed concentric iso-depth rings across open water.
+     */
+    private boolean isOceanFloorLandSeed(int index, boolean[] emerges) {
+        if (!emerges[index]) {
+            return false;
+        }
+        int dm = R16HeightTileLayer.normalizeSample(samples[index]);
+        if (landSeedPolicy.blocksAboveSea(dm) >= 2) {
+            return true;
+        }
+        int x = index % sizeX;
+        int z = index / sizeX;
+        int support = 0;
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                if (dx == 0 && dz == 0) {
+                    continue;
+                }
+                int nx = x + dx;
+                int nz = z + dz;
+                if (nx < 0 || nz < 0 || nx >= sizeX || nz >= sizeZ) {
+                    continue;
+                }
+                if (emerges[nz * sizeX + nx]) {
+                    support++;
+                }
+            }
+        }
+        return support >= 5;
+    }
+
+    /**
      * Same dry-land seed predicate as the EDT path, using cached emerge flags when
      * {@code (worldX, worldZ)} and its 4-neighbours sit inside this window.
      */
@@ -419,6 +587,19 @@ final class HeightTileWindow {
             );
         }
         return isDryLandSeed(localZ * sizeX + localX, ensureEmergentSamples());
+    }
+
+    /**
+     * True when (worldX, worldZ) is an accepted ocean-floor EDT seed after component filtering.
+     * Matches {@link #nearestOceanFloorLandBlocksOrNeg} seeding (not the weaker local-only sample helper).
+     */
+    boolean isOceanFloorLandSeedAt(int worldX, int worldZ) {
+        int localX = worldX - originBlockX;
+        int localZ = worldZ - originBlockZ;
+        if (localX < 0 || localZ < 0 || localX >= sizeX || localZ >= sizeZ) {
+            return false;
+        }
+        return ensureOceanFloorSeeds()[localZ * sizeX + localX];
     }
 
     /**
@@ -445,21 +626,70 @@ final class HeightTileWindow {
             || policy.emergesAboveSea(nPosZ);
     }
 
+    /**
+     * Null-window / fallback ocean-floor land seed check mirroring {@link #isOceanFloorLandSeed}.
+     * Requires {@code blocksAboveSea >= 2} or at least 5 emergent cells among the 8-neighbours.
+     */
+    static boolean isOceanFloorLandSeedSample(
+        DryLandSeedPolicy policy,
+        int dm,
+        int nNegX,
+        int nPosX,
+        int nNegZ,
+        int nPosZ,
+        int nNegXNegZ,
+        int nPosXNegZ,
+        int nNegXPosZ,
+        int nPosXPosZ
+    ) {
+        if (policy == null || !policy.emergesAboveSea(dm)) {
+            return false;
+        }
+        if (policy.blocksAboveSea(dm) >= 2) {
+            return true;
+        }
+        int support = 0;
+        if (policy.emergesAboveSea(nNegX)) {
+            support++;
+        }
+        if (policy.emergesAboveSea(nPosX)) {
+            support++;
+        }
+        if (policy.emergesAboveSea(nNegZ)) {
+            support++;
+        }
+        if (policy.emergesAboveSea(nPosZ)) {
+            support++;
+        }
+        if (policy.emergesAboveSea(nNegXNegZ)) {
+            support++;
+        }
+        if (policy.emergesAboveSea(nPosXNegZ)) {
+            support++;
+        }
+        if (policy.emergesAboveSea(nNegXPosZ)) {
+            support++;
+        }
+        if (policy.emergesAboveSea(nPosXPosZ)) {
+            support++;
+        }
+        return support >= 5;
+    }
+
     /** Felzenszwalb lower-envelope pass over one row or column of squared distances, in place. */
     private static void squaredDistance1d(int[] f, int start, int stride, int n, int[] line, int[] v, double[] zb) {
         boolean anyFinite = false;
-        boolean anyInf = false;
         for (int i = 0; i < n; i++) {
             int val = f[start + i * stride];
             line[i] = val;
-            if (val >= INF_DIST_SQ) {
-                anyInf = true;
-            } else {
+            if (val < INF_DIST_SQ) {
                 anyFinite = true;
             }
         }
-        // Uniform rows/columns are already exact squared distances.
-        if (!anyFinite || !anyInf) {
+        // All-INF lines have no seeds to propagate. All-finite lines must still run: after the
+        // 2D EDT column pass every cell can be finite while horizontal distance to a neighbor
+        // column's seed is smaller — skipping that row pass leaves N–S ocean-floor stripes.
+        if (!anyFinite) {
             return;
         }
         int k = -1;
