@@ -5122,23 +5122,10 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             return result;
         }
 
-        // P8: amortize shore-smooth water distance with a lattice+refine-equivalent window field.
-        // Exact Euclidean water EDT is NOT used — it changes RiverBankFit.shoreSurfaceY vs step+box.
-        if (water && refine && step > 1
-            && heightWindow != null
-            && heightWindow.coversBox(x - radius, z - radius, x + radius, z + radius)) {
-            if (stats != null) {
-                stats.shoreSmoothRefines++;
-            }
-            double waterBlocks = heightWindow.nearestShoreWaterBlocksOrNeg(x, z, radius, step);
-            Optional<DistanceSample> result = waterBlocks < 0.0
-                ? Optional.empty()
-                : Optional.of(new DistanceSample(waterBlocks));
-            if (cacheKey != null) {
-                cache.heightDistances.put(cacheKey, result);
-            }
-            return result;
-        }
+        // Shore-smooth water stays on stepped lattice + local box refine.
+        // A lattice+refine-equivalent window field was measured: synth/GB warm up, but estuary
+        // landMs ~2× baseline (coarse EDT×step phases per window) → >5% estuary regression.
+        // Exact Euclidean water EDT is also forbidden — it changes RiverBankFit.shoreSurfaceY.
 
         // Water path and land without refine: original stepped lattice (+ local box refine).
         DryLandSeedPolicy landPolicy = water
