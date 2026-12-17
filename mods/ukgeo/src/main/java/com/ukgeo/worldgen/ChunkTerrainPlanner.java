@@ -1,7 +1,6 @@
 package com.ukgeo.worldgen;
 
 import java.io.IOException;
-import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Optional;
@@ -12,11 +11,14 @@ import java.util.function.IntConsumer;
 import java.util.stream.IntStream;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.material.Fluids;
 
@@ -62,6 +64,8 @@ final class ChunkTerrainPlanner {
      * flood / world-queue enqueue. Same-chunk planned-water BFS and dry-neighbor surface-open
      * air seeds still run. Default true preserves current river look.
      */
+    /** Far flood stays well inside the CARVERS region (STRUCTURE_STARTS radius 8). */
+    private static final int FAR_FLOOD_RADIUS = 6;
     private static final boolean FLOOD_NEIGHBOR_CHUNKS =
         !"false".equalsIgnoreCase(System.getProperty("ukgeo.floodNeighborChunks", "true"));
     private static final ForkJoinPool PLANNING_POOL = NESTED_CHUNK_PARALLELISM
@@ -207,6 +211,7 @@ final class ChunkTerrainPlanner {
         // or levelGentleReachWater; local ±1 median smooth + prefer-higher soften station noise.
         long finishWaterStartNanos = detailed ? System.nanoTime() : 0L;
         finishWaterPlanning(columns, minBuildY, maxBuildY);
+        containWaterBelowDryNeighbors(columns, generator.seaLevel(), minBuildY, maxBuildY);
         if (detailed) {
             waterStats.finishWaterPlanningNanos += Math.max(0L, System.nanoTime() - finishWaterStartNanos);
             lazyRiverSearchIndex.finishChunk(waterStats);
@@ -236,6 +241,53 @@ final class ChunkTerrainPlanner {
         smoothRiverBedsInComponents(columns, minBuildY, maxBuildY);
         smoothRiverWaterSurfacesLocally(columns, minBuildY, maxBuildY);
         preferHigherNeighborWhenSingleStep(columns, minBuildY, maxBuildY);
+    }
+
+    // Still water may not top a dry bank, and at a step the upper column's water flows into the lower one
+    // at its own height, so it may not top the lower column's banks either (else it spills sideways).
+    // shortcut: only in-chunk neighbours are checked, extend via neighbour plans if spills show on chunk borders.
+    static void containWaterBelowDryNeighbors(ColumnPlan[] columns, int seaLevelY, int minBuildY, int maxBuildY) {
+        int[] dryMin = new int[columns.length];
+        boolean[] wet = new boolean[columns.length];
+        for (int index = 0; index < columns.length; index++) {
+            wet[index] = plannedWaterSurfaceY(columns[index], seaLevelY) != Integer.MIN_VALUE;
+        }
+        for (int index = 0; index < columns.length; index++) {
+            int min = Integer.MAX_VALUE;
+            for (int d = 0; d < 4; d++) {
+                int n = neighborIndex(index, d);
+                if (n >= 0 && !wet[n]) {
+                    min = Math.min(min, columns[n].terrainTop());
+                }
+            }
+            dryMin[index] = min;
+        }
+        for (int index = 0; index < columns.length; index++) {
+            ColumnPlan column = columns[index];
+            if (!column.river().hasWater()) {
+                continue;
+            }
+            int waterY = column.river().waterSurfaceY();
+            long cap = dryMin[index];
+            for (int d = 0; d < 4; d++) {
+                int n = neighborIndex(index, d);
+                if (n >= 0 && wet[n]) {
+                    cap = Math.min(cap, dryMin[n]);
+                }
+            }
+            if (cap < waterY && cap > minBuildY + 1) {
+                int limit = (int) cap;
+                columns[index] = withRiverBedAndWater(
+                    column, Math.min(column.terrainTop(), limit - 1), limit, minBuildY, maxBuildY
+                );
+            }
+        }
+    }
+
+    private static int neighborIndex(int index, int d) {
+        int nx = localX(index) + (d == 0 ? 1 : d == 1 ? -1 : 0);
+        int nz = localZ(index) + (d == 2 ? 1 : d == 3 ? -1 : 0);
+        return nx < 0 || nz < 0 || nx >= CHUNK_SIZE || nz >= CHUNK_SIZE ? -1 : nz * CHUNK_SIZE + nx;
     }
 
     private static void logSlowPlanBreakdown(
@@ -422,11 +474,22 @@ final class ChunkTerrainPlanner {
         return !state.isAir() && state.getFluidState().isEmpty();
     }
 
+    /** Every column is plain sea (no river, floor below sea level): one flat, already-settled water plane. */
+    static boolean isAllOpenOcean(Plan plan) {
+        for (ColumnPlan column : plan.columns) {
+            if (column.river().hasWater() || column.originalSurfaceY() >= plan.seaLevelY()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     static void enforceWaterColumns(Plan plan, ChunkAccess chunk, WorldGenRegion region) {
         long startNanos = System.nanoTime();
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
         int minBuildY = chunk.getMinBuildHeight();
         boolean anyPlannedWater = false;
+        boolean allOpenOcean = isAllOpenOcean(plan);
         for (int localZ = 0; localZ < CHUNK_SIZE; localZ++) {
             for (int localX = 0; localX < CHUNK_SIZE; localX++) {
                 ColumnPlan column = plan.columns[localZ * CHUNK_SIZE + localX];
@@ -482,11 +545,34 @@ final class ChunkTerrainPlanner {
                 clearWaterAboveSurface(chunk, cursor, localX, localZ, waterSurfaceY);
             }
         }
-        // No planned water and no neighbor region → flood cannot seed; skip BitSet/BFS entirely.
-        if (anyPlannedWater || region != null) {
+        if (allOpenOcean) {
+            // Open ocean has one flat water plane: fill every cave below it like vanilla aquifers, no BFS.
+            fillOpenOceanCaves(chunk, cursor, minBuildY, plan.seaLevelY());
+        } else if (anyPlannedWater || region != null) {
+            // No planned water and no neighbor region → flood cannot seed; skip BitSet/BFS entirely.
             floodSurfaceConnectedCaves(plan, chunk, region);
         }
         logTiming("ChunkTerrainPlanner.enforceWaterColumns", chunk, startNanos);
+    }
+
+    static void fillOpenOceanCaves(ChunkAccess chunk, BlockPos.MutableBlockPos cursor, int minBuildY, int seaLevelY) {
+        BlockState water = Blocks.WATER.defaultBlockState();
+        for (int y = minBuildY + 1; y <= seaLevelY; ) {
+            LevelChunkSection section = chunk.getSection(chunk.getSectionIndex(y));
+            int yEnd = Math.min(seaLevelY, (y & ~15) + 15);
+            if (section.maybeHas(BlockState::isAir)) {
+                for (int sy = y; sy <= yEnd; sy++) {
+                    for (int localZ = 0; localZ < CHUNK_SIZE; localZ++) {
+                        for (int localX = 0; localX < CHUNK_SIZE; localX++) {
+                            if (section.getBlockState(localX, sy & 15, localZ).isAir()) {
+                                setBlock(chunk, cursor, localX, sy, localZ, water);
+                            }
+                        }
+                    }
+                }
+            }
+            y = yEnd + 1;
+        }
     }
 
     /**
@@ -559,12 +645,16 @@ final class ChunkTerrainPlanner {
             visitMaxY = Math.min(maxBuildY - 1, maxPlannedCeiling + 32);
         }
         BitSet visited = new BitSet(Math.max(1, (visitMaxY - minBuildY + 1) * CHUNK_SIZE * CHUNK_SIZE));
-        ArrayDeque<Long> queue = new ArrayDeque<>();
+        LongFifo queue = new LongFifo();
         WorldFloodRing worldRing = region == null
             ? null
             : WorldFloodRing.create(region, originChunkX, originChunkZ, minBuildY, visitMaxY);
-        ArrayDeque<Long> worldPosQueue = region == null ? null : new ArrayDeque<>();
-        ArrayDeque<Integer> worldCeilQueue = region == null ? null : new ArrayDeque<>();
+        // World queue holds (BlockPos.asLong, ceiling) pairs.
+        LongFifo worldPosQueue = region == null ? null : new LongFifo();
+        // Spill clamp: per-ceiling lowest y where cave water meets open-sky air; placed = (worldPos, ceiling).
+        int[] leakY = new int[maxBuildY - minBuildY + 1];
+        java.util.Arrays.fill(leakY, Integer.MAX_VALUE);
+        LongFifo placed = new LongFifo();
 
         // Seed planned-water columns; skip sections that cannot contain water.
         if (maxPlannedCeiling != Integer.MIN_VALUE) {
@@ -698,8 +788,9 @@ final class ChunkTerrainPlanner {
                             continue;
                         }
                         enqueueWorldFlood(
-                            worldRing, worldCursor, worldPosQueue, worldCeilQueue,
-                            chunkMinX + nx, ny, chunkMinZ + nz, ceiling, maxBuildY
+                            worldRing, worldCursor, worldPosQueue,
+                            chunkMinX + nx, ny, chunkMinZ + nz, ceiling, maxBuildY,
+                            y <= plan.columns[z * CHUNK_SIZE + x].terrainTop(), leakY, placed
                         );
                         continue;
                     }
@@ -729,32 +820,45 @@ final class ChunkTerrainPlanner {
                         if (ay <= minBuildY || ay > ceiling || ay >= maxBuildY) {
                             continue;
                         }
-                        if (!chunk.getBlockState(cursor.set(ax, ay, az)).isAir()) {
+                        if (!chunk.getBlockState(cursor.set(ax, ay, az)).isAir()
+                            || isOpenSky(plan, ceilings, ax, ay, az)) {
                             continue;
                         }
                         visited.set(idx);
                         setBlock(chunk, cursor, nx, ny, nz, Blocks.WATER.defaultBlockState());
                         queue.add(packFloodNode(nx, ny, nz, ceiling));
+                        recordPlaced(placed, chunkMinX + nx, ny, chunkMinZ + nz, ceiling);
                         int aidx = ((ay - minBuildY) * CHUNK_SIZE + az) * CHUNK_SIZE + ax;
                         if (!visited.get(aidx)) {
                             visited.set(aidx);
                             setBlock(chunk, cursor, ax, ay, az, Blocks.WATER.defaultBlockState());
                             queue.add(packFloodNode(ax, ay, az, ceiling));
+                            recordPlaced(placed, chunkMinX + ax, ay, chunkMinZ + az, ceiling);
+                        }
+                        continue;
+                    }
+                    if (isOpenSky(plan, ceilings, nx, ny, nz)) {
+                        if (y <= plan.columns[z * CHUNK_SIZE + x].terrainTop()) {
+                            recordLeak(leakY, minBuildY, ceiling, ny); // cave water would spill here
                         }
                         continue;
                     }
                     visited.set(idx);
                     setBlock(chunk, cursor, nx, ny, nz, Blocks.WATER.defaultBlockState());
                     queue.add(packFloodNode(nx, ny, nz, ceiling));
+                    recordPlaced(placed, chunkMinX + nx, ny, chunkMinZ + nz, ceiling);
                 }
                 continue;
             }
             // Drain world-queue (adjacent loaded chunks only).
             long wpos = worldPosQueue.poll();
-            int ceiling = worldCeilQueue.poll();
+            int ceiling = (int) worldPosQueue.poll();
             int wx = BlockPos.getX(wpos);
             int wy = BlockPos.getY(wpos);
             int wz = BlockPos.getZ(wpos);
+            ChunkAccess srcChunk = worldRing.chunkAt(wx, wz);
+            boolean srcCave = srcChunk != null
+                && wy <= srcChunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, wx & 15, wz & 15);
             for (int i = 0; i < dx.length; i++) {
                 int nx = wx + dx[i];
                 int ny = wy + dy[i];
@@ -770,21 +874,103 @@ final class ChunkTerrainPlanner {
                         continue;
                     }
                     BlockState state = chunk.getBlockState(cursor.set(localX, ny, localZ));
-                    if (state.is(Blocks.WATER) || state.isAir()) {
+                    boolean openSky = state.isAir() && isOpenSky(plan, ceilings, localX, ny, localZ);
+                    if (openSky && srcCave) {
+                        recordLeak(leakY, minBuildY, ceiling, ny);
+                    }
+                    if (state.is(Blocks.WATER) || (state.isAir() && !openSky)) {
                         visited.set(idx);
                         if (state.isAir()) {
                             setBlock(chunk, cursor, localX, ny, localZ, Blocks.WATER.defaultBlockState());
+                            recordPlaced(placed, nx, ny, nz, ceiling);
                         }
                         queue.add(packFloodNode(localX, ny, localZ, ceiling));
                     }
                     continue;
                 }
                 enqueueWorldFlood(
-                    worldRing, worldCursor, worldPosQueue, worldCeilQueue,
-                    nx, ny, nz, ceiling, maxBuildY
+                    worldRing, worldCursor, worldPosQueue,
+                    nx, ny, nz, ceiling, maxBuildY, srcCave, leakY, placed
                 );
             }
         }
+        drainAboveSpill(chunk, worldRing, cursor, minBuildY, leakY, placed);
+    }
+
+    private static void recordPlaced(LongFifo placed, int wx, int y, int wz, int ceiling) {
+        placed.add(BlockPos.asLong(wx, y, wz));
+        placed.add(ceiling);
+    }
+
+    private static void recordLeak(int[] leakY, int minBuildY, int ceiling, int y) {
+        int i = ceiling - minBuildY;
+        if (i >= 0 && i < leakY.length && y < leakY[i]) {
+            leakY[i] = y;
+        }
+    }
+
+    /**
+     * Flooded caves that open onto lower open-sky terrain would spill: remove flood water at or
+     * above the spill height (else ravines show vertical water walls), and seal with stone where
+     * the removed cell still touches water (river bed above, other planes beside).
+     */
+    private static void drainAboveSpill(
+        ChunkAccess chunk,
+        WorldFloodRing ring,
+        BlockPos.MutableBlockPos cursor,
+        int minBuildY,
+        int[] leakY,
+        LongFifo placed
+    ) {
+        LongFifo removed = new LongFifo();
+        while (!placed.isEmpty()) {
+            long pos = placed.poll();
+            int i = (int) placed.poll() - minBuildY;
+            int y = BlockPos.getY(pos);
+            if (i < 0 || i >= leakY.length || y < leakY[i]) {
+                continue;
+            }
+            ChunkAccess c = floodChunkAt(chunk, ring, BlockPos.getX(pos), BlockPos.getZ(pos));
+            if (c != null) {
+                setBlock(c, cursor, BlockPos.getX(pos) & 15, y, BlockPos.getZ(pos) & 15, Blocks.AIR.defaultBlockState());
+                removed.add(pos);
+            }
+        }
+        while (!removed.isEmpty()) {
+            long pos = removed.poll();
+            int x = BlockPos.getX(pos);
+            int y = BlockPos.getY(pos);
+            int z = BlockPos.getZ(pos);
+            if (isFloodWaterAt(chunk, ring, cursor, x, y + 1, z)
+                || isFloodWaterAt(chunk, ring, cursor, x + 1, y, z)
+                || isFloodWaterAt(chunk, ring, cursor, x - 1, y, z)
+                || isFloodWaterAt(chunk, ring, cursor, x, y, z + 1)
+                || isFloodWaterAt(chunk, ring, cursor, x, y, z - 1)) {
+                setBlock(floodChunkAt(chunk, ring, x, z), cursor, x & 15, y, z & 15, Blocks.STONE.defaultBlockState());
+            }
+        }
+    }
+
+    private static ChunkAccess floodChunkAt(ChunkAccess origin, WorldFloodRing ring, int wx, int wz) {
+        if (SectionPos.blockToSectionCoord(wx) == origin.getPos().x
+            && SectionPos.blockToSectionCoord(wz) == origin.getPos().z) {
+            return origin;
+        }
+        return ring == null ? null : ring.chunkAt(wx, wz);
+    }
+
+    private static boolean isFloodWaterAt(
+        ChunkAccess origin, WorldFloodRing ring, BlockPos.MutableBlockPos cursor, int wx, int y, int wz
+    ) {
+        ChunkAccess c = floodChunkAt(origin, ring, wx, wz);
+        return c != null && c.getBlockState(cursor.set(wx & 15, y, wz & 15)).is(Blocks.WATER);
+    }
+
+    // Air above a column's own planned land/water is open sky, not a cave: flooding it with an
+    // upstream ceiling raises whole chunks to one plane (chunk-square sheets, tall cascade walls).
+    private static boolean isOpenSky(Plan plan, int[] ceilings, int lx, int y, int lz) {
+        int idx = lz * CHUNK_SIZE + lx;
+        return y > Math.max(plan.columns[idx].terrainTop(), ceilings[idx]);
     }
 
     private static boolean isAirBlockState(BlockState state) {
@@ -866,7 +1052,7 @@ final class ChunkTerrainPlanner {
         int chunkMinX,
         int chunkMinZ,
         BitSet visited,
-        ArrayDeque<Long> queue
+        LongFifo queue
     ) {
         int yLo = minBuildY + 1;
         if (yLo > yHi) {
@@ -993,7 +1179,7 @@ final class ChunkTerrainPlanner {
         int localX,
         int localZ,
         BitSet visited,
-        ArrayDeque<Long> queue
+        LongFifo queue
     ) {
         for (int dz = -1; dz <= 1; dz++) {
             for (int dx = -1; dx <= 1; dx++) {
@@ -1093,19 +1279,63 @@ final class ChunkTerrainPlanner {
         }
     }
 
-    private static void enqueueWorldFlood(
+    /** Past the 3×3 ring: air only (placed water is the visited mark), into already-carved chunks. */
+    private static void enqueueFarWorldFlood(
         WorldFloodRing ring,
         BlockPos.MutableBlockPos worldCursor,
-        ArrayDeque<Long> worldPosQueue,
-        ArrayDeque<Integer> worldCeilQueue,
+        LongFifo worldPosQueue,
         int wx,
         int y,
         int wz,
         int ceiling,
-        int maxBuildY
+        boolean sourceCave,
+        int[] leakY,
+        LongFifo placed
+    ) {
+        try {
+            ChunkAccess far = ring.chunkAt(wx, wz);
+            if (far == null) {
+                return;
+            }
+            int lx = wx & 15;
+            int lz = wz & 15;
+            if (!far.getBlockState(worldCursor.set(lx, y, lz)).isAir()) {
+                return;
+            }
+            if (y > far.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz)) {
+                if (sourceCave) {
+                    recordLeak(leakY, ring.minBuildY, ceiling, y);
+                }
+                return;
+            }
+            setBlock(far, worldCursor, lx, y, lz, Blocks.WATER.defaultBlockState());
+            recordPlaced(placed, wx, y, wz, ceiling);
+            worldPosQueue.add(BlockPos.asLong(wx, y, wz));
+            worldPosQueue.add(ceiling);
+        } catch (RuntimeException ignored) {
+            // region refused the write (outside write radius): leave it dry
+        }
+    }
+
+    private static void enqueueWorldFlood(
+        WorldFloodRing ring,
+        BlockPos.MutableBlockPos worldCursor,
+        LongFifo worldPosQueue,
+        int wx,
+        int y,
+        int wz,
+        int ceiling,
+        int maxBuildY,
+        boolean sourceCave,
+        int[] leakY,
+        LongFifo placed
     ) {
         int minBuildY = ring.minBuildY;
         if (y <= minBuildY || y > ceiling || y >= maxBuildY) {
+            return;
+        }
+        if (ring.isFar(wx, wz)) {
+            enqueueFarWorldFlood(ring, worldCursor, worldPosQueue, wx, y, wz, ceiling, sourceCave, leakY, placed);
             return;
         }
         if (!ring.mark(wx, y, wz)) {
@@ -1114,26 +1344,66 @@ final class ChunkTerrainPlanner {
         try {
             ChunkAccess neighbor = ring.chunkAt(wx, wz);
             if (neighbor == null) {
-                ring.unmark(wx, y, wz);
-                return;
+                return; // unloaded stays unloaded for this flood; keep mark to skip retries
             }
             int lx = wx & 15;
             int lz = wz & 15;
             BlockState state = neighbor.getBlockState(worldCursor.set(lx, y, lz));
             if (state.is(Blocks.WATER)) {
                 worldPosQueue.add(BlockPos.asLong(wx, y, wz));
-                worldCeilQueue.add(ceiling);
+                worldPosQueue.add(ceiling);
                 return;
             }
             if (!state.isAir()) {
-                ring.unmark(wx, y, wz);
+                return; // solid never changes during the world walk (no leap); keep mark to skip retries
+            }
+            // Open-sky air is not a cave: flooding it with the origin's ceiling made chunk-square water sheets.
+            if (y > neighbor.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz)) {
+                if (sourceCave) {
+                    recordLeak(leakY, minBuildY, ceiling, y);
+                }
                 return;
             }
             setBlock(neighbor, worldCursor, lx, y, lz, Blocks.WATER.defaultBlockState());
+            recordPlaced(placed, wx, y, wz, ceiling);
             worldPosQueue.add(BlockPos.asLong(wx, y, wz));
-            worldCeilQueue.add(ceiling);
+            worldPosQueue.add(ceiling);
         } catch (RuntimeException ignored) {
             ring.unmark(wx, y, wz);
+        }
+    }
+
+    /** Unboxed growable FIFO of longs (flood BFS queues; avoids Long boxing). */
+    static final class LongFifo {
+        private long[] buf = new long[1024];
+        private int head;
+        private int tail;
+        private int size;
+
+        boolean isEmpty() {
+            return size == 0;
+        }
+
+        void add(long v) {
+            if (size == buf.length) {
+                long[] grown = new long[buf.length << 1];
+                for (int i = 0; i < size; i++) {
+                    grown[i] = buf[(head + i) & (buf.length - 1)];
+                }
+                buf = grown;
+                head = 0;
+                tail = size;
+            }
+            buf[tail] = v;
+            tail = (tail + 1) & (buf.length - 1);
+            size++;
+        }
+
+        long poll() {
+            long v = buf[head];
+            head = (head + 1) & (buf.length - 1);
+            size--;
+            return v;
         }
     }
 
@@ -1148,8 +1418,11 @@ final class ChunkTerrainPlanner {
         private final int originChunkZ;
         final int minBuildY;
         private final int visitMaxY;
+        private final WorldGenRegion region;
+        private final java.util.HashMap<Long, ChunkAccess> far = new java.util.HashMap<>();
 
         private WorldFloodRing(
+            WorldGenRegion region,
             ChunkAccess[] chunks,
             BitSet[] visited,
             int originChunkX,
@@ -1157,6 +1430,7 @@ final class ChunkTerrainPlanner {
             int minBuildY,
             int visitMaxY
         ) {
+            this.region = region;
             this.chunks = chunks;
             this.visited = visited;
             this.originChunkX = originChunkX;
@@ -1185,11 +1459,15 @@ final class ChunkTerrainPlanner {
                     int cx = originChunkX + dx;
                     int cz = originChunkZ + dz;
                     if (region.hasChunk(cx, cz)) {
-                        chunks[slot] = region.getChunk(cx, cz);
+                        ChunkAccess c = region.getChunk(cx, cz);
+                        // Pre-noise neighbors are all-air protos: flooding them is wasted, racy work their own pass redoes.
+                        if (c.getPersistedStatus().isOrAfter(ChunkStatus.NOISE)) {
+                            chunks[slot] = c;
+                        }
                     }
                 }
             }
-            return new WorldFloodRing(chunks, visited, originChunkX, originChunkZ, minBuildY, visitMaxY);
+            return new WorldFloodRing(region, chunks, visited, originChunkX, originChunkZ, minBuildY, visitMaxY);
         }
 
         private int slot(int wx, int wz) {
@@ -1230,7 +1508,37 @@ final class ChunkTerrainPlanner {
 
         ChunkAccess chunkAt(int wx, int wz) {
             int s = slot(wx, wz);
-            return s < 0 ? null : chunks[s];
+            return s < 0 ? farChunkAt(wx, wz) : chunks[s];
+        }
+
+        boolean isFar(int wx, int wz) {
+            return slot(wx, wz) < 0;
+        }
+
+        /**
+         * Beyond the 3×3 ring: only chunks whose own carver flood already ran (status ≥ CARVERS).
+         * Water reaching them now would otherwise stop at the seam (order-dependent chunk walls).
+         */
+        private ChunkAccess farChunkAt(int wx, int wz) {
+            int cx = SectionPos.blockToSectionCoord(wx);
+            int cz = SectionPos.blockToSectionCoord(wz);
+            if (region == null || Math.abs(cx - originChunkX) > FAR_FLOOD_RADIUS
+                || Math.abs(cz - originChunkZ) > FAR_FLOOD_RADIUS) {
+                return null;
+            }
+            long key = ChunkPos.asLong(cx, cz);
+            if (far.containsKey(key)) {
+                return far.get(key);
+            }
+            ChunkAccess c = null;
+            if (region.hasChunk(cx, cz)) {
+                ChunkAccess got = region.getChunk(cx, cz);
+                if (got.getPersistedStatus().isOrAfter(ChunkStatus.CARVERS)) {
+                    c = got;
+                }
+            }
+            far.put(key, c);
+            return c;
         }
     }
 

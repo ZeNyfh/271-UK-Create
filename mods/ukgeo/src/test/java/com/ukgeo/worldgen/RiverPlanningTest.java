@@ -189,6 +189,31 @@ class RiverPlanningTest {
         }
     }
 
+    @Test
+    void waterNeverStandsAboveALowerDryBankBesideIt() {
+        var columns = new ChunkTerrainPlanner.ColumnPlan[256];
+        var dry = new UkGeoChunkGenerator.RiverShape(false, false, 110, 0, null);
+        for (int i = 0; i < columns.length; i++) {
+            columns[i] = new ChunkTerrainPlanner.ColumnPlan(110, 110, 110, false, 0, dry, 10, null, null, true);
+        }
+        columns[17] = new ChunkTerrainPlanner.ColumnPlan(100, 100, 100, false, 0,
+            new UkGeoChunkGenerator.RiverShape(false, false, 100, 0, null), 10, null, null, true);
+        var wet = new UkGeoChunkGenerator.RiverShape(true, true, 100, 102, null, false);
+        columns[18] = new ChunkTerrainPlanner.ColumnPlan(103, 100, 103, false, 0, wet, 10, null, null, true);
+        // Step: water at 106 flows into column 50, whose dry bank (column 49) is only 104 high.
+        columns[49] = new ChunkTerrainPlanner.ColumnPlan(104, 104, 104, false, 0,
+            new UkGeoChunkGenerator.RiverShape(false, false, 104, 0, null), 10, null, null, true);
+        columns[50] = new ChunkTerrainPlanner.ColumnPlan(103, 101, 103, false, 0,
+            new UkGeoChunkGenerator.RiverShape(true, true, 101, 103, null, false), 10, null, null, true);
+        columns[51] = new ChunkTerrainPlanner.ColumnPlan(106, 104, 106, false, 0,
+            new UkGeoChunkGenerator.RiverShape(true, true, 104, 106, null, false), 10, null, null, true);
+        ChunkTerrainPlanner.containWaterBelowDryNeighbors(columns, 63, -64, 2047);
+        assertEquals(100, columns[18].river().waterSurfaceY());
+        assertEquals(99, columns[18].terrainTop());
+        assertEquals(103, columns[50].river().waterSurfaceY());
+        assertEquals(104, columns[51].river().waterSurfaceY());
+    }
+
     private static ChunkTerrainPlanner.ColumnPlan column(int dem, RiverStationColumn.Shape shape) {
         return column(dem, shape, false);
     }

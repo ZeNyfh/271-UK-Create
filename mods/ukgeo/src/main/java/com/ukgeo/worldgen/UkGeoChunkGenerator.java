@@ -215,6 +215,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     private static final int WATER_EDGE_SMOOTHING_RADIUS = 16;
     private static final int WATER_EDGE_SAMPLE_STEP = 4;
     private static final int SHALLOW_WATER_DEPTH = 2;
+    /** Highland river cells at most this far below the DEM are a cascade drop and stay wet; deeper is a mismatched corridor. */
+    private static final int MAX_CASCADE_DROP = 24;
     private static final int OCEAN_DEEP_FLOOR_DEPTH = Integer.getInteger("ukgeo.oceanDeepFloorDepth", 100);
     // Longer shelf radius is safe: island-component filter skips small landmasses as ocean-floor seeds.
     static final int OCEAN_FLOOR_SLOPE_RADIUS = Integer.getInteger("ukgeo.oceanFloorSlopeRadius", 48);
@@ -543,6 +545,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     private final AtomicInteger decorationWaterPlanOrderCount = new AtomicInteger();
     private final BoundedCache<BaseQueryKey, BaseColumnPlan> baseColumnCache = new BoundedCache<>(MAX_BASE_COLUMN_CACHE);
     private final BoundedCache<Long, Boolean> riverArtifactCoarseCache = new BoundedCache<>(65_536);
+    // Per coarse cell: (halfWidth << 1) | inCorridor. Each artifact flood revisits up to 512 neighbours,
+    // so big lochs re-ran nearestRiver ~500x per cell without this.
+    private final BoundedCache<Long, Integer> riverArtifactCellCache = new BoundedCache<>(262_144);
     private final BoundedCache<Long, CombinedWaterField> chunkWaterFieldCache = new BoundedCache<>(2_048);
     private final BoundedCache<Long, Boolean> lodBeachChunkCache = new BoundedCache<>(4_096);
     private static final ThreadLocal<byte[]> BEACH_STATE_SCRATCH = ThreadLocal.withInitial(
@@ -1452,11 +1457,19 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             minCz = Math.min(minCz, cz);
             maxCz = Math.max(maxCz, cz);
 
-            boolean inMask = riverLayerValue(data, px, pz, cache) > 0;
-            RiverDistance river = nearestRiver(data, px, pz, riverSearchRadius(data) + 2, cache, RiverLookupCaller.ARTIFACT);
-            int hw = Math.max(riverWidenRadius, Math.max(riverHalfWidthValue(data, px, pz, cache), river.halfWidth()));
+            long cellKey = cacheKey(cx, cz);
+            Integer cellInfo = riverArtifactCellCache.get(cellKey);
+            if (cellInfo == null) {
+                boolean inMask = riverLayerValue(data, px, pz, cache) > 0;
+                RiverDistance river = nearestRiver(data, px, pz, riverSearchRadius(data) + 2, cache, RiverLookupCaller.ARTIFACT);
+                int cellHw = Math.max(riverWidenRadius, Math.max(riverHalfWidthValue(data, px, pz, cache), river.halfWidth()));
+                boolean cellInCorridor = inMask || (river.found() && river.blocks() <= corridorMargin);
+                cellInfo = (cellHw << 1) | (cellInCorridor ? 1 : 0);
+                riverArtifactCellCache.putIfAbsent(cellKey, cellInfo);
+            }
+            int hw = cellInfo >> 1;
             maxHalfWidth = Math.max(maxHalfWidth, hw);
-            boolean inCorridor = inMask || (river.found() && river.blocks() <= corridorMargin);
+            boolean inCorridor = (cellInfo & 1) != 0;
             if (inCorridor) {
                 corridorAreaBlocks += cellArea;
             } else {
@@ -2813,12 +2826,17 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                             int rawWater = generator.riverWaterYRaw(data, wx, wz);
                             if (rawWater != RiverStationColumn.WATER_NODATA
                                 && isBaseWetRiverCell(generator, data, wx, wz, helperCache)) {
-                                // Highland canyon safeguard: check if surface >= MOUNTAIN_SURFACE_MIN rejects wet bed.
+                                // Highland canyon safeguard. A short drop (baked plane falls faster than the cliff) stays
+                                // wet with water following the capped bed, so the cascade has no dry gap; deeper is a
+                                // mismatched corridor and stays dry.
                                 if (dm >= 1350 || rawWater >= RiverBankFit.MOUNTAIN_SURFACE_MIN - 8) {
                                     int surfY = generator.computeSurfaceY(data, heightWindow, wx, wz);
                                     if (surfY >= RiverBankFit.MOUNTAIN_SURFACE_MIN
                                         && RiverBankFit.capBedIncision(surfY, rawWater - 1) >= rawWater) {
-                                        continue;
+                                        if (surfY - rawWater > MAX_CASCADE_DROP) {
+                                            continue;
+                                        }
+                                        rawWater = surfY - RiverBankFit.MOUNTAIN_TOTAL_INCISION + 1;
                                     }
                                 }
                                 kind70[idx] = KIND_RIVER;
@@ -5660,6 +5678,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                         return dm == R16HeightTileLayer.NODATA ? LakeSurface.NODATA : rawSurfaceY(x, z, dm);
                     });
                 riverArtifactCoarseCache.clear();
+                riverArtifactCellCache.clear();
                 chunkWaterFieldCache.clear();
                 // Publish the lake model before another generation thread can see the data.
                 runtimeData = loaded;
@@ -6158,7 +6177,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                     logTiming("removeDelegateCaveFluids(plan)", pos, removeFluidsStartNanos);
                 }
                 long waterTicksStartNanos = System.nanoTime();
-                scheduleWaterTicks(level, chunk, plan);
+                // Settled open ocean needs no ticks; ~2.3k saved ticks per chunk filled the heap during pregen.
+                if (!ChunkTerrainPlanner.isAllOpenOcean(plan)) scheduleWaterTicks(level, chunk, plan);
                 if (detailed) perf.surfaceWaterTicksNanos.add(Math.max(0L, System.nanoTime() - waterTicksStartNanos));
                 logTiming("scheduleWaterTicks(plan)", pos, waterTicksStartNanos);
                 long primeStartNanos = System.nanoTime();
@@ -6193,7 +6213,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 if (detailed) perf.surfaceEnforceWaterNanos.add(Math.max(0L, System.nanoTime() - enforceStart));
             }
             long caveFluidTickStartNanos = System.nanoTime();
-            scheduleChunkFluidBoundaryTicks(level, chunk);
+            if (plan == null || !ChunkTerrainPlanner.isAllOpenOcean(plan)) scheduleChunkFluidBoundaryTicks(level, chunk);
             logTiming("scheduleChunkFluidBoundaryTicks", pos, caveFluidTickStartNanos);
             long primeStartNanos = System.nanoTime();
             primeGenerationHeightmaps(chunk);

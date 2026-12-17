@@ -58,7 +58,11 @@ class RiverOceanNodataDiagnosticsTest {
         Path outDir = Path.of(outProp);
         Files.createDirectories(outDir);
         HeightStateClassifier classifier = new HeightStateClassifier(rig.runtimeData().manifest());
-        for (int[] site : SITES) {
+        String sitesProp = System.getProperty("ukgeo.riverOceanSites", "").trim();
+        int[][] sites = sitesProp.isEmpty() ? SITES : java.util.Arrays.stream(sitesProp.split(";"))
+            .map(s -> java.util.Arrays.stream(s.split(",")).mapToInt(v -> Integer.parseInt(v.trim())).toArray())
+            .toArray(int[][]::new);
+        for (int[] site : sites) {
             dumpSite(rig, planMap, classifier, site[0], site[1], radius, outDir);
         }
     }
