@@ -108,3 +108,7 @@ docs/RIVER_WATER_QA_STATUS.md
 docs/RIVER_WATER_QA_HANDOFF_PROMPT.md
 docs/MAPCREATOR_AIR_AGENT_PRESET.md
 /data/bathymetry-input-backup-20261213T001725Z
+
+# Tree layer inputs (multi-GB downloads; fetch with data/trees/fetch.sh)
+data/trees/*
+!data/trees/fetch.sh

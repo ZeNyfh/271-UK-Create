@@ -39,6 +39,7 @@ from .rivers import make_river_tiles as make_river_tiles_impl
 from .surface import make_surface_geology_tiles as make_surface_geology_tiles_impl
 from .ni_height import add_osni_height_tiles as add_osni_height_tiles_impl
 from .vegetation import make_vegetation_tiles as make_vegetation_tiles_impl
+from .trees import make_tree_tiles as make_tree_tiles_impl
 from .tiles import HEIGHT_NODATA, pack_manifest_regions, read_layer_tile, river_u8_layer
 from .validate import tile_summary, validate_tiles
 
@@ -437,6 +438,17 @@ def make_vegetation_tiles(
         debug_geotiff=debug_geotiff,
         jobs=jobs,
     )
+
+
+@app.command("make-tree-tiles")
+def make_tree_tiles(
+    root: Path = typer.Option(..., "--root", help="Dataset folder with manifest.json and the vegetation layer (e.g. uk_world_data_gb)."),
+    nfi: Path | None = typer.Option(None, "--nfi", help="National Forest Inventory GB woodland shapefile, or its .zip."),
+    osm: list[Path] = typer.Option([], "--osm", help="OpenStreetMap .osm.pbf extract; repeat for several."),
+    jobs: int = typer.Option(8, "--jobs", help="Tiles to rasterise in parallel."),
+) -> None:
+    """Write the trees layer (density + tree type per vegetation cell) and add it to the manifest."""
+    console.print(make_tree_tiles_impl(root, nfi, list(osm), jobs=jobs))
 
 
 @app.command("make-clc-wms-vegetation-tiles")

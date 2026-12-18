@@ -127,6 +127,21 @@ The runtime lake/structure fixes and the previously confirmed river DEM-clamp/ge
 
 The QA commands leave live worlds and runtime data untouched. The confirmed steep-geology fallback remains covered by the registry-independent geology tests.
 
+## Data trees
+
+When the dataset has a `trees` layer (built by ukgeo-tools `make-tree-tiles`), `DataTrees` plants trees
+from it in every new chunk, and ukgeo's own land-cover biomes stop using their CORINE-based vanilla tree
+features (no more jungle/acacia trees in English woods). Each block column has a fixed chance of
+`density * treesPerCell / 16`, so the same column always gets the same tree. Tree mix per type:
+broadleaf oak/birch/fancy oak, conifer spruce/pine, mixed all of those, parkland mostly fancy oak and oak.
+Trees only go on natural soil with room above, never in water or on paths and builds.
+
+- `-Dukgeo.dataTreesPerCell=0.8` — expected trees per 4x4-block cell at full canopy (~13 per chunk in woodland).
+- `-Dukgeo.disableDataTrees=true` — back to the old CORINE-only biome trees.
+
+Chunks generated before the layer existed were planted once by the one-off `mods/ukgeo-treebackfill`
+add-on and `pregen/tree_backfill.py` on the server (both removed after the run).
+
 ## Commands
 
 ```text

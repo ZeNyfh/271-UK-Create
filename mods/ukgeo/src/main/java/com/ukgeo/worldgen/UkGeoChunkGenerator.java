@@ -5619,6 +5619,11 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         return new OptionalBlock(block.defaultBlockState());
     }
 
+    public TileManifest manifestOrNull() {
+        RuntimeData current = data();
+        return current == null ? null : current.manifest();
+    }
+
     RuntimeData data() {
         RuntimeData current = runtimeData;
         if (current != null || attemptedDataLoad || !useConfigDataRoot) {
@@ -6261,7 +6266,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             logTiming("placeVegetation(fallback.preDecoration)", chunk.getPos(), vegetationStartNanos);
         }
         long treeStartNanos = System.nanoTime();
+        DataTrees.layer(manifestOrNull()); // opens the trees layer so CORINE biome trees are switched off first
         placeSafeVanillaTrees(level, chunk);
+        DataTrees.placeWorldgen(level, chunk, this, manifestOrNull());
         placeLushCaveFeatures(level, chunk);
         placeSulfurCaveFeatures(level, chunk);
         placeAzaleaMarkersAboveLushCaves(chunk, plan);
@@ -6816,6 +6823,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
 
     private static void addVanillaTreeFeaturesForBiome(Set<ResourceKey<PlacedFeature>> features, Holder<Biome> biome) {
         biome.unwrapKey().ifPresent(key -> {
+            if (DataTrees.replacesBiomeTrees() && UkGeoMod.MOD_ID.equals(key.location().getNamespace())) {
+                return; // the trees data layer places trees for ukgeo's own land-cover biomes
+            }
             for (String featurePath : SafeVegetalFeatureMapping.featurePathsForBiome(key.location().getPath())) {
                 features.add(ResourceKey.create(Registries.PLACED_FEATURE, ResourceLocation.withDefaultNamespace(featurePath)));
             }

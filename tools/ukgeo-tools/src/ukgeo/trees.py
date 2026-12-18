@@ -1,0 +1,298 @@
+"""Tree layer: per vegetation cell, a tree density and tree type built from real woodland data.
+
+Sources (combined by taking the strongest signal per cell):
+- National Forest Inventory GB woodland polygons (Forestry Commission, OGL v3), typed broadleaf/conifer/mixed.
+- OpenStreetMap (ODbL): woods/forests, scrub, parks/cemeteries/recreation grounds/golf, residential,
+  tree rows, hedges and single trees.
+- The existing CORINE vegetation layer's woodland classes, as a fallback where neither of the above has
+  woods (mainly Ireland, which NFI does not cover).
+
+Encoding of each uint8 cell: ``type << 6 | density`` where density is 0..63 (63 = full canopy) and type is
+0 broadleaf, 1 conifer, 2 mixed, 3 parkland/hedgerow. 0 means no trees. The mod turns density into a
+per-cell tree chance.
+"""
+from __future__ import annotations
+
+import math
+import multiprocessing as mp
+import os
+import tempfile
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pyogrio
+import shapely
+from rasterio.features import rasterize
+from rasterio.transform import from_bounds
+from tqdm import tqdm
+
+from .manifest import read_manifest, write_manifest
+from .tiles import read_layer_tile, u8_extension, write_u8_tile
+from .vegetation import _window_transform
+
+BROADLEAF, CONIFER, MIXED, PARKLAND = 0, 1, 2, 3
+TYPE_NAMES = {BROADLEAF: "broadleaf", CONIFER: "conifer", MIXED: "mixed", PARKLAND: "parkland"}
+
+# NFI interpreted forest type -> (canopy density 0..1, tree type). Missing = not woodland.
+NFI_CLASSES: dict[str, tuple[float, int]] = {
+    "Broadleaved": (0.95, BROADLEAF),
+    "Coppice": (0.85, BROADLEAF),
+    "Coppice with standards": (0.9, BROADLEAF),
+    "Conifer": (0.95, CONIFER),
+    "Mixed mainly broadleaved": (0.95, MIXED),
+    "Mixed mainly conifer": (0.95, MIXED),
+    "Assumed woodland": (0.8, BROADLEAF),
+    "Young trees": (0.55, MIXED),
+    "Low density": (0.4, BROADLEAF),
+    "Shrub": (0.3, BROADLEAF),
+    "Felled": (0.06, CONIFER),
+    "Ground prep": (0.04, CONIFER),
+    "Failed": (0.06, CONIFER),
+    "Windblow": (0.08, CONIFER),
+}
+
+# OSM polygons: (density, type). Woods default to broadleaf unless leaf_type says otherwise.
+OSM_WOOD = 0.85
+OSM_POLYGONS: dict[tuple[str, str], tuple[float, int]] = {
+    ("natural", "scrub"): (0.3, BROADLEAF),
+    ("leisure", "park"): (0.2, PARKLAND),
+    ("leisure", "garden"): (0.15, PARKLAND),
+    ("leisure", "golf_course"): (0.15, PARKLAND),
+    ("landuse", "cemetery"): (0.2, PARKLAND),
+    ("amenity", "grave_yard"): (0.2, PARKLAND),
+    ("landuse", "recreation_ground"): (0.1, PARKLAND),
+    ("landuse", "village_green"): (0.1, PARKLAND),
+    ("landuse", "orchard"): (0.5, PARKLAND),
+    ("landuse", "residential"): (0.07, PARKLAND),
+}
+# OSM lines (density on every cell the line touches) and points (added per tree).
+OSM_TREE_ROW = 0.5
+OSM_HEDGE = 0.22
+OSM_TREE_POINT = 0.3
+CORINE_WOODLAND = {1: (0.7, BROADLEAF), 2: (0.7, CONIFER)}
+
+OSM_CONF = """\
+[general]
+closed_ways_are_polygons=aeroway,amenity,boundary,building,craft,geological,historic,landuse,leisure,military,natural,office,place,shop,sport,tourism
+attribute_name_laundering=yes
+report_all_nodes=no
+report_all_ways=no
+[points]
+osm_id=yes
+attributes=natural
+[lines]
+osm_id=yes
+attributes=natural,barrier
+[multipolygons]
+osm_id=yes
+attributes=natural,landuse,leisure,amenity,leaf_type
+[multilinestrings]
+attributes=
+[other_relations]
+attributes=
+"""
+
+_WORK: dict[str, Any] = {}
+
+
+def encode(density: np.ndarray, kind: np.ndarray) -> np.ndarray:
+    d = np.clip(np.rint(density * 63.0), 0, 63).astype(np.uint8)
+    return np.where(d > 0, (kind.astype(np.uint8) << 6) | d, 0).astype(np.uint8)
+
+
+def decode(value: int) -> tuple[float, int]:
+    return (value & 63) / 63.0, value >> 6
+
+
+def load_nfi(path: Path, bbox: tuple[float, float, float, float] | None = None):
+    src = f"/vsizip/{path.resolve()}" if path.suffix.lower() == ".zip" else str(path)
+    gdf = pyogrio.read_dataframe(src, columns=["IFT_IOA"], bbox=bbox)
+    gdf = gdf[gdf["IFT_IOA"].isin(NFI_CLASSES)]
+    dens = gdf["IFT_IOA"].map(lambda c: NFI_CLASSES[c][0]).to_numpy(float)
+    kind = gdf["IFT_IOA"].map(lambda c: NFI_CLASSES[c][1]).to_numpy(np.uint8)
+    return gdf.geometry.to_numpy(), dens, kind
+
+
+def load_osm(pbf: Path, bbox: tuple[float, float, float, float] | None = None):
+    """Returns (polygons, dens, kind), (lines, dens, kind), (points) in EPSG:27700."""
+    with tempfile.NamedTemporaryFile("w", suffix=".ini", delete=False) as fh:
+        fh.write(OSM_CONF)
+        conf = fh.name
+    os.environ["OSM_CONFIG_FILE"] = conf
+    os.environ.setdefault("OSM_MAX_TMPFILE_SIZE", "4096")
+    wbox = None
+    if bbox is not None:
+        import pyproj
+        t = pyproj.Transformer.from_crs(27700, 4326, always_xy=True)
+        xs, ys = t.transform([bbox[0], bbox[2], bbox[0], bbox[2]], [bbox[1], bbox[1], bbox[3], bbox[3]])
+        wbox = (min(xs), min(ys), max(xs), max(ys))
+    polys = pyogrio.read_dataframe(
+        pbf, layer="multipolygons", columns=["natural", "landuse", "leisure", "amenity", "leaf_type"], bbox=wbox,
+        where="natural IN ('wood','scrub') OR landuse IN ('forest','cemetery','recreation_ground','village_green','orchard','residential') "
+              "OR leisure IN ('park','garden','golf_course') OR amenity = 'grave_yard'",
+    ).to_crs(27700)
+    def tag(v):
+        return v if isinstance(v, str) else ""
+
+    pd_, pk = [], []
+    for row in polys.itertuples(index=False):
+        if tag(row.natural) == "wood" or tag(row.landuse) == "forest":
+            lt = tag(row.leaf_type).lower()
+            pd_.append(OSM_WOOD); pk.append(CONIFER if lt == "needleleaved" else MIXED if lt == "mixed" else BROADLEAF)
+            continue
+        hit = None
+        for key in ("natural", "leisure", "landuse", "amenity"):
+            hit = OSM_POLYGONS.get((key, tag(getattr(row, key))))
+            if hit:
+                break
+        pd_.append(hit[0] if hit else 0.0); pk.append(hit[1] if hit else PARKLAND)
+    lines = pyogrio.read_dataframe(pbf, layer="lines", columns=["natural", "barrier"], bbox=wbox,
+                                   where="natural = 'tree_row' OR barrier = 'hedge'").to_crs(27700)
+    ld = np.where(lines["natural"].to_numpy() == "tree_row", OSM_TREE_ROW, OSM_HEDGE)
+    lk = np.where(lines["natural"].to_numpy() == "tree_row", PARKLAND, BROADLEAF).astype(np.uint8)
+    pts = pyogrio.read_dataframe(pbf, layer="points", columns=["natural"], bbox=wbox, where="natural = 'tree'").to_crs(27700)
+    os.unlink(conf)
+    return ((polys.geometry.to_numpy(), np.asarray(pd_, float), np.asarray(pk, np.uint8)),
+            (lines.geometry.to_numpy(), ld, lk), pts.geometry.to_numpy())
+
+
+def _concat(parts):
+    geoms = np.concatenate([p[0] for p in parts]) if parts else np.empty(0, object)
+    dens = np.concatenate([p[1] for p in parts]) if parts else np.empty(0)
+    kind = np.concatenate([p[2] for p in parts]) if parts else np.empty(0, np.uint8)
+    return geoms, dens, kind
+
+
+def _burn_max(shape, transform, geoms, dens, kind, idx, *, all_touched: bool):
+    """Strongest density per pixel and its type. Densities are burned as ranked ints so max wins."""
+    out_d = np.zeros(shape, np.float32)
+    out_k = np.zeros(shape, np.uint8)
+    if len(idx) == 0:
+        return out_d, out_k
+    order = idx[np.argsort(dens[idx], kind="stable")]  # weakest first, strongest painted last
+    code = rasterize(((geoms[i], int(n) + 1) for n, i in enumerate(order)), out_shape=shape, transform=transform,
+                     fill=0, all_touched=all_touched, dtype=np.int32)
+    hit = code > 0
+    sel = order[code[hit] - 1]
+    out_d[hit] = dens[sel]
+    out_k[hit] = kind[sel]
+    return out_d, out_k
+
+
+def _tile_task(args):
+    tile_x, tile_z = args
+    w = _WORK
+    ts, cb = w["tile_size"], w["cell_blocks"]
+    cell_x0, cell_z0 = tile_x * ts, tile_z * ts
+    valid_w = max(0, min(ts, w["width_cells"] - cell_x0))
+    valid_h = max(0, min(ts, w["depth_cells"] - cell_z0))
+    if valid_w == 0 or valid_h == 0:
+        return tile_x, tile_z, 0
+    bx0, bz0 = cell_x0 * cb, cell_z0 * cb
+    bw, bh = valid_w * cb, valid_h * cb
+    fine_t = _window_transform(w["geo"], w["width"], w["depth"], bx0, bz0, bw, bh)
+    west, north = fine_t * (0, 0)
+    east, south = fine_t * (bw, bh)
+    cell_t = from_bounds(west, south, east, north, valid_w, valid_h)
+    box = shapely.box(west, south, east, north)
+
+    dens = np.zeros((valid_h, valid_w), np.float32)
+    kind = np.zeros((valid_h, valid_w), np.uint8)
+
+    def take(d, k):
+        better = d > dens
+        dens[better] = d[better]
+        kind[better] = k[better]
+
+    # Polygons: burn at block resolution, then canopy fraction per cell.
+    pg, pdn, pk = w["polys"]
+    idx = w["poly_tree"].query(box) if len(pg) else np.empty(0, int)
+    if len(idx):
+        fd, fk = _burn_max((bh, bw), fine_t, pg, pdn, pk, idx, all_touched=False)
+        frac = fd.reshape(valid_h, cb, valid_w, cb).mean(axis=(1, 3))
+        # type of a cell = type of its strongest pixel
+        fk4 = fk.reshape(valid_h, cb, valid_w, cb).transpose(0, 2, 1, 3).reshape(valid_h, valid_w, cb * cb)
+        fd4 = fd.reshape(valid_h, cb, valid_w, cb).transpose(0, 2, 1, 3).reshape(valid_h, valid_w, cb * cb)
+        ck = np.take_along_axis(fk4, fd4.argmax(axis=2)[..., None], axis=2)[..., 0]
+        take(frac.astype(np.float32), ck)
+    # Lines: full line density on every touched cell.
+    lg, ldn, lk = w["lines"]
+    idx = w["line_tree"].query(box) if len(lg) else np.empty(0, int)
+    if len(idx):
+        ld, lkk = _burn_max((valid_h, valid_w), cell_t, lg, ldn, lk, idx, all_touched=True)
+        take(ld, lkk)
+    # Single trees: add per tree.
+    pts = w["points"]
+    idx = w["point_tree"].query(box) if len(pts) else np.empty(0, int)
+    if len(idx):
+        xy = shapely.get_coordinates(pts[idx])
+        inv = ~cell_t
+        cx, cz = inv * (xy[:, 0], xy[:, 1])
+        cx, cz = np.floor(cx).astype(int), np.floor(cz).astype(int)
+        ok = (cx >= 0) & (cx < valid_w) & (cz >= 0) & (cz < valid_h)
+        counts = np.zeros((valid_h, valid_w), np.float32)
+        np.add.at(counts, (cz[ok], cx[ok]), 1.0)
+        add = np.minimum(1.0, dens + counts * OSM_TREE_POINT)
+        k = np.where((counts > 0) & (dens == 0), PARKLAND, kind).astype(np.uint8)
+        take(add.astype(np.float32), k)
+    # CORINE woodland fallback.
+    if w["veg_layer"] is not None:
+        veg = read_layer_tile(w["root"], w["veg_layer"], tile_x, tile_z, ts)[:valid_h, :valid_w]
+        for cls, (d, k) in CORINE_WOODLAND.items():
+            m = (veg == cls) & (dens < d * 0.5)  # only where real data has little
+            dens[m] = d
+            kind[m] = k
+        dens[veg == 0] = 0  # never on ocean
+        dens[veg == 10] = 0  # nor in lakes/rivers
+
+    tile = np.zeros((ts, ts), np.uint8)
+    tile[:valid_h, :valid_w] = encode(dens, kind)
+    write_u8_tile(w["out"] / f"{tile_x:03d}_{tile_z:03d}{u8_extension()}", tile, ts)
+    return tile_x, tile_z, int(np.count_nonzero(tile))
+
+
+def make_tree_tiles(root: Path, nfi: Path | None, osm: list[Path], *, jobs: int = 8, bbox: tuple[float, float, float, float] | None = None,
+                    only_tiles: list[tuple[int, int]] | None = None) -> dict[str, Any]:
+    manifest = read_manifest(root / "manifest.json")
+    veg = manifest["vegetation"]
+    world, geo, ts = manifest["world"], manifest["georeferencing"], int(manifest["tile_size"])
+    cb = int(veg.get("cell_blocks", 4))
+    width_cells, depth_cells = int(veg["width_cells"]), int(veg["depth_cells"])
+
+    parts_p, parts_l, parts_pt = [], [], []
+    if nfi:
+        print("reading NFI", nfi)
+        parts_p.append(load_nfi(nfi, bbox))
+        print("  NFI woodland polygons:", len(parts_p[-1][0]))
+    for pbf in osm:
+        print("reading OSM", pbf)
+        p, l, pt = load_osm(pbf, bbox)
+        parts_p.append(p); parts_l.append(l); parts_pt.append(pt)
+        print(f"  OSM polygons {len(p[0])}, lines {len(l[0])}, trees {len(pt)}")
+    polys, lines = _concat(parts_p), _concat(parts_l)
+    pts = np.concatenate(parts_pt) if parts_pt else np.empty(0, object)
+
+    out = root / "trees"
+    out.mkdir(parents=True, exist_ok=True)
+    _WORK.update(tile_size=ts, cell_blocks=cb, width_cells=width_cells, depth_cells=depth_cells, geo=geo,
+                 width=int(world["width"]), depth=int(world["depth"]), polys=polys, lines=lines, points=pts,
+                 poly_tree=shapely.STRtree(polys[0]), line_tree=shapely.STRtree(lines[0]),
+                 point_tree=shapely.STRtree(pts), veg_layer=veg, root=root, out=out)
+    tiles_x, tiles_z = math.ceil(width_cells / ts), math.ceil(depth_cells / ts)
+    tasks = only_tiles or [(x, z) for z in range(tiles_z) for x in range(tiles_x)]
+    written = 0
+    ctx = mp.get_context("fork")
+    with ctx.Pool(jobs) as pool:
+        for _, _, n in tqdm(pool.imap_unordered(_tile_task, tasks), total=len(tasks), desc="tree tiles"):
+            written += n > 0
+    manifest["trees"] = {
+        "path": "trees", "extension": u8_extension(), "dtype": "uint8", "cell_blocks": cb,
+        "width_cells": width_cells, "depth_cells": depth_cells, "storage": "tiles", "missing_tile": 0,
+        "encoding": "type<<6 | density(0..63); 0 = no trees",
+        "types": {str(k): v for k, v in TYPE_NAMES.items()},
+        "sources": ["Forestry Commission National Forest Inventory GB 2024 (OGL v3)",
+                    "OpenStreetMap contributors (ODbL)", "CORINE Land Cover 2018 woodland (fallback)"],
+    }
+    write_manifest(root / "manifest.json", manifest)
+    return {"tiles": len(tasks), "tiles_with_trees": written}

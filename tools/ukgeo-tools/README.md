@@ -225,6 +225,32 @@ Build a Chunky CSV of chunks that intersect metal ore layers (default coal/iron/
 
 Copy the CSV to `config/chunky/ores_metals.csv` on the server and run `chunky pattern csv ores_metals` then `chunky start`. See [mods/ukgeo README](../../mods/ukgeo/README.md#ore-only-chunky-pregen-csv).
 
+## Trees layer
+
+CORINE (the vegetation layer) only maps areas of 25 ha or more, so most real trees are missing from it.
+`make-tree-tiles` adds a `trees` layer on the vegetation grid (4 blocks per cell), one byte per cell:
+`type << 6 | density` with density 0..63 and type 0 broadleaf, 1 conifer, 2 mixed, 3 parkland/hedgerow.
+The ukgeo mod plants trees from it (see `DataTrees` in the mod README).
+
+Sources, combined by keeping the strongest signal per cell:
+
+- National Forest Inventory GB woodland (Forestry Commission, OGL v3), typed by interpreted forest type.
+- OpenStreetMap (ODbL): woods/forests (`leaf_type` for conifer/mixed), scrub, parks, gardens, cemeteries,
+  golf courses, orchards, residential areas, tree rows, hedges and single trees.
+- CORINE woodland classes as a fallback where the above have little (mainly Ireland, which NFI does not cover).
+
+Inputs live in `data/trees/` (`data/trees/fetch.sh` downloads them; the large files are not committed):
+
+```bash
+cd ../../data/trees && ./fetch.sh && cd -
+.venv/bin/ukgeo make-tree-tiles --root uk_world_data_gb \
+  --nfi ../../data/trees/nfi_gb_2024_shp.zip \
+  --osm ../../data/trees/united-kingdom-latest.osm.pbf \
+  --osm ../../data/trees/ireland-and-northern-ireland-latest.osm.pbf --jobs 12
+```
+
+About 7 minutes for the whole map on 12 cores. Densities per source are constants at the top of `src/ukgeo/trees.py`.
+
 ## Validate, preview, sample
 
 ```bash
