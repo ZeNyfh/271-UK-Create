@@ -139,8 +139,9 @@ Trees only go on natural soil with room above, never in water or on paths and bu
 - `-Dukgeo.dataTreesPerCell=0.8` — expected trees per 4x4-block cell at full canopy (~13 per chunk in woodland).
 - `-Dukgeo.disableDataTrees=true` — back to the old CORINE-only biome trees.
 
-Chunks generated before the layer existed were planted once by the one-off `mods/ukgeo-treebackfill`
-add-on and `pregen/tree_backfill.py` on the server (both removed after the run).
+Chunks generated before the layer existed were planted once (Dec 2026) by the one-off
+[`mods/ukgeo-treebackfill`](../ukgeo-treebackfill/README.md) add-on and its `tree_backfill.py` driver.
+Both were taken off the server after the run and are kept in the repo for re-planting if the layer is rebuilt.
 
 ## Commands
 
