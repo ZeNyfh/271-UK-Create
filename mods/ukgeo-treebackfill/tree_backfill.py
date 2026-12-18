@@ -20,6 +20,7 @@ HOST = "127.0.0.1"
 STEP, R = 33, 17  # tile centres 33 apart, radius 17 -> 35x35 squares overlapping by one chunk
 OX, OZ = 13, 4    # same tile grid as nfqueue's tiles
 PENDING_RX = re.compile(r"pending=(\d+)")
+MAX_IN_FLIGHT = 600  # chunks still waiting before the next square is sent
 ACTIVE_RX = re.compile(r"enabled=(\w+)")
 
 
@@ -64,7 +65,7 @@ def main():
     while st["queue"] or st["current"]:
         try:
             players = nq.online(HOST)
-            busy = pending() > 0
+            busy = pending() > MAX_IN_FLIGHT  # start the next square while the last one finishes
         except OSError:
             time.sleep(10); continue  # server restarting
         if players:
@@ -77,7 +78,7 @@ def main():
                 time.sleep(2); continue
             paused = None; print(time.strftime("%H:%M:%S"), "resumed: no players online", flush=True)
         if busy:
-            time.sleep(2); continue
+            time.sleep(0.5); continue
         if st["current"]:
             st["done"] += 1; st["current"] = None
         if st["queue"]:
@@ -86,7 +87,9 @@ def main():
             st["current"] = [cx, cz]
             print(time.strftime("%H:%M:%S"), f"[{st['done'] + 1}/{st['total']}]", cx, cz, "->", r.strip()[:80], flush=True)
         json.dump(st, open(STATE + ".tmp", "w")); os.replace(STATE + ".tmp", STATE)
-        time.sleep(2)
+        time.sleep(0.5)
+    while pending() > 0:
+        time.sleep(1)
     print(time.strftime("%H:%M:%S"), "backfill complete:", nq.rcon(HOST, "treebackfill status").strip(), flush=True)
 
 

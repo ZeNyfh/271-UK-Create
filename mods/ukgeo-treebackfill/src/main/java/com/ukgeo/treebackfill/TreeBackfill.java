@@ -36,9 +36,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * DEPRECATED temporary fix, replaced by {@code DataTrees} in the ukgeo mod, which plants the same trees in every
- * chunk as it is generated. This one-off add-on planted them into chunks generated before the trees layer existed
- * (run once, Dec 2026). Kept for reference only; do not install it. See README.md.
+ * ONE-OFF add-on: plants ukgeo data-layer trees into chunks that were generated before the trees layer
+ * existed. Remove this jar once the backfill run (pregen/tree_backfill.py) has finished; ukgeo itself places
+ * the same trees in newly generated chunks.
  *
  * <p>Every chunk loaded from disk is queued, held loaded by a ticket, and planted on the server thread within a
  * per-tick time budget (small while players are online). Trees go in the exact columns ukgeo would use, and a
@@ -46,7 +46,6 @@ import org.slf4j.LoggerFactory;
  * when its whole canopy stays inside loaded chunks, so nothing is loaded or generated synchronously. Chunks
  * players have spent a long time in are skipped, to keep builds untouched.
  */
-@Deprecated
 @Mod(TreeBackfill.MOD_ID)
 public final class TreeBackfill {
     public static final String MOD_ID = "ukgeo_treebackfill";
@@ -68,6 +67,12 @@ public final class TreeBackfill {
     private static final Map<ResourceKey<net.minecraft.world.level.Level>, LongOpenHashSet> done = new HashMap<>();
     /** Chunks holding our ticket (asked for by {@code treebackfill area}, or queued on load) → tick asked. */
     private static final Map<Long, Long> requested = new HashMap<>();
+    /**
+     * Requested chunks already planted, still holding their ticket. They stay loaded until every requested chunk is
+     * planted: releasing one early would unload it under its unplanted neighbours, which then wait and lose the
+     * trees whose canopy would cross into it.
+     */
+    private static final LongOpenHashSet held = new LongOpenHashSet();
     private static ServerLevel requestLevel;
     /** Give up on a requested chunk that has not loaded after this many ticks. */
     static final long REQUEST_TIMEOUT_TICKS = 2400L;
@@ -100,6 +105,11 @@ public final class TreeBackfill {
         MinecraftServer server = event.getServer();
         for (Pending p; (p = incoming.poll()) != null; ) {
             boolean alreadyDone = done.computeIfAbsent(p.level.dimension(), k -> new LongOpenHashSet()).contains(p.pos.toLong());
+            if (alreadyDone && p.plant && requested.containsKey(p.pos.toLong())) {
+                held.add(p.pos.toLong()); // planted earlier; keep it loaded as a neighbour for this area
+                releaseSettled(p.level, p.pos);
+                continue;
+            }
             if (!p.plant || alreadyDone) {
                 release(p.level, p.pos); // new chunk, or already planted this session
                 continue;
@@ -126,6 +136,7 @@ public final class TreeBackfill {
             expireRequests(server.getTickCount());
         }
         if (order.isEmpty()) {
+            releaseHeldWhenDrained();
             return;
         }
         long budget = server.getPlayerCount() > 0 ? BUDGET_NANOS_PLAYERS : BUDGET_NANOS_IDLE;
@@ -147,7 +158,7 @@ public final class TreeBackfill {
                 continue;
             }
             boolean allNeighbours = neighboursLoaded(p.level, p.pos);
-            if (!allNeighbours && server.getTickCount() - p.queuedTick < NEIGHBOUR_WAIT_TICKS) {
+            if (!allNeighbours && neighboursComing(p.level, p.pos) && server.getTickCount() - p.queuedTick < NEIGHBOUR_WAIT_TICKS) {
                 order.add(p); // give neighbours a moment to load
                 continue;
             }
@@ -158,17 +169,77 @@ public final class TreeBackfill {
             }
             finish(p, chunk);
         }
+        releaseHeldWhenDrained();
     }
 
     private static void finish(Pending p, LevelChunk chunk) {
-        release(p.level, p.pos);
         Map<Long, Pending> forLevel = pending.get(p.level.dimension());
         if (forLevel != null) {
             forLevel.remove(p.pos.toLong());
         }
+        if (chunk != null && requested.containsKey(p.pos.toLong())) {
+            held.add(p.pos.toLong()); // keep it loaded until its neighbours are planted too
+            releaseSettled(p.level, p.pos);
+        } else {
+            release(p.level, p.pos);
+        }
+    }
+
+    /** Let this chunk and its neighbours unload once nothing around them still needs planting. */
+    private static void releaseSettled(ServerLevel level, ChunkPos center) {
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                long key = ChunkPos.asLong(center.x + dx, center.z + dz);
+                if (held.contains(key) && settled(key)) {
+                    release(level, new ChunkPos(key));
+                }
+            }
+        }
+    }
+
+    /** True when every neighbour we asked for has been planted (or was never asked for). */
+    private static boolean settled(long key) {
+        ChunkPos pos = new ChunkPos(key);
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                long n = ChunkPos.asLong(pos.x + dx, pos.z + dz);
+                if ((dx != 0 || dz != 0) && requested.containsKey(n) && !held.contains(n)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** Once every requested chunk is planted (or given up on), let them all unload. */
+    private static void releaseHeldWhenDrained() {
+        if (held.isEmpty() || !order.isEmpty() || !incoming.isEmpty() || held.size() < requested.size() || requestLevel == null) {
+            return;
+        }
+        for (long key : held) {
+            if (requested.remove(key) != null) {
+                ChunkPos pos = new ChunkPos(key);
+                requestLevel.getChunkSource().removeRegionTicket(TICKET, pos, 0, pos);
+            }
+        }
+        held.clear();
+    }
+
+    /** True if a missing neighbour was asked for and may still load (worth waiting for). */
+    private static boolean neighboursComing(ServerLevel level, ChunkPos pos) {
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                if ((dx != 0 || dz != 0) && level.getChunkSource().getChunkNow(pos.x + dx, pos.z + dz) == null
+                    && requested.containsKey(ChunkPos.asLong(pos.x + dx, pos.z + dz))) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static void release(ServerLevel level, ChunkPos pos) {
+        held.remove(pos.toLong());
         if (requested.remove(pos.toLong()) != null) {
             level.getChunkSource().removeRegionTicket(TICKET, pos, 0, pos);
         }
@@ -184,7 +255,7 @@ public final class TreeBackfill {
         }
         Map<Long, Pending> forLevel = pending.getOrDefault(requestLevel.dimension(), Map.of());
         for (Map.Entry<Long, Long> e : requested.entrySet()) {
-            if (forLevel.containsKey(e.getKey()) || tick - e.getValue() < 10) {
+            if (forLevel.containsKey(e.getKey()) || held.contains((long) e.getKey()) || tick - e.getValue() < 10) {
                 continue;
             }
             ChunkPos pos = new ChunkPos(e.getKey());
@@ -201,7 +272,7 @@ public final class TreeBackfill {
         }
         Map<Long, Pending> forLevel = pending.getOrDefault(requestLevel.dimension(), Map.of());
         requested.entrySet().removeIf(e -> {
-            if (tick - e.getValue() < REQUEST_TIMEOUT_TICKS || forLevel.containsKey(e.getKey())) {
+            if (tick - e.getValue() < REQUEST_TIMEOUT_TICKS || forLevel.containsKey(e.getKey()) || held.contains((long) e.getKey())) {
                 return false;
             }
             ChunkPos pos = new ChunkPos(e.getKey());
@@ -213,7 +284,6 @@ public final class TreeBackfill {
 
     /** Hold every chunk of the area that exists on disk loaded, so it is queued and planted. Never generates. */
     static int requestArea(ServerLevel level, int x1, int z1, int x2, int z2) {
-        LongOpenHashSet doneHere = done.computeIfAbsent(level.dimension(), k -> new LongOpenHashSet());
         // overworld region files (the backfill is only run for the overworld)
         java.nio.file.Path regionDir = level.getServer().getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT).resolve("region");
         Map<Long, byte[]> headers = new HashMap<>();
@@ -223,7 +293,8 @@ public final class TreeBackfill {
         for (int cz = Math.min(z1, z2); cz <= Math.max(z1, z2); cz++) {
             for (int cx = Math.min(x1, x2); cx <= Math.max(x1, x2); cx++) {
                 ChunkPos pos = new ChunkPos(cx, cz);
-                if (doneHere.contains(pos.toLong()) || requested.containsKey(pos.toLong()) || !existsOnDisk(regionDir, headers, cx, cz)) {
+                // Chunks planted already are still loaded, as neighbours for the rest of the area.
+                if (requested.containsKey(pos.toLong()) || !existsOnDisk(regionDir, headers, cx, cz)) {
                     continue;
                 }
                 requested.put(pos.toLong(), tick);
@@ -323,6 +394,26 @@ public final class TreeBackfill {
                     "UKGeo tree backfill: pending=%d processed=%d planted=%d skippedInhabited=%d dropped=%d enabled=%s",
                     requested.size() + incoming.size(), processed, planted, skippedInhabited, dropped, ENABLED)), false);
                 return requested.size();
+            }))
+            .then(Commands.literal("debug").executes(ctx -> {
+                int notLoaded = 0, loadedIdle = 0, inOrder = order.size();
+                long oldest = 0, tick = ctx.getSource().getServer().getTickCount();
+                for (Map.Entry<Long, Long> e : requested.entrySet()) {
+                    if (held.contains((long) e.getKey())) {
+                        continue;
+                    }
+                    ChunkPos pos = new ChunkPos(e.getKey());
+                    if (requestLevel == null || requestLevel.getChunkSource().getChunkNow(pos.x, pos.z) == null) {
+                        notLoaded++;
+                        oldest = Math.max(oldest, tick - e.getValue());
+                    } else {
+                        loadedIdle++;
+                    }
+                }
+                final String msg = String.format("requested=%d held=%d order=%d incoming=%d notLoaded=%d loadedNotQueued=%d oldestWaitTicks=%d",
+                    requested.size(), held.size(), inOrder, incoming.size(), notLoaded, loadedIdle - inOrder, oldest);
+                ctx.getSource().sendSuccess(() -> Component.literal(msg), false);
+                return 1;
             }))
             .then(Commands.literal("area")
                 .then(Commands.argument("x1", IntegerArgumentType.integer())
