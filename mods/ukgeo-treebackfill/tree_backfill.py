@@ -53,7 +53,8 @@ def pending():
     r = nq.rcon(HOST, "treebackfill status")
     m = PENDING_RX.search(r)
     if not m:
-        raise SystemExit(f"treebackfill add-on not answering: {r.strip()[:120]}")
+        # A garbled or empty RCON reply happens now and then; treat it like the server being busy.
+        raise OSError(f"treebackfill add-on not answering: {r.strip()[:120]}")
     return int(m[1])
 
 
