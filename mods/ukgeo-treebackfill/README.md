@@ -1,11 +1,13 @@
-# ukgeo-treebackfill
+# ukgeo-treebackfill (deprecated)
 
-A one-off, server-only NeoForge add-on that plants ukgeo's data trees (`DataTrees`) into chunks
-generated before the `trees` layer existed. Newly generated chunks don't need it: ukgeo plants
-them itself during worldgen. It was used once on the server (Dec 2026, about 3.9 million chunks)
-and is kept here in case the trees layer is rebuilt and the world needs planting again.
+> **Deprecated: a temporary fix, replaced by the logic in the ukgeo mod. Do not install it.**
+> ukgeo's `DataTrees` now plants data trees in every chunk as it is generated. This add-on only
+> existed to plant trees once, in December 2026, into the roughly 3.9 million chunks generated
+> before the `trees` layer existed. That run is finished and the add-on is no longer on the
+> server. It gets no updates and may not build against newer ukgeo versions. It is kept for
+> reference only.
 
-## How it works
+## How it worked
 
 - `treebackfill area <x1> <z1> <x2> <z2>` (chunk coordinates) reads the overworld region file
   headers and asks only for chunks that already exist on disk, so it never generates new ones.
@@ -29,7 +31,9 @@ Settings (JVM `-D` flags):
 | `ukgeo.treeBackfillBudgetMsPlayers` | `2` | ms per tick with players online |
 | `ukgeo.treeBackfillNeighbourWaitTicks` | `100` | how long to wait for neighbours before planting the inner columns anyway |
 
-## Running a backfill
+## Running a backfill (historical)
+
+These are the steps used for the one-off run, kept for reference.
 
 1. Build: `./gradlew build` (needs `../ukgeo/build/libs/ukgeo-2.11.4.jar`, built first, to compile against).
 2. Back up the world. Stop the pregen queue (`nfqueue.py`).

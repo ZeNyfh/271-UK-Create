@@ -36,9 +36,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * ONE-OFF add-on: plants ukgeo data-layer trees into chunks that were generated before the trees layer
- * existed. Remove this jar once the backfill run (pregen/tree_backfill.py) has finished; ukgeo itself places
- * the same trees in newly generated chunks.
+ * DEPRECATED temporary fix, replaced by {@code DataTrees} in the ukgeo mod, which plants the same trees in every
+ * chunk as it is generated. This one-off add-on planted them into chunks generated before the trees layer existed
+ * (run once, Dec 2026). Kept for reference only; do not install it. See README.md.
  *
  * <p>Every chunk loaded from disk is queued, held loaded by a ticket, and planted on the server thread within a
  * per-tick time budget (small while players are online). Trees go in the exact columns ukgeo would use, and a
@@ -46,6 +46,7 @@ import org.slf4j.LoggerFactory;
  * when its whole canopy stays inside loaded chunks, so nothing is loaded or generated synchronously. Chunks
  * players have spent a long time in are skipped, to keep builds untouched.
  */
+@Deprecated
 @Mod(TreeBackfill.MOD_ID)
 public final class TreeBackfill {
     public static final String MOD_ID = "ukgeo_treebackfill";

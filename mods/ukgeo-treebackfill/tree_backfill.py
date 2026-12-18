@@ -1,4 +1,6 @@
-"""ONE-OFF: have the ukgeo-treebackfill add-on plant data trees in every chunk that exists.
+"""DEPRECATED (temporary fix, replaced by DataTrees in the ukgeo mod; kept for reference).
+
+ONE-OFF: have the ukgeo-treebackfill add-on plant data trees in every chunk that exists.
 
 Run instead of nfqueue.py (stop that first). It covers all chunks found in the world's region files with
 35x35-chunk squares (1-chunk overlap, so square edges get planted with all neighbours loaded), nearest
