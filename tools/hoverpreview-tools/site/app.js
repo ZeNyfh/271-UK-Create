@@ -2178,6 +2178,16 @@ function classLabel(layerName, value) {
   return info?.name || info?.label || info?.id || info?.key || String(value);
 }
 
+// Trees layer cell value: type << 6 | density (0..63), see ukgeo-tools make-tree-tiles.
+const TREE_TYPE_NAMES = ["broadleaf", "conifer", "mixed", "parkland / hedgerow"];
+
+function treesValueLabel(value) {
+  const raw = Number(value) || 0;
+  const density = raw & 63;
+  if (density === 0) return "none";
+  return `${TREE_TYPE_NAMES[raw >> 6]}, ${Math.round((density / 63) * 100)}% cover`;
+}
+
 function overlayValueLabel(layer, value) {
   if (layer?.value_format === "percent") {
     return `${Math.round(Number(value) || 0)}%`;
@@ -2188,6 +2198,7 @@ function overlayValueLabel(layer, value) {
     return `${number.toFixed(number < 1 ? 1 : 0)} mm/h`;
   }
   const name = String(layer?.name || "");
+  if (name === "trees") return treesValueLabel(value);
   if (name === "rivers" || name === "river") {
     const score = Number(value) || 0;
     if (score <= 0) return "—";

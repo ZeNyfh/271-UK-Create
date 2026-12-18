@@ -47,7 +47,7 @@ def export_cmd(
     profile: bool = typer.Option(False, "--profile", help="Print rough per-layer export timings."),
     write_full_images: bool = typer.Option(False, "--write-full-images", help="Also write combined full-size layer/sample images. The viewer only requires tiles, so leaving this off lowers memory and disk usage."),
     tile_batch_rows: int = typer.Option(4, "--tile-batch-rows", min=1, help="How many tile rows each disk-backed export job writes at once."),
-    only: list[str] = typer.Option([], "--only", help="Incrementally regenerate only selected overlay layers: surface, vegetation, biome_regions, rivers."),
+    only: list[str] = typer.Option([], "--only", help="Incrementally regenerate only selected overlay layers: surface, vegetation, trees, biome_regions, rivers."),
 ) -> None:
     """Export stackable PNG layers consumed by the hover map."""
     if max_size == 0:

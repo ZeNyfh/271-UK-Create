@@ -16,6 +16,9 @@ from hoverpreview_tools.hover_previews import (
     _river_preview_radii,
     _save_sample_tiles,
     _save_visual_layer,
+    _create_disk_raster,
+    _open_disk_raster,
+    _render_tree_overlay_raster,
 )
 from hoverpreview_tools.weather_overlay import build_weather_overlay_grid
 from ukgeo.manifest import default_manifest, write_manifest
@@ -381,3 +384,20 @@ def test_export_hover_previews_writes_live_weather_query_metadata(tmp_path):
         hover_manifest["live_weather"]["grid"]["rows"] * hover_manifest["live_weather"]["grid"]["columns"]
     )
     assert [layer for layer in hover_manifest["layers"] if layer["kind"] == "weather"] == []
+
+
+def test_hover_preview_steps_include_trees(tmp_path):
+    (tmp_path / "trees").mkdir()
+    steps = hover_preview_steps(tmp_path, {"trees": {"path": "trees"}})
+    assert "trees" in steps
+
+
+def test_tree_overlay_colours_by_type_and_fades_by_density(tmp_path):
+    values = np.array([[0, 63, (1 << 6) | 63, (3 << 6) | 10, 3 << 6]], dtype=np.uint8)
+    raster = _create_disk_raster(tmp_path / "t.bin", (5, 1), "RGBA")
+    _render_tree_overlay_raster(values, raster)
+    px = np.array(_open_disk_raster(raster))[0]
+    assert px[0, 3] == 0 and px[4, 3] == 0  # no trees: transparent, even with type bits set
+    assert tuple(px[1, :3]) != tuple(px[2, :3])  # broadleaf vs conifer
+    assert px[1, 3] == px[2, 3] == 240  # full cover
+    assert 50 < px[3, 3] < 240  # light parkland is fainter

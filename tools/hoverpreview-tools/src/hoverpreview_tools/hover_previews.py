@@ -106,6 +106,8 @@ def hover_preview_steps(root: Path, manifest: dict[str, Any]) -> list[str]:
         steps.append("surface")
     if "vegetation" in manifest and (root / manifest["vegetation"]["path"]).exists():
         steps.append("vegetation")
+    if "trees" in manifest and (root / manifest["trees"]["path"]).exists():
+        steps.append("trees")
     if "biome_regions" in manifest and (root / manifest["biome_regions"]["path"]).exists():
         steps.append("biome_regions")
     if "rivers" in manifest and (root / manifest["rivers"]["path"]).exists():
@@ -330,6 +332,21 @@ def export_hover_previews(
             "sample_tiles": sample_tiles,
         })
         del values
+        gc.collect()
+        done()
+
+    if "trees" in manifest and (root / manifest["trees"]["path"]).exists():
+        report("trees")
+        done = timed("trees")
+        layers.append(_export_trees_layer(
+                root, manifest, scale, out, base_size,
+                preview_tile_size=preview_tile_size,
+                visual_format=visual_format,
+                encoder_workers=encoder_workers,
+                force=force,
+                tile_batch_rows=tile_batch_rows,
+                write_full_images=write_full_images,
+            ))
         gc.collect()
         done()
 
@@ -603,6 +620,7 @@ def export_hover_previews(
         "height_overlays": manifest.get("height_overlays", []),
         "surface_geology": manifest.get("surface_geology", {}),
         "vegetation": manifest.get("vegetation", {}),
+        "trees": manifest.get("trees", {}),
         "biome_regions": manifest.get("biome_regions", {}),
         "animal_habitats": manifest.get("animal_habitats", {}),
         "preview": {
@@ -665,7 +683,7 @@ def export_hover_preview_layers(
 ) -> Path:
     """Regenerate a limited set of hover preview layers and merge them into the existing index."""
     selected = {layer.strip() for layer in layers_to_export if layer.strip()}
-    supported = {"surface", "vegetation", "biome_regions", "rivers"}
+    supported = {"surface", "vegetation", "trees", "biome_regions", "rivers"}
     unknown = selected - supported
     if unknown:
         raise ValueError(f"Unsupported incremental hover preview layer(s): {', '.join(sorted(unknown))}")
@@ -815,6 +833,23 @@ def export_hover_preview_layers(
         gc.collect()
         done()
 
+    if "trees" in selected:
+        if "trees" not in manifest:
+            raise ValueError("Manifest has no trees layer (run ukgeo make-tree-tiles)")
+        report("trees")
+        done = timed("trees")
+        new_layers["trees"] = _export_trees_layer(
+                root, manifest, scale, out, base_size,
+                preview_tile_size=preview_tile_size,
+                visual_format=visual_format,
+                encoder_workers=encoder_workers,
+                force=force,
+                tile_batch_rows=tile_batch_rows,
+                write_full_images=write_full_images,
+            )
+        gc.collect()
+        done()
+
     if "biome_regions" in selected:
         if "biome_regions" not in manifest:
             raise ValueError("Manifest has no biome_regions layer")
@@ -941,6 +976,7 @@ def export_hover_preview_layers(
     index["layers"] = merged_layers
     index["surface_geology"] = manifest.get("surface_geology", {})
     index["vegetation"] = manifest.get("vegetation", {})
+    index["trees"] = manifest.get("trees", {})
     index["biome_regions"] = manifest.get("biome_regions", {})
     index["tile_pyramid"] = {
         **index.get("tile_pyramid", {}),
@@ -1301,6 +1337,93 @@ def _render_categorical_overlay_raster(
         array.flush()
     finally:
         del array
+
+
+# Trees layer cell value: type << 6 | density (0..63). Colours per type, opacity by density.
+TREE_TYPE_COLORS = {0: (46, 125, 50), 1: (18, 72, 46), 2: (34, 100, 60), 3: (139, 184, 74)}
+TREE_MIN_ALPHA = 50
+TREE_MAX_ALPHA = 240
+
+
+def _render_tree_overlay_raster(values: np.ndarray, raster: DiskRaster, *, strip_rows: int = 2048) -> None:
+    array = _open_disk_raster(raster, write=True)
+    try:
+        array[...] = 0
+        height = min(values.shape[0], raster.height)
+        width = min(values.shape[1], raster.width)
+        palette = np.zeros((256, 4), dtype=np.uint8)
+        for value in range(1, 256):
+            density = value & 63
+            if density == 0:
+                continue
+            palette[value, :3] = TREE_TYPE_COLORS[value >> 6]
+            palette[value, 3] = TREE_MIN_ALPHA + round((TREE_MAX_ALPHA - TREE_MIN_ALPHA) * density / 63)
+        for top in range(0, height, strip_rows):
+            bottom = min(height, top + strip_rows)
+            array[top:bottom, :width] = palette[values[top:bottom, :width]]
+        array.flush()
+    finally:
+        del array
+
+
+def _export_trees_layer(
+    root: Path,
+    manifest: dict[str, Any],
+    scale: int,
+    out: Path,
+    base_size: tuple[int, int],
+    *,
+    preview_tile_size: int,
+    visual_format: str,
+    encoder_workers: int,
+    force: bool,
+    tile_batch_rows: int,
+    write_full_images: bool,
+) -> dict[str, Any]:
+    values = read_cell_u8_preview(root, manifest, "trees", scale, missing_ok=True)
+    with tempfile.TemporaryDirectory(prefix="hoverpreview-trees-", dir=out) as temp_dir_name:
+        temp_dir = Path(temp_dir_name)
+        visual = _create_disk_raster(temp_dir / "trees.visual.bin", base_size, "RGBA")
+        _render_tree_overlay_raster(values, visual)
+        sample = _create_disk_raster(temp_dir / "trees.sample.bin", base_size, "L")
+        _render_fitted_u8_sample_raster(values, sample)
+        del values
+        mips = _save_visual_raster_layer(
+            out,
+            visual,
+            "layers/trees",
+            tile_size=preview_tile_size,
+            visual_format=visual_format,
+            workers=encoder_workers,
+            force=force,
+            resampling=Image.Resampling.BILINEAR,
+            tile_batch_rows=tile_batch_rows,
+            write_full_images=write_full_images,
+        )
+        sample_file = "samples/trees_u8.png" if write_full_images else None
+        if sample_file is not None:
+            _save_disk_raster_image(out / sample_file, sample, "png", force=force)
+        sample_tiles = _save_sample_raster_tiles(
+            out,
+            sample,
+            "samples/trees_u8.png",
+            tile_size=preview_tile_size,
+            encoding="u8",
+            workers=encoder_workers,
+            force=force,
+            tile_batch_rows=tile_batch_rows,
+        )
+        _delete_disk_raster(visual)
+        _delete_disk_raster(sample)
+    return {
+        "name": "trees",
+        "label": "trees",
+        "kind": "overlay",
+        "file": mips[0].get("file"),
+        "mips": mips,
+        "sample_file": sample_file,
+        "sample_tiles": sample_tiles,
+    }
 
 
 def _render_fitted_u8_sample_raster(values: np.ndarray, raster: DiskRaster) -> None:
