@@ -59,6 +59,24 @@ public final class TreeBackfill {
     static final long BUDGET_NANOS_PLAYERS = Long.getLong("ukgeo.treeBackfillBudgetMsPlayers", 2L) * 1_000_000L;
     /** How long to wait for missing neighbours before planting with edge columns left out. */
     static final long NEIGHBOUR_WAIT_TICKS = Long.getLong("ukgeo.treeBackfillNeighbourWaitTicks", 100L);
+    /**
+     * Region-x range this server plants, as "min:max" (either side may be empty), for splitting the backfill
+     * across machines. Chunks outside it are never planted and count as not loaded, so no tree reaches into them.
+     */
+    static final String OWN_REGION_X = System.getProperty("ukgeo.treeBackfillOwnRegionX", ":");
+    static final int OWN_MIN_RX = bound(OWN_REGION_X, 0, Integer.MIN_VALUE);
+    static final int OWN_MAX_RX = bound(OWN_REGION_X, 1, Integer.MAX_VALUE);
+
+    private static int bound(String range, int side, int fallback) {
+        String[] parts = (range + " ").split(":", 2);
+        String v = parts.length > side ? parts[side].trim() : "";
+        return v.isEmpty() ? fallback : Integer.parseInt(v);
+    }
+
+    static boolean owned(int chunkX) {
+        int rx = chunkX >> 5;
+        return rx >= OWN_MIN_RX && rx <= OWN_MAX_RX;
+    }
 
     private static final ConcurrentLinkedQueue<Pending> incoming = new ConcurrentLinkedQueue<>();
     private static final Map<ResourceKey<net.minecraft.world.level.Level>, Map<Long, Pending>> pending = new HashMap<>();
@@ -84,7 +102,7 @@ public final class TreeBackfill {
         NeoForge.EVENT_BUS.addListener(TreeBackfill::onChunkLoad);
         NeoForge.EVENT_BUS.addListener(TreeBackfill::onServerTick);
         NeoForge.EVENT_BUS.addListener(TreeBackfill::onRegisterCommands);
-        LOGGER.info("UKGeo tree backfill add-on loaded: existing chunks get data trees as they load. Remove this jar when the backfill is done.");
+        LOGGER.info("UKGeo tree backfill add-on loaded (own region x {}): existing chunks get data trees as they load. Remove this jar when the backfill is done.", OWN_REGION_X);
     }
 
     public static void onChunkLoad(ChunkEvent.Load event) {
@@ -105,6 +123,10 @@ public final class TreeBackfill {
         MinecraftServer server = event.getServer();
         for (Pending p; (p = incoming.poll()) != null; ) {
             boolean alreadyDone = done.computeIfAbsent(p.level.dimension(), k -> new LongOpenHashSet()).contains(p.pos.toLong());
+            if (!owned(p.pos.x)) {
+                release(p.level, p.pos); // another machine plants this part of the world
+                continue;
+            }
             if (alreadyDone && p.plant && requested.containsKey(p.pos.toLong())) {
                 held.add(p.pos.toLong()); // planted earlier; keep it loaded as a neighbour for this area
                 releaseSettled(p.level, p.pos);
@@ -294,7 +316,7 @@ public final class TreeBackfill {
             for (int cx = Math.min(x1, x2); cx <= Math.max(x1, x2); cx++) {
                 ChunkPos pos = new ChunkPos(cx, cz);
                 // Chunks planted already are still loaded, as neighbours for the rest of the area.
-                if (requested.containsKey(pos.toLong()) || !existsOnDisk(regionDir, headers, cx, cz)) {
+                if (!owned(cx) || requested.containsKey(pos.toLong()) || !existsOnDisk(regionDir, headers, cx, cz)) {
                     continue;
                 }
                 requested.put(pos.toLong(), tick);
@@ -329,7 +351,7 @@ public final class TreeBackfill {
     private static boolean neighboursLoaded(ServerLevel level, ChunkPos pos) {
         for (int dz = -1; dz <= 1; dz++) {
             for (int dx = -1; dx <= 1; dx++) {
-                if ((dx != 0 || dz != 0) && level.getChunkSource().getChunkNow(pos.x + dx, pos.z + dz) == null) {
+                if ((dx != 0 || dz != 0) && !loaded(level, pos.x + dx, pos.z + dz)) {
                     return false;
                 }
             }
@@ -383,7 +405,7 @@ public final class TreeBackfill {
     }
 
     private static boolean loaded(ServerLevel level, int cx, int cz) {
-        return level.getChunkSource().getChunkNow(cx, cz) != null;
+        return owned(cx) && level.getChunkSource().getChunkNow(cx, cz) != null;
     }
 
     public static void onRegisterCommands(RegisterCommandsEvent event) {
@@ -391,8 +413,8 @@ public final class TreeBackfill {
         dispatcher.register(Commands.literal("treebackfill").requires(s -> s.hasPermission(2))
             .then(Commands.literal("status").executes(ctx -> {
                 ctx.getSource().sendSuccess(() -> Component.literal(String.format(
-                    "UKGeo tree backfill: pending=%d processed=%d planted=%d skippedInhabited=%d dropped=%d enabled=%s",
-                    requested.size() + incoming.size(), processed, planted, skippedInhabited, dropped, ENABLED)), false);
+                    "UKGeo tree backfill: pending=%d processed=%d planted=%d skippedInhabited=%d dropped=%d enabled=%s ownRegionX=%s",
+                    requested.size() + incoming.size(), processed, planted, skippedInhabited, dropped, ENABLED, OWN_REGION_X)), false);
                 return requested.size();
             }))
             .then(Commands.literal("debug").executes(ctx -> {

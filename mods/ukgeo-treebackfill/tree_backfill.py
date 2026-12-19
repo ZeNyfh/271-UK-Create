@@ -1,6 +1,4 @@
-"""DEPRECATED (temporary fix, replaced by DataTrees in the ukgeo mod; kept for reference).
-
-ONE-OFF: have the ukgeo-treebackfill add-on plant data trees in every chunk that exists.
+"""ONE-OFF: have the ukgeo-treebackfill add-on plant data trees in every chunk that exists.
 
 Run instead of nfqueue.py (stop that first). It covers all chunks found in the world's region files with
 35x35-chunk squares (1-chunk overlap, so square edges get planted with all neighbours loaded), nearest
@@ -14,8 +12,11 @@ import json, os, re, struct, sys, time
 import nfqueue as nq
 
 D = os.path.dirname(os.path.abspath(__file__))
-REGION = "/media/zenyfh/Fast1/uk-create-server/world/region"
-STATE = os.path.join(D, "tree_backfill-state.json")
+REGION = os.environ.get("TB_REGION", "/media/zenyfh/Fast1/uk-create-server/world/region")
+# Region-x range this machine plants ("min:max", either side empty), matching the add-on's
+# -Dukgeo.treeBackfillOwnRegionX; squares that miss it entirely are dropped from the queue.
+OWN_RX = os.environ.get("TB_OWN_RX", ":")
+STATE = os.environ.get("TB_STATE", os.path.join(D, "tree_backfill-state.json"))
 HOST = "127.0.0.1"
 STEP, R = 33, 17  # tile centres 33 apart, radius 17 -> 35x35 squares overlapping by one chunk
 OX, OZ = 13, 4    # same tile grid as nfqueue's tiles
@@ -49,6 +50,27 @@ def build_tiles():
     return {"queue": [list(t) for t in order], "current": None, "done": 0, "total": len(order), "chunks": len(chunks)}
 
 
+def own_bounds():
+    lo, hi = (OWN_RX + ":").split(":")[:2]
+    return (int(lo) if lo.strip() else -10**9, int(hi) if hi.strip() else 10**9)
+
+
+def keep_owned(st):
+    """Drop squares outside this machine's region-x range (once per range)."""
+    if st.get("own") == OWN_RX:
+        return st
+    lo, hi = own_bounds()
+    hits = lambda t: (t[0] - R) >> 5 <= hi and (t[0] + R) >> 5 >= lo
+    before = len(st["queue"])
+    st["queue"] = [t for t in st["queue"] if hits(t)]
+    if st.get("current") and not hits(st["current"]):
+        st["current"] = None
+    st["total"] = st["done"] + len(st["queue"]) + (1 if st.get("current") else 0)
+    st["own"] = OWN_RX
+    print(time.strftime("%H:%M:%S"), f"own region x {OWN_RX}: {len(st['queue'])} of {before} queued squares kept", flush=True)
+    return st
+
+
 def pending():
     r = nq.rcon(HOST, "treebackfill status")
     m = PENDING_RX.search(r)
@@ -59,7 +81,7 @@ def pending():
 
 
 def main():
-    st = json.load(open(STATE)) if os.path.exists(STATE) else build_tiles()
+    st = keep_owned(json.load(open(STATE)) if os.path.exists(STATE) else build_tiles())
     if st.get("current"):
         st["queue"].insert(0, st["current"]); st["current"] = None  # redo the square that was in flight
     paused = None

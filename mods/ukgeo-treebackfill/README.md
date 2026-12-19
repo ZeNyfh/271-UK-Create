@@ -51,6 +51,13 @@ These are the steps used for the one-off run, kept for reference.
    It covers every existing chunk in 35x35-chunk squares, nearest Nottingham first, and waits for each
    square to finish. Like `nfqueue.py` it pauses while anyone is online. It can be stopped and restarted;
    progress is kept in `tree_backfill-state.json`. `python3 tree_backfill.py --plan` shows the plan
-   without sending anything. The full map took about 11 hours.
+   without sending anything. The first full pass took about 11 hours.
+   **Split across two machines.** The second half of the run was shared with a second machine. Each
+   server gets `-Dukgeo.treeBackfillOwnRegionX=MIN:MAX` (a region-x range; either side may be empty) and
+   its driver the same range as `TB_OWN_RX` (plus `TB_REGION` and `TB_STATE` for its world and state
+   file). A server never plants a chunk outside its range and treats such chunks as not loaded, so no
+   tree crosses the split. The second machine works on a copy of its region files. Afterwards they are
+   merged back chunk by chunk: a chunk that changed on the main server since the copy was taken is
+   kept. Then the strip along the split is planted on the main server with no range set.
 5. When the log says `backfill complete`: stop the server, remove the jar from `mods/` and the script
    and its state file from `pregen/`, start the server and `nfqueue.py` again.
