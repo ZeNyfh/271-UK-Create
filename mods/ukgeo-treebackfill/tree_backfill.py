@@ -84,7 +84,12 @@ def main():
             st["done"] += 1; st["current"] = None
         if st["queue"]:
             cx, cz = st["queue"].pop(0)
-            r = nq.rcon(HOST, f"treebackfill area {cx-R} {cz-R} {cx+R} {cz+R}")
+            try:
+                r = nq.rcon(HOST, f"treebackfill area {cx-R} {cz-R} {cx+R} {cz+R}")
+            except OSError as e:
+                # Slow or lost reply: try the square again (asking twice is harmless).
+                print(time.strftime("%H:%M:%S"), f"area {cx} {cz} not confirmed ({e.__class__.__name__}), retrying", flush=True)
+                st["queue"].insert(0, [cx, cz]); time.sleep(5); continue
             st["current"] = [cx, cz]
             print(time.strftime("%H:%M:%S"), f"[{st['done'] + 1}/{st['total']}]", cx, cz, "->", r.strip()[:80], flush=True)
         json.dump(st, open(STATE + ".tmp", "w")); os.replace(STATE + ".tmp", STATE)

@@ -43,8 +43,10 @@ These are the steps used for the one-off run, kept for reference.
    RCON and player-check functions; RCON password in `pregen/.rconpw`), and run it:
 
    ```bash
-   setsid python3 tree_backfill.py >> tree_backfill.log 2>&1 < /dev/null &
+   setsid ./tree_backfill_supervise.sh < /dev/null > /dev/null 2>&1 &
    ```
+
+   The supervisor restarts `tree_backfill.py` 15 s after any crash, until it logs `backfill complete`.
 
    It covers every existing chunk in 35x35-chunk squares, nearest Nottingham first, and waits for each
    square to finish. Like `nfqueue.py` it pauses while anyone is online. It can be stopped and restarted;
