@@ -46,9 +46,11 @@ import net.minecraft.world.level.material.Fluids;
  *       light scatter where the layer has none;</li>
  *   <li>in mature conifer forest: about one tree in six is a giant spruce or giant pine, giant pine being
  *       more common north of the Highland line;</li>
- *   <li>in broadleaf and mixed woods (not hedgerows or scrub): about one tree in thirty is cherry.</li>
  * </ul>
  * Only the species changes for an existing tree position, so untouched woods keep their old trees.
+ * <p>Cherry blossom trees grow only at real cherry places ({@code trees/cherries.json}: Sakura Cherry Tree
+ * Project plantings, OpenStreetMap ornamental cherries and well-known blossom gardens), each spot planting
+ * its own fixed number of cherries ({@link CherrySpots}).
  */
 public final class DataTrees {
     public static final boolean ENABLED = !Boolean.getBoolean("ukgeo.disableDataTrees");
@@ -68,9 +70,6 @@ public final class DataTrees {
     private static final ResourceKey<Biome> FRESHWATER_BIOME = ResourceKey.create(
         Registries.BIOME, ResourceLocation.fromNamespaceAndPath(UkGeoMod.MOD_ID, "freshwater"));
 
-    static final double CHERRY_SHARE = doubleProperty("ukgeo.dataTreesCherryShare", 1.0 / 30.0);
-    /** Cherry only in real woods: hedgerows (0.22) and scrub (0.3) are also broadleaf in the layer. */
-    static final double CHERRY_MIN_DENSITY = doubleProperty("ukgeo.dataTreesCherryMinDensity", 0.5);
     static final double GIANT_CONIFER_SHARE = doubleProperty("ukgeo.dataTreesGiantConiferShare", 1.0 / 6.0);
     /** Conifer cells at least this dense count as mature forest (NFI "Conifer" is 0.95, young trees 0.55). */
     static final double MATURE_CONIFER_DENSITY = doubleProperty("ukgeo.dataTreesMatureConiferDensity", 0.75);
@@ -97,6 +96,7 @@ public final class DataTrees {
     static final int MAX_ROOTING_WATER = 2;
 
     private static volatile YewGroves yews;
+    private static volatile CherrySpots cherries;
     private static volatile int highlandZ = Integer.MIN_VALUE;
     private static final AtomicBoolean PALE_OAK_MISSING_LOGGED = new AtomicBoolean();
 
@@ -123,6 +123,7 @@ public final class DataTrees {
                         UkGeoMod.LOGGER.info("UKGeo data trees off: no trees layer in {}", manifest.root);
                     }
                     yews = opened == null ? null : YewGroves.load(manifest.root.resolve("trees").resolve("yews.json"));
+                    cherries = opened == null ? null : CherrySpots.load(manifest.root.resolve("trees").resolve("cherries.json"));
                     highlandZ = highlandZ(manifest);
                     layer = opened;
                     active = opened != null;
@@ -204,10 +205,6 @@ public final class DataTrees {
         if (type == CONIFER && density >= MATURE_CONIFER_DENSITY && s < GIANT_CONIFER_SHARE) {
             double pineShare = z < northZ ? HIGHLAND_GIANT_PINE_SHARE : LOWLAND_GIANT_PINE_SHARE;
             return s / GIANT_CONIFER_SHARE < pineShare ? TreeFeatures.MEGA_PINE : TreeFeatures.MEGA_SPRUCE;
-        }
-        if ((type == BROADLEAF || type == MIXED) && density >= CHERRY_MIN_DENSITY && s < CHERRY_SHARE
-            && (base == TreeFeatures.OAK || base == TreeFeatures.BIRCH || base == TreeFeatures.FANCY_OAK)) {
-            return TreeFeatures.CHERRY;
         }
         return base;
     }
@@ -355,6 +352,99 @@ public final class DataTrees {
                 } catch (RuntimeException ex) {
                     UkGeoMod.LOGGER.debug("UKGeo data tree failed at {}: {}", ground, ex.toString());
                 }
+            }
+        }
+        CherrySpots spots = cherries;
+        if (spots != null) {
+            for (int[] xz : spots.treesIn(pos.getMinBlockX(), pos.getMinBlockZ())) {
+                BlockPos ground = cherryGround(level, chunk, xz[0], xz[1]);
+                if (ground == null) {
+                    continue;
+                }
+                try {
+                    place(level, generator, TreeFeatures.CHERRY, ground);
+                } catch (RuntimeException ex) {
+                    UkGeoMod.LOGGER.debug("UKGeo cherry tree failed at {}: {}", ground, ex.toString());
+                }
+            }
+        }
+    }
+
+    /** Ground for a cherry at or near (x, z), searching outward up to 2 blocks inside the same chunk. */
+    private static BlockPos cherryGround(WorldGenLevel level, ChunkAccess chunk, int x, int z) {
+        for (int r = 0; r <= 2; r++) {
+            for (int dz = -r; dz <= r; dz++) {
+                for (int dx = -r; dx <= r; dx++) {
+                    if (Math.max(Math.abs(dx), Math.abs(dz)) != r || ((x + dx) >> 4) != (x >> 4) || ((z + dz) >> 4) != (z >> 4)) {
+                        continue;
+                    }
+                    BlockPos ground = groundAt(level, chunk, Heightmap.Types.WORLD_SURFACE_WG, x + dx, z + dz);
+                    if (ground != null) {
+                        return ground;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Cherry blossom spots: each {@code [x, z, radius, trees]} plants {@code trees} cherries spread over a disc of
+     * {@code radius} blocks (a sunflower spiral, so they keep apart), at the same spots whichever chunk asks.
+     */
+    static final class CherrySpots {
+        static final int CELL = 64;
+        static final long CHERRY_SALT = SALT ^ 0x4348455252L; // "CHERR"
+        private static final double GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+        private final Map<Long, List<int[]>> cells = new HashMap<>();
+        final int spots;
+        final int trees;
+
+        CherrySpots(List<int[]> points) {
+            int total = 0;
+            for (int[] p : points) {
+                int radius = Math.max(1, Math.min(CELL, p[2]));
+                for (int k = 0; k < p[3]; k++) {
+                    double turn = unitHash(p[0], p[1], CHERRY_SALT) * 2 * Math.PI;
+                    double dist = p[3] == 1 ? 0 : radius * 0.85 * Math.sqrt((k + 0.5) / p[3]);
+                    int tx = p[0] + (int) Math.round(dist * Math.cos(turn + k * GOLDEN_ANGLE));
+                    int tz = p[1] + (int) Math.round(dist * Math.sin(turn + k * GOLDEN_ANGLE));
+                    cells.computeIfAbsent(key(tx >> 4, tz >> 4), c -> new ArrayList<>()).add(new int[] {tx, tz});
+                    total++;
+                }
+            }
+            this.spots = points.size();
+            this.trees = total;
+        }
+
+        private static long key(int cx, int cz) {
+            return ((long) cx << 32) ^ (cz & 0xFFFFFFFFL);
+        }
+
+        /** Cherry trunk positions in the chunk whose minimum corner is (minX, minZ). */
+        List<int[]> treesIn(int minX, int minZ) {
+            return cells.getOrDefault(key(minX >> 4, minZ >> 4), List.of());
+        }
+
+        /** Reads {@code cherries.json} ({@code points: [[x, z, radius, trees], ...]}); null when absent or unreadable. */
+        static CherrySpots load(Path file) {
+            if (!Files.isRegularFile(file)) {
+                UkGeoMod.LOGGER.info("UKGeo data trees: no cherry blossom file at {}, so no cherry trees", file);
+                return null;
+            }
+            try (Reader reader = Files.newBufferedReader(file)) {
+                JsonArray array = JsonParser.parseReader(reader).getAsJsonObject().getAsJsonArray("points");
+                List<int[]> points = new ArrayList<>(array.size());
+                for (JsonElement e : array) {
+                    JsonArray p = e.getAsJsonArray();
+                    points.add(new int[] {p.get(0).getAsInt(), p.get(1).getAsInt(), p.get(2).getAsInt(), p.get(3).getAsInt()});
+                }
+                CherrySpots spots = new CherrySpots(points);
+                UkGeoMod.LOGGER.info("UKGeo data trees: {} cherry blossom trees at {} spots (Sakura Cherry Tree Project, OpenStreetMap)", spots.trees, spots.spots);
+                return spots;
+            } catch (IOException | RuntimeException ex) {
+                UkGeoMod.LOGGER.warn("UKGeo data trees: could not read cherry blossom spots {}: {}", file, ex.toString());
+                return null;
             }
         }
     }

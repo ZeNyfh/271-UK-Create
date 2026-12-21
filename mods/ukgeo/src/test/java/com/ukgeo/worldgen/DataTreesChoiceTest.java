@@ -62,14 +62,31 @@ class DataTreesChoiceTest {
     }
 
     @Test
-    void cherryIsScatteredInWoodsButNotParkland() {
-        for (int type : List.of(DataTrees.BROADLEAF, DataTrees.MIXED)) {
-            double cherry = share(tally(type, 0.9, 0.0, false, SOUTH), TreeFeatures.CHERRY);
-            assertTrue(cherry > DataTrees.CHERRY_SHARE * 0.6 && cherry <= DataTrees.CHERRY_SHARE * 1.1, "cherry share " + cherry);
+    void layerTreesAreNeverCherry() {
+        for (int type : List.of(DataTrees.BROADLEAF, DataTrees.MIXED, DataTrees.PARKLAND, DataTrees.CONIFER)) {
+            assertEquals(0.0, share(tally(type, 0.9, 0.0, false, SOUTH), TreeFeatures.CHERRY));
         }
-        assertEquals(0.0, share(tally(DataTrees.PARKLAND, 0.9, 0.0, false, SOUTH), TreeFeatures.CHERRY));
-        assertEquals(0.0, share(tally(DataTrees.BROADLEAF, 0.22, 0.0, false, SOUTH), TreeFeatures.CHERRY)); // hedgerow
-        assertEquals(0.0, share(tally(DataTrees.CONIFER, 0.9, 0.0, false, SOUTH), TreeFeatures.CHERRY));
+    }
+
+    @Test
+    void cherrySpotsPlantTheirTreesInsideTheirDisc() {
+        var spots = new DataTrees.CherrySpots(List.of(new int[] {1000, -2000, 14, 16}, new int[] {-37, 5, 4, 1}));
+        assertEquals(17, spots.trees);
+        int found = 0;
+        java.util.Set<Long> seen = new java.util.HashSet<>();
+        for (int cx = -80; cx <= 80; cx++) {
+            for (int cz = -140; cz <= 10; cz++) {
+                for (int[] xz : spots.treesIn(cx * 16, cz * 16)) {
+                    assertEquals(cx, xz[0] >> 4); assertEquals(cz, xz[1] >> 4);
+                    boolean big = Math.hypot(xz[0] - 1000, xz[1] + 2000) <= 14, small = xz[0] == -37 && xz[1] == 5;
+                    assertTrue(big || small, "cherry outside its spot at " + xz[0] + "," + xz[1]);
+                    seen.add(((long) xz[0] << 32) ^ (xz[1] & 0xFFFFFFFFL));
+                    found++;
+                }
+            }
+        }
+        assertEquals(17, found);
+        assertEquals(17, seen.size()); // no two cherries on one column
     }
 
     @Test

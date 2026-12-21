@@ -16,6 +16,7 @@ from __future__ import annotations
 import math
 import multiprocessing as mp
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -339,3 +340,126 @@ def make_yew_points(root: Path, ati: Path) -> dict[str, Any]:
     out.write_text(json.dumps({"attribution": ATI_ATTRIBUTION, "citation": data.get("citation", "Ancient Tree Inventory, Woodland Trust"),
                                "format": "[x, z, ancient(1) or veteran(0)] in Minecraft blocks", "points": points}))
     return {"yews": len(points), "ancient": sum(p[2] for p in points), "skipped": len(data["features"]) - len(points)}
+
+
+# --- Cherry blossom spots -------------------------------------------------------------------------------------
+# Pink (and white) Japanese flowering cherries grow only where they grow for real: Sakura Cherry Tree Project
+# plantings, OpenStreetMap trees tagged as ornamental cherries, and a few well-known blossom gardens.
+
+#: Well-known UK cherry blossom places: (name, lat, lon, real cherry trees, roughly).
+CHERRY_LANDMARKS: list[tuple[str, float, float, int]] = [
+    ("Keele University (National Collection of Flowering Cherries)", 53.0030, -2.2720, 300),
+    ("Alnwick Garden cherry orchard", 55.4143, -1.7008, 330),
+    ("Batsford Arboretum (Japanese village cherries)", 52.0005, -1.7275, 100),
+    ("Kew Gardens Cherry Walk", 51.4787, -0.2956, 150),
+    ("Greenwich Park cherry orchard", 51.4769, -0.0015, 80),
+    ("Regent's Park", 51.5313, -0.1570, 60),
+    ("Battersea Park", 51.4791, -0.1569, 50),
+    ("The Meadows, Edinburgh", 55.9412, -3.1915, 150),
+    ("Royal Botanic Garden Edinburgh", 55.9653, -3.2090, 60),
+    ("Bute Park, Cardiff", 51.4874, -3.1873, 50),
+    ("Alexandra Gardens, Cathays Park, Cardiff", 51.4865, -3.1802, 30),
+    ("Wakehurst", 51.0687, -0.0886, 60),
+    ("Westonbirt Arboretum", 51.6050, -2.2200, 60),
+    ("RHS Garden Wisley", 51.3150, -0.4740, 60),
+    ("Sizergh Castle", 54.2837, -2.7690, 30),
+    ("Kelvingrove Park, Glasgow", 55.8687, -4.2850, 40),
+    ("Birmingham Botanical Gardens", 52.4660, -1.9290, 30),
+    ("Tatton Park Japanese Garden", 53.3290, -2.3830, 20),
+]
+#: Real trees a Sakura Cherry Tree Project site stands for, by its map category.
+SAKURA_SITE_TREES = {"schools": 3, "parks": 12, "pay-to-enter": 15, "no-entry": 6}
+SAKURA_SITE_TREES_DEFAULT = 6
+#: Ornamental (blossom) cherries in OSM species/taxon tags; wild cherry, bird cherry, plums and laurels are left out.
+ORNAMENTAL_CHERRY = re.compile(
+    r"serrulat|yedoensis|sargentii|subhirtella|pseudocerasus|incisa|sakura|kanzan|kwanzan|tai ?-?haku|amanogawa|accolade"
+    r"|shirotae|okame|umineko|shimidsu|ukon|pink perfection|flowering cherry|japanese cherry|cherry blossom|avium.?plena",
+    re.I)
+CHERRY_CLUSTER_BLOCKS = 12   # sites closer than this merge into one spot
+CHERRY_REAL_TREES_PER_TREE = 20  # 1 block is 13 m, so one Minecraft cherry stands for a small group of real ones
+CHERRY_MAX_TREES = 20
+CHERRY_BLOCKS_PER_TREE = 36  # canopy room per Minecraft cherry, so the spot radius grows with its tree count
+
+
+def osm_ornamental_cherries(sources: list[Path]) -> list[tuple[float, float, int]]:
+    """(easting, northing, 1) for OSM trees tagged as ornamental cherries, from .osm.pbf files or a cached JSON."""
+    import json
+    import pyogrio
+
+    out: list[tuple[float, float, int]] = []
+    for src in sources:
+        if src.suffix == ".json":  # [{"e", "n", "tags", "layer"}], as written by an earlier run
+            rows = [(r["e"], r["n"], r.get("tags") or "") for r in json.loads(src.read_text()) if r.get("layer") == "points"]
+        else:
+            df = pyogrio.read_dataframe(src, layer="points", columns=["other_tags"],
+                                        where="other_tags LIKE '%prunus%' OR other_tags LIKE '%cherry%' OR other_tags LIKE '%sakura%'").to_crs(27700)
+            rows = [(g.x, g.y, t or "") for g, t in zip(df.geometry, df["other_tags"])]
+        for e, n, t in rows:
+            tags = dict(re.findall(r'"([^"]+)"=>"([^"]*)"', t))
+            if tags.get("natural") != "tree" and "natural" in tags:
+                continue
+            what = " ".join(tags.get(k, "") for k in ("species", "taxon", "taxon:cultivar", "species:en", "genus:en", "name", "description"))
+            if ORNAMENTAL_CHERRY.search(what):
+                out.append((float(e), float(n), 1))
+    return out
+
+
+def make_cherry_spots(root: Path, sakura: Path | None, osm: list[Path]) -> dict[str, Any]:
+    """Write trees/cherries.json: cherry blossom spots as [x, z, radius, trees] Minecraft block points."""
+    import json
+    import pyproj
+
+    manifest = read_manifest(root / "manifest.json")
+    to_bng = pyproj.Transformer.from_crs(4326, 27700, always_xy=True)
+    pts: list[tuple[float, float, int]] = []
+    counts = {"landmarks": 0, "sakura_sites": 0, "osm_trees": 0}
+    for _, lat, lon, n in CHERRY_LANDMARKS:
+        e, nn = to_bng.transform(lon, lat); pts.append((e, nn, n)); counts["landmarks"] += 1
+    if sakura is not None:
+        for s in json.loads(Path(sakura).read_text()):
+            try:
+                lat, lon = float(s["lat"]), float(s["lng"])
+            except (KeyError, ValueError):
+                continue
+            if (lat, lon) == (55.378051, -3.435973):  # the map's default centre: a site with no real location
+                continue
+            cat = (s.get("categoryMarkerUrl") or "").rsplit("/", 1)[-1].removesuffix(".png")
+            e, nn = to_bng.transform(lon, lat)
+            pts.append((e, nn, SAKURA_SITE_TREES.get(cat, SAKURA_SITE_TREES_DEFAULT))); counts["sakura_sites"] += 1
+    osm_pts = osm_ornamental_cherries(osm)
+    pts += osm_pts; counts["osm_trees"] = len(osm_pts)
+
+    e = np.array([p[0] for p in pts]); nn = np.array([p[1] for p in pts]); real = np.array([p[2] for p in pts])
+    bx, bz = bng_to_block(manifest["georeferencing"], manifest["world"], e, nn)
+    w = manifest["world"]
+    inside = (bx >= w["minecraft_min_x"]) & (bx <= w["minecraft_max_x"]) & (bz >= w["minecraft_min_z"]) & (bz <= w["minecraft_max_z"])
+    # Merge sites that fall within a few blocks of each other (a park's OSM trees and its Sakura site, say).
+    spots: list[list[float]] = []  # [x*n, z*n, n]
+    grid: dict[tuple[int, int], list[int]] = {}
+    c = CHERRY_CLUSTER_BLOCKS
+    for x, z, n in sorted(zip(bx[inside], bz[inside], real[inside]), key=lambda t: -t[2]):
+        best = None
+        for gx in range(x // c - 1, x // c + 2):
+            for gz in range(z // c - 1, z // c + 2):
+                for i in grid.get((gx, gz), ()):
+                    sx, sz = spots[i][0] / spots[i][2], spots[i][1] / spots[i][2]
+                    if (sx - x) ** 2 + (sz - z) ** 2 <= c * c:
+                        best = i
+        if best is None:
+            spots.append([float(x * n), float(z * n), float(n)])
+            grid.setdefault((x // c, z // c), []).append(len(spots) - 1)
+        else:
+            spots[best][0] += x * n; spots[best][1] += z * n; spots[best][2] += n
+    points = []
+    for sx, sz, n in spots:
+        trees = int(min(CHERRY_MAX_TREES, max(1, round(n / CHERRY_REAL_TREES_PER_TREE))))
+        radius = int(max(4, math.ceil(math.sqrt(trees * CHERRY_BLOCKS_PER_TREE / math.pi))))
+        points.append([int(round(sx / n)), int(round(sz / n)), radius, trees])
+    out = root / "trees" / "cherries.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps({
+        "attribution": "Sakura Cherry Tree Project (japanuksakura.org); © OpenStreetMap contributors (ODbL)",
+        "format": "[x, z, radius, trees] in Minecraft blocks: a cherry blossom spot and about how many cherries it holds",
+        "points": points}))
+    return {**counts, "outside_map": int((~inside).sum()), "spots": len(points), "trees": sum(p[3] for p in points),
+            "max_radius": max(p[2] for p in points)}
