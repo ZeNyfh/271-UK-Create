@@ -300,7 +300,7 @@ public final class UkGeoVegetationBiomeSource extends BiomeSource {
         if (isHighMountainSourceHeight(sourceHeightDecimetres)) {
             return mountains;
         }
-        int biomeClass = smoothedBiomeClass(data, blockX, blockZ, true);
+        int biomeClass = refineWetlandEdge(data, blockX, blockZ, smoothedBiomeClass(data, blockX, blockZ, true));
         if (haveBng && VanillaBackportBiomeRegions.shouldExpandForest(easting, northing, biomeClass, 0L)) {
             biomeClass = VanillaBackportBiomeRegions.expandedWoodlandClass(easting, northing);
         }
@@ -439,7 +439,7 @@ public final class UkGeoVegetationBiomeSource extends BiomeSource {
             return mountains;
         }
         long smoothStart = detailed ? System.nanoTime() : 0L;
-        int biomeClass = smoothedBiomeClass(data, blockX, blockZ, false);
+        int biomeClass = refineWetlandEdge(data, blockX, blockZ, smoothedBiomeClass(data, blockX, blockZ, false));
         if (detailed) {
             metrics.smoothedClassNanos.add(Math.max(0L, System.nanoTime() - smoothStart));
             metrics.surfaceClassCalls.increment();
@@ -517,6 +517,14 @@ public final class UkGeoVegetationBiomeSource extends BiomeSource {
             case DAPPLED_FOREST -> dappledForest;
             case NONE -> null;
         };
+    }
+
+    /** Wetland borders: smooth the 32-block region steps instead of keeping a staircase. */
+    private static int refineWetlandEdge(RuntimeData data, int blockX, int blockZ, int biomeClass) {
+        if (!WetlandEdgeRefiner.ENABLED || data.biomeRegionLayer == null) {
+            return biomeClass;
+        }
+        return WetlandEdgeRefiner.refine(biomeClass, blockX, blockZ, (x, z) -> data.biomeRegionLayer.sampleOrDefault(x, z, -1));
     }
 
     private int smoothedBiomeClass(RuntimeData data, int blockX, int blockZ, boolean legacyVote) {

@@ -106,6 +106,10 @@ OS Terrain 50 puts drained land such as the Fens and the Broads at 0 to about -3
 
 JVM flags: `-Dukgeo.fenland=false` restores the old sea behaviour, `-Dukgeo.fenlandOpenSeaClearance=<blocks>` sets the coast clearance, `-Dukgeo.fenlandTussockShare=<0..1>` sets the share of dry tussocks (default 0.35). This is runtime-only; already generated fen chunks keep the old deep water until they are deleted and regenerated. `FenlandTest` covers the depth limit, tussocks, the coastal clearance and window/dataset agreement.
 
+### Wetland biome edges
+
+Biome classes come from the 32-block `biome_regions` layer, so a wetland border such as the Lincolnshire coastal marsh against arable showed as a regular 32-block staircase. `WetlandEdgeRefiner` changes only columns within reach of a wetland/dry-land region border: it warps the lookup point with smooth noise (up to about 38 blocks) and keeps wetland where the cone-weighted wetland share of land region samples within 24 blocks is at least half. Each wetland area keeps its outline, and its edge becomes a natural curve. Water samples are left out, so coasts and lakes stay where the height data puts them. Other class borders are unchanged. `-Dukgeo.wetlandEdgeSmooth=false` turns it off. This is runtime-only; generated chunks keep their old biomes until they are regenerated. `WetlandEdgeRefinerTest` covers the staircase, unchanged interiors and coast edges.
+
 ### River regression checks and previews
 
 From the repository root, with JDK 21 (the system default may be newer):
