@@ -22,6 +22,7 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
@@ -40,8 +41,9 @@ import net.minecraft.world.level.material.Fluids;
  *   <li>around old yews from the Woodland Trust Ancient Tree Inventory ({@code trees/yews.json}): dark oak,
  *       pale oak (from the VanillaBackport mod; dark oak when it is missing) and acacia, with a light grove
  *       density even where the layer has no trees;</li>
- *   <li>in fens and wetlands (wetland biome, shallow fen water at sea level, or other land within
- *       {@link #WETLAND_MAX_ABOVE_SEA} blocks of sea level): swamp oak and mangrove;</li>
+ *   <li>in fens and wetlands (wetland biome, shallow fen water and tussocks at or below sea level, or
+ *       other land within {@link #WETLAND_MAX_ABOVE_SEA} blocks of sea level): swamp oak and mangrove, with a
+ *       light scatter where the layer has none;</li>
  *   <li>in mature conifer forest: about one tree in six is a giant spruce or giant pine, giant pine being
  *       more common north of the Highland line;</li>
  *   <li>in broadleaf and mixed woods (not hedgerows or scrub): about one tree in thirty is cherry.</li>
@@ -233,11 +235,16 @@ public final class DataTrees {
                 return null;
             }
             pos.move(0, -1, 0);
-            if (level.getBlockState(pos).is(BlockTags.DIRT)) {
+            if (rootable(level.getBlockState(pos))) {
                 return waterBiome(level, pos) ? null : pos.immutable();
             }
         }
         return null;
+    }
+
+    /** Pool floors a marsh tree can root in: the trunk placer turns the block under the trunk into dirt. */
+    private static boolean rootable(BlockState state) {
+        return state.is(BlockTags.DIRT) || state.is(BlockTags.SAND) || state.is(Blocks.GRAVEL) || state.is(Blocks.CLAY);
     }
 
     /** Sea, estuary and lake biomes: no trees in their shallows, only in fen and marsh water. */
@@ -309,10 +316,15 @@ public final class DataTrees {
                 BlockPos fenFloor = null;
                 boolean wetBiome = false;
                 if (yew == 0 && density < WETLAND_MIN_DENSITY) {
-                    // Marshes have few mapped trees: give wetland biome and fen water a light scatter.
-                    fenFloor = fenFloorAt(level, chunk, x, z, seaLevel);
+                    // Marshes have few mapped trees: give wetland biome, fen water and fen tussocks at or
+                    // below sea level a light scatter.
                     int top = chunk.getHeight(Heightmap.Types.WORLD_SURFACE_WG, lx, lz);
-                    wetBiome = fenFloor != null || wetlandBiome(level, new BlockPos(x, top, z));
+                    BlockPos topPos = new BlockPos(x, top, z);
+                    if (top <= seaLevel) { // fen water and tussocks top out at sea level
+                        fenFloor = fenFloorAt(level, chunk, x, z, seaLevel);
+                        wetBiome = fenFloor != null || !waterBiome(level, topPos);
+                    }
+                    wetBiome = wetBiome || wetlandBiome(level, topPos);
                     if (wetBiome) {
                         density = WETLAND_MIN_DENSITY;
                     }
