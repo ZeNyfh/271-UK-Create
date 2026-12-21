@@ -41,7 +41,7 @@ import net.minecraft.world.level.material.Fluids;
  *   <li>around old yews from the Woodland Trust Ancient Tree Inventory ({@code trees/yews.json}): dark oak,
  *       pale oak (from the VanillaBackport mod; dark oak when it is missing) and acacia, with a light grove
  *       density even where the layer has no trees;</li>
- *   <li>in fens and wetlands (wetland biome, shallow fen water and tussocks at or below sea level, or
+ *   <li>in fens and lowland wetlands (wetland biome up to about 10 m, shallow fen water and tussocks at or below sea level, or
  *       other land within {@link #WETLAND_MAX_ABOVE_SEA} blocks of sea level): swamp oak and mangrove, with a
  *       light scatter where the layer has none;</li>
  *   <li>in mature conifer forest: about one tree in six is a giant spruce or giant pine, giant pine being
@@ -86,7 +86,12 @@ public final class DataTrees {
     static final double WETLAND_SWAMP_OAK_SHARE = 0.6; // the rest is mangrove
     /** Dry ground this many blocks or less above sea level counts as fen or marsh. */
     static final int WETLAND_MAX_ABOVE_SEA = Integer.getInteger("ukgeo.dataTreesWetlandMaxAboveSea", 1);
-    /** Wetland biome and fen water get at least this density, so marshes have scattered swamp trees. */
+    /**
+     * Wetland biome counts only this many blocks above sea level (3 is about 10 m): the land cover's wetland
+     * class also covers upland peat bog, where swamp trees and mangroves would look wrong.
+     */
+    static final int WETLAND_BIOME_MAX_ABOVE_SEA = Integer.getInteger("ukgeo.dataTreesWetlandBiomeMaxAboveSea", 3);
+    /** Lowland wetland and fen water get at least this density, so marshes have scattered swamp trees. */
     static final double WETLAND_MIN_DENSITY = doubleProperty("ukgeo.dataTreesWetlandMinDensity", 0.08);
     /** Deepest standing water (blocks) a swamp tree or mangrove may root in. */
     static final int MAX_ROOTING_WATER = 2;
@@ -252,8 +257,8 @@ public final class DataTrees {
         return level.getBiome(pos).is(COASTAL_OCEAN_BIOME) || level.getBiome(pos).is(FRESHWATER_BIOME);
     }
 
-    private static boolean wetlandBiome(WorldGenLevel level, BlockPos pos) {
-        return level.getBiome(pos).is(WETLAND_BIOME);
+    private static boolean lowlandWetland(WorldGenLevel level, BlockPos pos, int seaLevel) {
+        return pos.getY() <= seaLevel + WETLAND_BIOME_MAX_ABOVE_SEA && level.getBiome(pos).is(WETLAND_BIOME);
     }
 
     /**
@@ -324,7 +329,7 @@ public final class DataTrees {
                         fenFloor = fenFloorAt(level, chunk, x, z, seaLevel);
                         wetBiome = fenFloor != null || !waterBiome(level, topPos);
                     }
-                    wetBiome = wetBiome || wetlandBiome(level, topPos);
+                    wetBiome = wetBiome || lowlandWetland(level, topPos, seaLevel);
                     if (wetBiome) {
                         density = WETLAND_MIN_DENSITY;
                     }
@@ -341,7 +346,7 @@ public final class DataTrees {
                     }
                     wet = true;
                 } else {
-                    wet = wetBiome || wetlandBiome(level, ground)
+                    wet = wetBiome || lowlandWetland(level, ground, seaLevel)
                         || (type != PARKLAND && ground.getY() <= seaLevel + WETLAND_MAX_ABOVE_SEA);
                 }
                 ResourceKey<ConfiguredFeature<?, ?>> key = choose(type, density, yew, wet, x, z, northZ);
