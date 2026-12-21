@@ -40,6 +40,7 @@ from .surface import make_surface_geology_tiles as make_surface_geology_tiles_im
 from .ni_height import add_osni_height_tiles as add_osni_height_tiles_impl
 from .vegetation import make_vegetation_tiles as make_vegetation_tiles_impl
 from .trees import make_tree_tiles as make_tree_tiles_impl
+from .trees import make_yew_points as make_yew_points_impl
 from .tiles import HEIGHT_NODATA, pack_manifest_regions, read_layer_tile, river_u8_layer
 from .validate import tile_summary, validate_tiles
 
@@ -449,6 +450,15 @@ def make_tree_tiles(
 ) -> None:
     """Write the trees layer (density + tree type per vegetation cell) and add it to the manifest."""
     console.print(make_tree_tiles_impl(root, nfi, list(osm), jobs=jobs))
+
+
+@app.command("make-yew-points")
+def make_yew_points(
+    root: Path = typer.Option(..., "--root", help="Dataset folder with manifest.json (e.g. uk_world_data_gb)."),
+    ati: Path = typer.Option(..., "--ati", help="Woodland Trust Ancient Tree Inventory yews as GeoJSON (non-commercial licence; keep out of git)."),
+) -> None:
+    """Write trees/yews.json, the old yew points the mod grows dark oak, pale oak and acacia around."""
+    console.print(make_yew_points_impl(root, ati))
 
 
 @app.command("make-clc-wms-vegetation-tiles")

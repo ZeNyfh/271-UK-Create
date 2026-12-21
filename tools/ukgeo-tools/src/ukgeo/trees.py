@@ -296,3 +296,46 @@ def make_tree_tiles(root: Path, nfi: Path | None, osm: list[Path], *, jobs: int 
     }
     write_manifest(root / "manifest.json", manifest)
     return {"tiles": len(tasks), "tiles_with_trees": written}
+
+
+# Old yews from the Woodland Trust Ancient Tree Inventory. The ATI licence is non-commercial only and bars
+# public internet mapping without permission, so the input and the yews.json written from it stay out of git
+# (data/trees/ and uk_world_data_gb/ are both ignored) and the file carries the required acknowledgement.
+ATI_ATTRIBUTION = "Data reproduced with the permission of The Woodland Trust."
+ATI_GONE = {"Dead", "Felled", "Collapsed"}
+
+
+def bng_to_block(geo: dict, world: dict, easting: np.ndarray, northing: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Minecraft block x/z of BNG points, the inverse of the map transform in vegetation._window_transform."""
+    min_e, max_e = float(geo["bng_min_easting"]), float(geo["bng_max_easting"])
+    min_n, max_n = float(geo["bng_min_northing"]), float(geo["bng_max_northing"])
+    dx = (easting - min_e) / (max_e - min_e) * int(world["width"])
+    dz = (max_n - northing) / (max_n - min_n) * int(world["depth"])
+    return (np.floor(dx).astype(int) + int(world["minecraft_min_x"]), np.floor(dz).astype(int) + int(world["minecraft_min_z"]))
+
+
+def make_yew_points(root: Path, ati: Path) -> dict[str, Any]:
+    """Write trees/yews.json: living ancient and veteran yews as [x, z, ancient] Minecraft block points."""
+    import json
+    import pyproj
+
+    manifest = read_manifest(root / "manifest.json")
+    data = json.loads(Path(ati).read_text())
+    lon, lat, ancient = [], [], []
+    for f in data["features"]:
+        p = f["properties"]
+        status = p.get("VeteranStatus") or ""
+        if status.startswith("Lost") or p.get("LivingStatus") in ATI_GONE or not f.get("geometry"):
+            continue
+        x, y = f["geometry"]["coordinates"][:2]
+        lon.append(x); lat.append(y); ancient.append(1 if status == "Ancient tree" else 0)
+    e, n = pyproj.Transformer.from_crs(4326, 27700, always_xy=True).transform(np.asarray(lon), np.asarray(lat))
+    bx, bz = bng_to_block(manifest["georeferencing"], manifest["world"], np.asarray(e), np.asarray(n))
+    w = manifest["world"]
+    inside = (bx >= w["minecraft_min_x"]) & (bx <= w["minecraft_max_x"]) & (bz >= w["minecraft_min_z"]) & (bz <= w["minecraft_max_z"])
+    points = [[int(x), int(z), a] for x, z, a, ok in zip(bx, bz, ancient, inside) if ok]
+    out = root / "trees" / "yews.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps({"attribution": ATI_ATTRIBUTION, "citation": data.get("citation", "Ancient Tree Inventory, Woodland Trust"),
+                               "format": "[x, z, ancient(1) or veteran(0)] in Minecraft blocks", "points": points}))
+    return {"yews": len(points), "ancient": sum(p[2] for p in points), "skipped": len(data["features"]) - len(points)}
