@@ -808,6 +808,19 @@ final class HeightTileWindow {
         return value == NODATA ? OptionalInt.empty() : OptionalInt.of(value);
     }
 
+    /** Raw DEM decimetres including negative samples; see {@link R16HeightTileLayer#sampleRawDecimetresOrNodata}. */
+    int rawDecimetresOrNodata(int worldX, int worldZ) {
+        if (worldX < manifestMinX || worldX > manifestMaxX || worldZ < manifestMinZ || worldZ > manifestMaxZ) {
+            return NODATA;
+        }
+        int localX = worldX - originBlockX;
+        int localZ = worldZ - originBlockZ;
+        if (localX < 0 || localZ < 0 || localX >= sizeX || localZ >= sizeZ) {
+            return NODATA;
+        }
+        return samples[localZ * sizeX + localX];
+    }
+
     int decimetresOrNodata(int worldX, int worldZ) {
         if (worldX < manifestMinX || worldX > manifestMaxX || worldZ < manifestMinZ || worldZ > manifestMaxZ) {
             return NODATA;

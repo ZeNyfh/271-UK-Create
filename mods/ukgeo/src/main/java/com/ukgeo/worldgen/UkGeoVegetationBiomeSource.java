@@ -253,6 +253,19 @@ public final class UkGeoVegetationBiomeSource extends BiomeSource {
         return surface;
     }
 
+    /**
+     * Source DEM for biome choice. Fen-depth negative samples (0 to {@link Fenland#MIN_FEN_DM}) read as
+     * 0 m so drained fen and marsh keep their vegetation biome instead of the NODATA ocean biome.
+     */
+    private static int fenAwareSourceHeight(RuntimeData data, int blockX, int blockZ) {
+        int dm = data.height.sampleDecimetresOrNodata(blockX, blockZ);
+        if (dm != R16HeightTileLayer.NODATA || !Fenland.ENABLED) {
+            return dm;
+        }
+        int raw = data.height.sampleRawDecimetresOrNodata(blockX, blockZ);
+        return Fenland.isFenDecimetres(raw) ? 0 : dm;
+    }
+
     /** Exact uncached oracle for parity tests across random, concurrent, and boundary queries. */
     Holder<Biome> getNoiseBiomeUncached(int quartX, int quartY, int quartZ) {
         int blockX = quartX << 2;
@@ -261,7 +274,7 @@ public final class UkGeoVegetationBiomeSource extends BiomeSource {
         if (data == null) {
             return fallback;
         }
-        int sourceHeightDecimetres = data.height.sampleDecimetresOrNodata(blockX, blockZ);
+        int sourceHeightDecimetres = fenAwareSourceHeight(data, blockX, blockZ);
         if (sourceHeightDecimetres == R16HeightTileLayer.NODATA) {
             return ocean;
         }
@@ -332,7 +345,7 @@ public final class UkGeoVegetationBiomeSource extends BiomeSource {
         }
         int blockX = quartX << 2;
         int blockZ = quartZ << 2;
-        int sourceHeightDecimetres = data.height.sampleDecimetresOrNodata(blockX, blockZ);
+        int sourceHeightDecimetres = fenAwareSourceHeight(data, blockX, blockZ);
         ColumnXzCacheEntry created;
         if (sourceHeightDecimetres == R16HeightTileLayer.NODATA) {
             if (detailed) {

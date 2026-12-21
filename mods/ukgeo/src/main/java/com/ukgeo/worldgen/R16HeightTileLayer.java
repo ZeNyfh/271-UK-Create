@@ -68,6 +68,20 @@ public final class R16HeightTileLayer {
         }).orElse((int) NODATA);
     }
 
+    /**
+     * Raw DEM decimetres including negative samples (which {@link #normalizeSample} maps to NODATA);
+     * NODATA for missing/invalid tiles or outside the grid. Used by {@link Fenland} only.
+     */
+    int sampleRawDecimetresOrNodata(int x, int z) {
+        return grid.locate(x, z).map(cell -> {
+            LoadedTile loaded = readLoadedTile(cell.coord());
+            if (loaded.tileState() != TILE_VALID_DATA) {
+                return (int) NODATA;
+            }
+            return (int) loaded.samples()[cell.localZ() * manifest.tileSize + cell.localX()];
+        }).orElse((int) NODATA);
+    }
+
     HeightSampleState sampleState(int x, int z) {
         if (x < manifest.minecraftMinX || z < manifest.minecraftMinZ || x > manifest.minecraftMaxX || z > manifest.minecraftMaxZ) {
             return HeightSampleState.OUT_OF_BOUNDS;

@@ -545,6 +545,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     private final AtomicInteger decorationWaterPlanOrderCount = new AtomicInteger();
     private final BoundedCache<BaseQueryKey, BaseColumnPlan> baseColumnCache = new BoundedCache<>(MAX_BASE_COLUMN_CACHE);
     private final BoundedCache<Long, Boolean> riverArtifactCoarseCache = new BoundedCache<>(65_536);
+    private final Fenland.OpenSeaClearance fenlandClearance = new Fenland.OpenSeaClearance();
     // Per coarse cell: (halfWidth << 1) | inCorridor. Each artifact flood revisits up to 512 neighbours,
     // so big lochs re-ran nearestRiver ~500x per cell without this.
     private final BoundedCache<Long, Integer> riverArtifactCellCache = new BoundedCache<>(262_144);
@@ -2959,7 +2960,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             // Pass 4d: beach inputs from Pass 2 water (before mouth/ocean level blending, which is
             // only provably chunk-independent nearer the chunk than beach seeds can lie).
             BeachGrid beach = hasAnyShapedWater || hasAnyOcean
-                ? computeBeachGrid(data, heightWindow, generator.seaLevelY, kind64, water64, minInnerX, minInnerZ, s)
+                ? computeBeachGrid(generator, data, heightWindow, generator.seaLevelY, kind64, water64, minInnerX, minInnerZ, s)
                 : null;
 
             byte[] outKind = new byte[256];
@@ -3083,6 +3084,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         }
 
         private static BeachGrid computeBeachGrid(
+            UkGeoChunkGenerator generator,
             RuntimeData data,
             HeightTileWindow heightWindow,
             int seaLevelY,
@@ -3163,7 +3165,10 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                         int seedWz = minInnerZ + sz;
                         R16HeightTileLayer.HeightSampleState seedState = sampleHeightStateSafe(heightWindow, data, seedWx, seedWz);
                         int seedDm = sampleDecimetresSafe(heightWindow, data, seedWx, seedWz);
-                        if (seedState == R16HeightTileLayer.HeightSampleState.VALID && seedDm > 0) {
+                        if ((seedState == R16HeightTileLayer.HeightSampleState.VALID && seedDm > 0)
+                            || generator.isFenlandColumn(heightWindow, data, seedWx, seedWz,
+                                rawDecimetresSafe(heightWindow, data, seedWx, seedWz), null)) {
+                            // Positive micro-heights and inland fen pools: no open-coast/estuary sand.
                             b = ShoreBeach.BODY_NONE;
                             scale = 0.0;
                         } else {
@@ -4977,9 +4982,18 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         // NODATA / dm<=0 / river-claimed or near-NODATA micro-heights → open-ocean floor.
         // Inland positive non-emergent floodplain (fails DryLandSeedPolicy) → flat dry at sea level.
         if (decimetres == HeightTileWindow.NODATA) {
+            // Negative DEM reads as NODATA here; inland 0..-5 m (Fens, Broads) is shallow marsh, not sea floor.
+            int rawDecimetres = rawDecimetresSafe(heightWindow, data, x, z);
+            if (rawDecimetres != HeightTileWindow.NODATA && isFenlandColumn(heightWindow, data, x, z, rawDecimetres, cache)) {
+                return Fenland.surfaceY(seaLevelY, x, z, rawDecimetres);
+            }
             return waterFloorY(data, heightWindow, x, z, oceanDeepFloorY(), cache);
         }
         if (!isEffectiveDryLand(heightWindow, data, x, z)) {
+            // DEM exactly 0 m inland: same shallow marsh.
+            if (isFenlandColumn(heightWindow, data, x, z, decimetres, cache)) {
+                return Fenland.surfaceY(seaLevelY, x, z, decimetres);
+            }
             if (decimetres <= 0
                 || hasActiveRiverWetClaim(data, x, z, cache)
                 || nearOpenOceanNodata(heightWindow, data, x, z)) {
@@ -5287,6 +5301,36 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         }
         DryLandSeedPolicy policy = heightWindow != null ? heightWindow.landSeedPolicy() : dryLandSeedPolicy();
         return isDryLandSeedAt(heightWindow, data, policy, x, z);
+    }
+
+    /**
+     * Inland fen column: DEM between {@link Fenland#MIN_FEN_DM} and 0 m that is not a lake or active
+     * river claim and has no open sea within {@link Fenland#OPEN_SEA_CLEARANCE}. Such columns get a shallow
+     * marsh surface ({@link Fenland#surfaceY}) instead of the open-sea floor; everything else keeps
+     * the existing sea, lake and river rules.
+     */
+    boolean isFenlandColumn(HeightTileWindow heightWindow, RuntimeData data, int x, int z, int decimetres, WaterShapeCache cache) {
+        if (!Fenland.ENABLED || !Fenland.isFenDecimetres(decimetres)) {
+            return false;
+        }
+        R16HeightTileLayer.HeightSampleState state = CombinedWaterField.sampleHeightStateSafe(heightWindow, data, x, z);
+        if (state != R16HeightTileLayer.HeightSampleState.VALID && state != R16HeightTileLayer.HeightSampleState.NEGATIVE_BATHY) {
+            return false;
+        }
+        if (!fenlandClearance.farFromOpenSea(x, z, (px, pz) -> Fenland.isOpenSea(
+            CombinedWaterField.sampleHeightStateSafe(heightWindow, data, px, pz),
+            rawDecimetresSafe(heightWindow, data, px, pz)))) {
+            return false;
+        }
+        return !isEffectiveLakeCell(data, x, z, cache) && !hasActiveRiverWetClaim(data, x, z, cache);
+    }
+
+    /** Raw DEM decimetres (negative samples kept) from the chunk window when it covers (x, z), else the dataset. */
+    static int rawDecimetresSafe(HeightTileWindow heightWindow, RuntimeData data, int x, int z) {
+        if (heightWindow != null && heightWindow.coversBox(x, z, x, z)) {
+            return heightWindow.rawDecimetresOrNodata(x, z);
+        }
+        return data == null || data.height == null ? HeightTileWindow.NODATA : data.height.sampleRawDecimetresOrNodata(x, z);
     }
 
     /** Chebyshev radius for treating positive non-emergent DEM as open-sea micro-heights. */
