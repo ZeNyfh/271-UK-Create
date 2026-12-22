@@ -45,22 +45,62 @@ def test_coherent_region_untouched():
     assert np.array_equal(arr, before)
 
 
-def test_paleogene_clay_silt_sand_keywords():
-    """BGS 625k keyword gap: Solent Group clay/silt/sand vs bare sand stealing sandstone."""
-    import re
+def _rules():
     from pathlib import Path
 
     import yaml
 
-    rules = yaml.safe_load(
-        (Path(__file__).resolve().parents[1] / "examples" / "surface_geology_625k.yml").read_text()
-    )
-    sand_kw = rules["classes"]["sand_gravel"]["keywords"]
-    clay_kw = rules["classes"]["clay_silt"]["keywords"]
-    assert "sand" not in sand_kw
-    sand_pat = re.compile("|".join(re.escape(k.lower()) for k in sand_kw))
-    clay_pat = re.compile("|".join(re.escape(k.lower()) for k in clay_kw))
+    config = yaml.safe_load((Path(__file__).resolve().parents[1] / "examples" / "surface_geology_625k.yml").read_text())
+    ids = {name: int(cfg["id"]) for name, cfg in config["classes"].items()}
+    return config["classifier"], ids
 
-    solent = "solent group - clay, silt and sand"
-    assert clay_pat.search(solent), "clay/silt keywords should match Solent Group text"
-    assert not sand_pat.search("sandstone"), "sand_gravel must not match sandstone (no bare sand)"
+
+def _classify(rcs, period="JURASSIC", lex="", group="", supergroup=""):
+    from ukgeo.surface import classify_bgs_record
+
+    classifier, ids = _rules()
+    names = {v: k for k, v in ids.items()}
+    record = {"RCS_D": rcs, "MAX_PERIOD": period, "LEX_D": lex, "GP_EQ_D": group, "SUPGP_EQ_D": supergroup}
+    return names[classify_bgs_record(record, classifier, ids)]
+
+
+def test_dominant_lithology_decides_mixed_units():
+    # The first-listed rock wins: a mudstone-led unit is mudstone even though it also lists limestone.
+    assert _classify("MUDSTONE, SILTSTONE, LIMESTONE AND SANDSTONE", lex="LIAS GROUP", group="LIAS GROUP", period="TRIASSIC") == "grey_mudstone"
+    assert _classify("LIMESTONE, SANDSTONE, SILTSTONE AND MUDSTONE", period="CARBONIFEROUS") == "limestone"
+    assert _classify("CHALK", period="CRETACEOUS") == "chalk"
+
+
+def test_soft_lowland_mudstone_is_not_deepslate():
+    # Gault Clay at Folkestone, Wealden mudstone on the Isle of Wight, Coal Measures.
+    assert _classify("MUDSTONE, SILTSTONE AND SANDSTONE", period="CRETACEOUS") == "grey_mudstone"
+    assert _classify("MUDSTONE, SILTSTONE, SANDSTONE, COAL, IRONSTONE AND FERRICRETE", period="CARBONIFEROUS") == "grey_mudstone"
+
+
+def test_old_mudstone_and_slate_stay_deepslate():
+    assert _classify("MUDSTONE, SILTSTONE AND SANDSTONE", period="SILURIAN") == "slate"
+    assert _classify("SEMIPELITE AND PELITE", period="NEOPROTEROZOIC") == "slate"
+
+
+def test_red_beds_are_red():
+    assert _classify("MUDSTONE, SILTSTONE AND SANDSTONE", period="TRIASSIC", group="MERCIA MUDSTONE GROUP", supergroup="NEW RED SANDSTONE SUPERGROUP") == "red_mudstone"
+    assert _classify("SANDSTONE AND CONGLOMERATE, INTERBEDDED", period="DEVONIAN", lex="MIDDLE OLD RED SANDSTONE (UNDIFFERENTIATED)") == "red_sandstone"
+    assert _classify("SANDSTONE, SILTSTONE AND MUDSTONE", period="CARBONIFEROUS", group="MILLSTONE GRIT GROUP") == "sandstone"
+
+
+def test_igneous_and_unmatched_rock():
+    assert _classify("MAFIC LAVA AND MAFIC TUFF", period="CARBONIFEROUS") == "basalt"
+    assert _classify("FELSIC TUFF", period="ORDOVICIAN") == "tuff"
+    assert _classify("FELSIC-ROCK", period="DEVONIAN") == "granite"
+    assert _classify("PSAMMITE", period="NEOPROTEROZOIC") == "bedrock_stone"
+
+
+def test_gap_fill_takes_nearest_class_within_distance():
+    from ukgeo.surface import fill_gaps_from_nearest
+
+    arr = np.zeros((10, 30), dtype=np.uint8)
+    arr[:, :10] = 1  # chalk inland, uncovered strip, then far sea
+    changed = fill_gaps_from_nearest(arr, max_distance=4, tile_size=8)
+    assert changed == 40
+    assert (arr[:, 10:14] == 1).all()
+    assert (arr[:, 14:] == 0).all()

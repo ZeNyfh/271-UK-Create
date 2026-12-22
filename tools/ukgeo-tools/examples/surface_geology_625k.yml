@@ -1,108 +1,147 @@
+# Surface geology from the BGS 625k bedrock map (GB + Northern Ireland).
+#
+# Each bedrock polygon is classified by its dominant (first-listed) lithology in RCS_D, plus its
+# period and group, using the ordered `classifier.rules` below: the first rule that matches wins.
+# Every polygon gets a class (unmatched rock is `bedrock_stone`), so a later EGDI fill only touches
+# cells BGS does not cover at all. Thin gaps between BGS polygons and the world's coastline are
+# filled from the nearest BGS class (`coast_fill_blocks`), so cliff edges keep their rock.
+#
+# Block choice is visual first, geology second:
+#   chalk -> calcite (white), limestone -> create:limestone (cream), Old/New Red Sandstone and the
+#   Mercia Mudstone -> red_sandstone / terracotta, younger grey mudstone and shale (Lias, Gault,
+#   Wealden, Coal Measures) -> tuff (dull grey), only old cleaved mudstone/slate/pelite/schist
+#   (Wales, Lake District, Southern Uplands, Cornwall killas, Highlands) -> deepslate.
 classes:
   default:
     id: 0
     block: minecraft:stone
     fallback_block: minecraft:stone
     color: "#5f625d"
-
   chalk:
     id: 1
     block: minecraft:calcite
     fallback_block: minecraft:calcite
     color: "#eee8cf"
-    layers: [625k_V5_BEDROCK_Geology]
-    fields: [LEX_D, LEX_RCS_D, RCS_D, GP_EQ_D, PREV_NAME]
-    keywords: [chalk, white chalk subgroup, grey chalk subgroup]
-
   limestone:
     id: 2
     block: create:limestone
     fallback_block: minecraft:calcite
     color: "#bdb895"
-    layers: [625k_V5_BEDROCK_Geology]
-    fields: [LEX_D, LEX_RCS_D, RCS_D, GP_EQ_D, PREV_NAME]
-    keywords: [limestone, dolostone, dolomite, calcareous]
-
   granite:
     id: 3
     block: minecraft:granite
     fallback_block: minecraft:granite
     color: "#b17e6a"
-    layers: [625k_V5_BEDROCK_Geology, 625k_V5_DYKES_Geology]
-    fields: [LEX_D, LEX_RCS_D, RCS_D, GP_EQ_D, PREV_NAME]
-    keywords: [granite, granitic-rock, granitic rock]
-
   basalt:
     id: 4
     block: minecraft:smooth_basalt
     fallback_block: minecraft:deepslate
     color: "#383c42"
-    layers: [625k_V5_BEDROCK_Geology, 625k_V5_DYKES_Geology]
-    fields: [LEX_D, LEX_RCS_D, RCS_D, GP_EQ_D, PREV_NAME]
-    keywords: [basalt, basaltic, mafic igneous, mafic-rock, dolerite]
-
   andesite:
     id: 5
     block: minecraft:andesite
     fallback_block: minecraft:andesite
     color: "#7a7e7b"
-    layers: [625k_V5_BEDROCK_Geology, 625k_V5_DYKES_Geology]
-    fields: [LEX_D, LEX_RCS_D, RCS_D, GP_EQ_D, PREV_NAME]
-    keywords: [andesite, andesitic, intermediate igneous]
-
   diorite:
     id: 6
     block: minecraft:diorite
     fallback_block: minecraft:diorite
     color: "#d2d0c8"
-    layers: [625k_V5_BEDROCK_Geology, 625k_V5_DYKES_Geology]
-    fields: [LEX_D, LEX_RCS_D, RCS_D, GP_EQ_D, PREV_NAME]
-    keywords: [diorite, intermediate igneous, intrusive]
-
   tuff:
     id: 7
     block: minecraft:tuff
     fallback_block: minecraft:tuff
     color: "#687062"
-    layers: [625k_V5_BEDROCK_Geology]
-    fields: [LEX_D, LEX_RCS_D, RCS_D, GP_EQ_D, PREV_NAME]
-    keywords: [tuff, pyroclastic, volcaniclastic, volcanic ash]
-
   sandstone:
     id: 8
     block: minecraft:sandstone
     fallback_block: minecraft:sandstone
     color: "#c6ad68"
-    layers: [625k_V5_BEDROCK_Geology]
-    fields: [LEX_D, LEX_RCS_D, RCS_D, GP_EQ_D, PREV_NAME]
-    keywords: [sandstone]
-
-  sand_gravel:
-    id: 10
-    block: minecraft:sand
-    fallback_block: minecraft:sand
-    color: "#d7c58b"
-    layers: [625k_V5_BEDROCK_Geology]
-    fields: [LEX_D, LEX_RCS_D, RCS_D, GP_EQ_D, PREV_NAME]
-    # Avoid bare "sand" — it would steal sandstone via substring match.
-    keywords: ["sand, silt", "sand and gravel", "sand/gravel", gravel, "blown sand"]
-
-  clay_silt:
-    id: 11
-    block: minecraft:clay
-    fallback_block: minecraft:clay
-    color: "#9a8f7a"
-    layers: [625k_V5_BEDROCK_Geology]
-    fields: [LEX_D, LEX_RCS_D, RCS_D, GP_EQ_D, PREV_NAME]
-    # Avoid bare "mud" (mudstone). "silt" is OK because slate burns after and reclaims siltstone.
-    keywords: [clay, silt, diamicton, till]
-
   slate:
     id: 9
     block: minecraft:deepslate
     fallback_block: minecraft:deepslate
     color: "#4d5660"
-    layers: [625k_V5_BEDROCK_Geology]
-    fields: [LEX_D, LEX_RCS_D, RCS_D, GP_EQ_D, PREV_NAME]
-    keywords: [slate, mudstone, siltstone, shale]
+  sand_gravel:
+    id: 10
+    block: minecraft:sand
+    fallback_block: minecraft:sand
+    color: "#d7c58b"
+  clay_silt:
+    id: 11
+    block: minecraft:clay
+    fallback_block: minecraft:clay
+    color: "#9a8f7a"
+  peat:
+    id: 12
+    block: minecraft:mud
+    fallback_block: minecraft:dirt
+    color: "#4b3728"
+  red_sandstone:
+    id: 13
+    block: minecraft:red_sandstone
+    fallback_block: minecraft:sandstone
+    color: "#b5622f"
+  red_mudstone:
+    id: 14
+    block: minecraft:terracotta
+    fallback_block: minecraft:stone
+    color: "#985e43"
+  grey_mudstone:
+    id: 15
+    block: minecraft:tuff
+    fallback_block: minecraft:stone
+    color: "#6c6f66"
+  bedrock_stone:
+    id: 16
+    block: minecraft:stone
+    fallback_block: minecraft:stone
+    color: "#7d7d78"
 
+classifier:
+  layers: [625k_V5_BEDROCK_Geology]
+  # Dykes are burned over the bedrock, but only where they resolve to an igneous class.
+  overlay_layers: [625k_V5_DYKES_Geology]
+  overlay_classes: [granite, basalt, andesite, diorite]
+  lead_field: RCS_D
+  text_fields: [LEX_D, GP_EQ_D, SUPGP_EQ_D, PREV_NAME]
+  period_field: MAX_PERIOD
+  default_class: bedrock_stone
+  coast_fill_blocks: 64
+  # Continental red beds: Old Red Sandstone (Devonian), New Red Sandstone (Permo-Triassic),
+  # Mercia Mudstone, and the red Warwickshire Group (late Carboniferous).
+  red_beds:
+    - OLD RED SANDSTONE
+    - NEW RED SANDSTONE
+    - MERCIA MUDSTONE
+    - SHERWOOD SANDSTONE
+    - STRATHEDEN GROUP
+    - ARBUTHNOTT-GARVOCK GROUP
+    - STRATHMORE GROUP
+    - STEWARTRY GROUP
+    - BELFAST GROUP
+    - ENLER GROUP
+    - APPLEBY GROUP
+    - FINTONA GROUP
+    - CROSS SLIEVE GROUP
+    - WARWICKSHIRE GROUP
+    - PERMIAN ROCKS
+    - TRIASSIC ROCKS
+  # Mudstones from these periods are soft and grey or red; anything older is cleaved and slaty.
+  young_periods: [CARBONIFEROUS, PERMIAN, TRIASSIC, JURASSIC, CRETACEOUS, PALAEOGENE, NEOGENE, QUATERNARY]
+  rules:
+    - {class: chalk, lead: [CHALK]}
+    - {class: limestone, lead: [LIMESTONE, DOLOMITE, MARBLE]}
+    - {class: tuff, lead: [TUFF, PYROCLASTIC, VOLCANICLASTIC, AGGLOMERATE, IGNIMBRITE]}
+    - {class: granite, lead: [GRANITE, GRANODIORITE, FELSIC-ROCK, FELSIC ROCK, MICROGRANITE, SYENITE]}
+    - {class: andesite, lead: [ANDESITE, INTERMEDIATE, FELSIC LAVA, RHYOLITE]}
+    - {class: diorite, lead: [DIORITE]}
+    - {class: basalt, lead: [MAFIC, BASALT, DOLERITE, GABBRO, LAVA, ULTRAMAF, SERPENTINITE]}
+    - {class: red_sandstone, lead: [SANDSTONE, CONGLOMERATE, BRECCIA, ARENITE], red: true}
+    - {class: sandstone, lead: [SANDSTONE, CONGLOMERATE, BRECCIA, ARENITE]}
+    - {class: red_mudstone, lead: [MUDSTONE, SILTSTONE, ARGILLACEOUS], red: true}
+    - {class: slate, lead: [SLATE, PELITE, SCHIST, PHYLLITE]}
+    - {class: slate, lead: [MUDSTONE, SILTSTONE, ARGILLACEOUS, SHALE], young: false}
+    - {class: grey_mudstone, lead: [MUDSTONE, SILTSTONE, ARGILLACEOUS, SHALE, SEDIMENTARY ROCK CYCLES]}
+    - {class: clay_silt, lead: [CLAY, SILT]}
+    - {class: sand_gravel, lead: [SAND, GRAVEL]}

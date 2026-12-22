@@ -51,20 +51,29 @@ EGDI_SURFACE_CLASSES: dict[int, dict[str, str]] = {
     },
 }
 
+# First match wins. Class ids follow examples/surface_geology_625k.yml.
 _CLASS_RULES: list[tuple[int, tuple[str, ...]]] = [
     (12, ("peat",)),
     (1, ("chalk",)),
-    (2, ("limestone", "dolostone", "dolomite", "calcareous", "carbonate")),
+    (2, ("limestone", "dolostone", "dolomite", "calcareous", "carbonate", "marble")),
     (7, ("tuff", "pyroclastic", "volcaniclastic", "volcanic ash")),
-    (3, ("granite", "granitic", "granitoid", "rhyolite", "felsic igneous")),
+    (3, ("granite", "granitic", "granitoid", "granodiorite", "rhyolite", "felsic igneous")),
     (6, ("diorite",)),
     (5, ("andesite", "andesitic", "intermediate igneous")),
-    (4, ("basalt", "basaltic", "dolerite", "doleritic", "mafic", "gabbro", "finegrainedigneousrock", "fine grained igneous")),
-    (8, ("sandstone", "quartzite", "wacke", "conglomerate", "breccia")),
+    (4, ("basalt", "basaltic", "dolerite", "doleritic", "mafic", "gabbro", "finegrainedigneousrock", "fine grained igneous", "serpentinite")),
+    (8, ("sandstone", "conglomerate", "breccia", "arenite")),
+    (16, ("wacke", "quartzite", "gneiss", "orthogneiss", "paragneiss", "psammite", "migmatite")),
+    (9, ("slate", "schist", "phyllite", "pelite", "metamorphic")),
+    (15, ("mudstone", "siltstone", "shale")),
     (10, ("sand and gravel", "sand/gravel", "gravel", "sand")),
-    (11, ("diamicton", "till", "clay", "silt", "mud")),
-    (9, ("slate", "mudstone", "siltstone", "shale", "schist", "gneiss", "metamorphic")),
+    (11, ("diamicton", "diamictite", "till", "clay", "silt", "mud")),
 ]
+
+# Continental red beds by age: Devonian Old Red Sandstone and Permo-Triassic New Red Sandstone.
+_RED_AGES = ("devonian", "permian", "triassic")
+# Mudstone and shale older than the Carboniferous are cleaved and slaty.
+_OLD_AGES = ("cambrian", "ordovician", "silurian", "llandovery", "wenlock", "ludlow", "pridoli",
+             "proterozoic", "ediacaran", "archean", "devonian")
 
 
 def add_egdi_surface_geology_tiles(
@@ -258,16 +267,23 @@ def _classify_feature_row(row) -> int:
         value = row.get(key)
         if value is not None:
             parts.append(str(value))
-    return classify_lithology_text(" ".join(parts))
+    return classify_lithology_text(" ".join(parts), str(row.get("representativeage_title") or ""))
 
 
-def classify_lithology_text(text: str) -> int:
+def classify_lithology_text(text: str, age: str = "") -> int:
     normalized = _normalize(text)
     if not normalized:
         return 0
+    age = age.lower()
     for class_id, keywords in _CLASS_RULES:
         for keyword in keywords:
             if _normalize(keyword) in normalized:
+                if class_id == 8 and any(a in age for a in _RED_AGES):
+                    return 13  # red_sandstone
+                if class_id == 15 and any(a in age for a in _RED_AGES[1:]):
+                    return 14  # red_mudstone
+                if class_id == 15 and any(a in age for a in _OLD_AGES):
+                    return 9  # slate
                 return class_id
     return 0
 

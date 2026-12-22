@@ -43,12 +43,16 @@ def make_surface_geology_tiles(*, bgs: Path, rules: Path, manifest_path: Path, o
     if not classes:
         raise ValueError("surface geology rules must define classes")
 
+    classifier = config.get("classifier")
     gpkg, tmp = resolve_gpkg(bgs)
     try:
         with U8Raster((depth, width), tmp_parent=out, label="surface") as arr, U8Raster(
             (depth, width), tmp_parent=out, label="surface-burn"
         ) as burned:
-            for class_name, class_config in classes.items():
+            class_items = [] if classifier else list(classes.items())
+            if classifier:
+                _burn_classified_layers(gpkg, geo, transform, classes, classifier, arr, burned)
+            for class_name, class_config in class_items:
                 class_id = int(class_config.get("id", 0))
                 if class_id == 0:
                     continue
@@ -84,6 +88,9 @@ def make_surface_geology_tiles(*, bgs: Path, rules: Path, manifest_path: Path, o
                     console.print(f"{class_name}: burned {len(shapes)} features as id {class_id}")
 
             remove_isolated_surface_pixels(arr)
+            if classifier and int(classifier.get("coast_fill_blocks", 0)) > 0:
+                filled = fill_gaps_from_nearest(arr, max_distance=int(classifier["coast_fill_blocks"]))
+                console.print(f"coast fill: {filled} uncovered cells took the nearest BGS class")
             root = out / "geology" / "surface"
             _write_tiles(arr, root, tile_size)
             manifest["surface_geology"] = {
@@ -107,6 +114,116 @@ def make_surface_geology_tiles(*, bgs: Path, rules: Path, manifest_path: Path, o
         if tmp is not None:
             tmp.cleanup()
 
+
+
+def _lead_lithology(text: str) -> str:
+    """Dominant lithology of a BGS RCS_D description: its first listed rock, e.g.
+    "MUDSTONE, SILTSTONE AND SANDSTONE" -> "MUDSTONE"."""
+    text = re.sub(r"\[[^\]]*\]", " ", str(text or "")).upper()
+    lead = re.split(r",| AND | WITH ", text, maxsplit=1)[0]
+    return re.sub(r"\s+", " ", lead).strip()
+
+
+def classify_bgs_record(record: dict, classifier: dict, class_ids: dict[str, int]) -> int:
+    """Class id for one BGS bedrock polygon: the first rule whose lead lithology (and red-bed /
+    period condition, when given) matches. Unmatched rock gets the classifier's default class."""
+    lead = _lead_lithology(record.get(classifier.get("lead_field", "RCS_D"), ""))
+    text = " ".join(str(record.get(f) or "") for f in classifier.get("text_fields", [])).upper()
+    period = str(record.get(classifier.get("period_field", "MAX_PERIOD")) or "").upper()
+    red = any(k.upper() in text for k in classifier.get("red_beds", []))
+    young = period in {p.upper() for p in classifier.get("young_periods", [])}
+    for rule in classifier.get("rules", []):
+        if not any(k.upper() in lead for k in rule.get("lead", [])):
+            continue
+        if "red" in rule and bool(rule["red"]) != red:
+            continue
+        if "young" in rule and bool(rule["young"]) != young:
+            continue
+        return class_ids[rule["class"]]
+    return class_ids[classifier.get("default_class", "default")]
+
+
+def _burn_classified_layers(gpkg, geo, transform, classes, classifier, arr, burned) -> None:
+    class_ids = {name: int(cfg.get("id", 0)) for name, cfg in classes.items()}
+    overlay_ids = {class_ids[n] for n in classifier.get("overlay_classes", [])}
+    bbox = (geo["bng_min_easting"], geo["bng_min_northing"], geo["bng_max_easting"], geo["bng_max_northing"])
+    passes = [(name, False) for name in classifier.get("layers", [])] + [(name, True) for name in classifier.get("overlay_layers", [])]
+    for layer_name, overlay in passes:
+        try:
+            frame = gpd.read_file(gpkg, layer=layer_name, bbox=bbox)
+        except Exception as exc:
+            console.print(f"[yellow]Skipping {layer_name}: {exc}[/yellow]")
+            continue
+        if frame.empty:
+            continue
+        if frame.crs and str(frame.crs).upper() != "EPSG:27700":
+            frame = frame.to_crs("EPSG:27700")
+        geom_col = frame.geometry.name
+        records = frame.drop(columns=geom_col).to_dict("records")
+        ids = [classify_bgs_record(r, classifier, class_ids) for r in records]
+        shapes = [
+            (geom, cid)
+            for geom, cid in zip(frame[geom_col], ids)
+            if geom is not None and not geom.is_empty and cid != 0 and (not overlay or cid in overlay_ids)
+        ]
+        counts: dict[int, int] = {}
+        for _, cid in shapes:
+            counts[cid] = counts.get(cid, 0) + 1
+        if shapes:
+            burned[:] = 0
+            rasterize(shapes, out=burned, transform=transform, fill=0, dtype=np.uint8, merge_alg=MergeAlg.replace)
+            replace_nonzero_in_place(arr, burned)
+        names = {v: k for k, v in class_ids.items()}
+        console.print(f"{layer_name}: burned {len(shapes)} features " + ", ".join(f"{names.get(k, k)}={v}" for k, v in sorted(counts.items())))
+
+
+_FILLED = 0x80  # class ids stay below 128; marks cells filled during this pass
+
+
+def fill_gaps_from_nearest(arr: np.ndarray, *, max_distance: int, tile_size: int = 4096) -> int:
+    """Give uncovered cells (class 0) within max_distance of a covered cell the class of the
+    nearest covered cell. This closes the thin gaps where the 625k bedrock polygons stop short of
+    the world's coastline, so cliff edges keep the rock behind them. Works in overlapping tiles."""
+    from scipy import ndimage
+
+    height, width = int(arr.shape[0]), int(arr.shape[1])
+    overlap = int(max_distance) + 1
+    changed = 0
+    for z0 in range(0, height, tile_size):
+        for x0 in range(0, width, tile_size):
+            z1, x1 = min(height, z0 + tile_size), min(width, x0 + tile_size)
+            core = np.asarray(arr[z0:z1, x0:x1])
+            if not (core == 0).any():
+                continue
+            rz0, rx0 = max(0, z0 - overlap), max(0, x0 - overlap)
+            rz1, rx1 = min(height, z1 + overlap), min(width, x1 + overlap)
+            block = np.array(arr[rz0:rz1, rx0:rx1], dtype=np.uint8, copy=True)
+            block[block >= _FILLED] = 0  # cells filled by an earlier tile are not coverage
+            empty = block == 0
+            if empty.all() or not empty.any():
+                continue
+            dist, (iz, ix) = ndimage.distance_transform_edt(empty, return_indices=True)
+            fill = empty & (dist <= max_distance)
+            cz0, cx0 = z0 - rz0, x0 - rx0
+            sub = (slice(cz0, cz0 + (z1 - z0)), slice(cx0, cx0 + (x1 - x0)))
+            fill_core = fill[sub]
+            if not fill_core.any():
+                continue
+            nearest = block[iz[sub], ix[sub]]
+            out_core = core.copy()
+            out_core[fill_core] = nearest[fill_core] | _FILLED
+            arr[z0:z1, x0:x1] = out_core
+            changed += int(fill_core.sum())
+    for z0 in range(0, height, tile_size):  # drop the in-progress marker
+        rows = np.asarray(arr[z0 : min(height, z0 + tile_size)])
+        marked = rows >= _FILLED
+        if marked.any():
+            rows = rows.copy()
+            rows[marked] &= ~np.uint8(_FILLED)
+            arr[z0 : min(height, z0 + tile_size)] = rows
+    if isinstance(arr, np.memmap):
+        arr.flush()
+    return changed
 
 
 def remove_isolated_surface_pixels(
