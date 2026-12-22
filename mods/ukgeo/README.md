@@ -110,6 +110,12 @@ JVM flags: `-Dukgeo.fenland=false` restores the old sea behaviour, `-Dukgeo.fenl
 
 Biome classes come from the 32-block `biome_regions` layer, so a wetland border such as the Lincolnshire coastal marsh against arable showed as a regular 32-block staircase. `WetlandEdgeRefiner` changes only columns within reach of a wetland/dry-land region border: it warps the lookup point with smooth noise (up to about 38 blocks) and keeps wetland where the cone-weighted wetland share of land region samples within 24 blocks is at least half. Each wetland area keeps its outline, and its edge becomes a natural curve. Water samples are left out, so coasts and lakes stay where the height data puts them. Other class borders are unchanged. `-Dukgeo.wetlandEdgeSmooth=false` turns it off. This is runtime-only; generated chunks keep their old biomes until they are regenerated. `WetlandEdgeRefinerTest` covers the staircase, unchanged interiors and coast edges.
 
+### River banks and tidal reaches
+
+Every river slopes down from its bank with the same profile as a half-width-10 river such as the Trent (`RiverChannelForm.BANK_PROFILE_MAX_HALF_WIDTH`). Wider rivers keep that bank slope and carry full depth across the middle, so the Thames no longer has a margin 6–9 blocks wide that is only 1 block deep.
+
+Where a river meets ocean, the river bed and the estuary floor follow one slope away from dry land (`RiverOceanTransition.SHORE_SLOPE_PER_BLOCK`). The estuary floor is never shallower than the coastal shelf and never deeper than the open sea floor. Through London the tidal Thames has no height data mid-channel and is generated as ocean. Its banks now slope down into the deep middle; before this change they formed a flat shelf 2 blocks deep and about 25 blocks wide.
+
 ### River regression checks and previews
 
 From the repository root, with JDK 21 (the system default may be newer):

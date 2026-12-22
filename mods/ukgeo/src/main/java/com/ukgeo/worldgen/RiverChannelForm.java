@@ -14,6 +14,12 @@ final class RiverChannelForm {
     private static final int BED_ROUGH_SEED = 0xBED20471;
     /** Sub-block edge-distance micro-jitter amplitude (~0.45–0.55 blocks). */
     private static final double EDGE_JITTER_AMP = 0.5;
+    /**
+     * Widest half-width the bank profile is stretched to. Wider rivers keep this
+     * bank slope and a full-depth bed across the middle, so a wide river does not
+     * get a proportionally wider shallow margin along each bank.
+     */
+    static final double BANK_PROFILE_MAX_HALF_WIDTH = 10.0;
 
     private RiverChannelForm() {
     }
@@ -89,7 +95,7 @@ final class RiverChannelForm {
             return hw;
         }
         double needed = 0.5 + (capped - 1) / MAX_SHORE_DEPTH_SLOPE;
-        return Math.max(hw, needed);
+        return Math.max(Math.min(hw, BANK_PROFILE_MAX_HALF_WIDTH), needed);
     }
 
     /**
@@ -120,7 +126,8 @@ final class RiverChannelForm {
         if (edgeDistance <= 0.5 || capped <= 1) {
             return 0.0;
         }
-        double towardCenter = Math.clamp(edgeDistance / Math.max(1.0, halfWidth), 0.0, 1.0);
+        double profileHw = Math.min(Math.max(1.0, halfWidth), BANK_PROFILE_MAX_HALF_WIDTH);
+        double towardCenter = Math.clamp(edgeDistance / profileHw, 0.0, 1.0);
         // Stronger in channel centre (vanilla bed roughness lives on the valley floor).
         double amp = towardCenter * Math.min(2.0, 0.55 + 0.35 * (capped - 1));
         double undulation = SurfaceExposureNoise.valueNoise2(x / 13.0, z / 13.0, BED_ROUGH_SEED) - 0.5;

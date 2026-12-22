@@ -62,6 +62,22 @@ class RiverChannelFormTest {
     }
 
     @Test
+    void wideRiverBankMatchesTheTrentProfile() {
+        // A Thames-wide channel slopes down from its bank like a half-width-10 river
+        // (the Trent) instead of keeping a wide shallow margin.
+        for (double edge = 0.5; edge <= RiverChannelForm.BANK_PROFILE_MAX_HALF_WIDTH; edge += 0.5) {
+            assertEquals(
+                RiverChannelForm.continuousBowlDepth(edge, 10, 6),
+                RiverChannelForm.continuousBowlDepth(edge, 20, 6),
+                1e-9,
+                "edge=" + edge
+            );
+        }
+        assertEquals(6.0, RiverChannelForm.continuousBowlDepth(12.0, 20, 6), 1e-9);
+        assertEquals(6.0, RiverChannelForm.continuousBowlDepth(20.0, 20, 6), 1e-9);
+    }
+
+    @Test
     void bankRiseZeroAtChannelThenIncreases() {
         assertEquals(0.0, RiverChannelForm.bankRise(0.0, 2.0, 3.0, 0.55), 1e-9);
         double near = RiverChannelForm.bankRise(0.5, 2.0, 3.0, 0.55);

@@ -1060,8 +1060,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             // Hard rule: never generate rivers on ocean / NODATA / represented-ocean cells.
             float estuaryW = field.oceanMouthWeight(localIdx);
             if (estuaryW > 0.0f) {
-                int shallow = seaLevelY - SHALLOW_WATER_DEPTH;
-                int floor = RiverOceanTransition.estuaryOceanFloor(originalSurfaceY, shallow, estuaryW);
+                double shoreDistance = Math.max(0.5, field.channelEdgeDistance(localIdx) - 0.5);
+                int shelf = RiverOceanTransition.estuaryShelfY(seaLevelY, shoreDistance);
+                int floor = RiverOceanTransition.estuaryOceanFloor(originalSurfaceY, shelf, estuaryW);
                 shape = RiverShape.none(floor);
             } else {
                 shape = RiverShape.none(originalSurfaceY);
@@ -1100,10 +1101,10 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             float oceanW = field.oceanMouthWeight(localIdx);
             int mouthHw = RiverOceanTransition.mouthHalfWidth(halfWidth, oceanW);
             int maxDepth = riverMaxDepth(slope, order, halfWidth);
-            if (oceanW > 0.0f) {
-                maxDepth = RiverOceanTransition.taperMaxDepth(maxDepth, oceanW);
-            }
             int riverBowlDepth = RiverWaterPlane.smoothBowlDepth(edgeDistance, mouthHw, maxDepth, x, z);
+            if (oceanW > 0.0f) {
+                riverBowlDepth = RiverOceanTransition.mouthChannelDepth(riverBowlDepth, edgeDistance, oceanW);
+            }
             float mouthWeight = field.lakeMouthWeight(localIdx);
             int depthForResolve = mouthWeight > 0.0f
                 ? RiverLakeTransition.blendDepth(riverBowlDepth, LakeBathymetry.depthBlocks(field.channelEdgeDistance(localIdx), x, z), mouthWeight)
@@ -1114,7 +1115,10 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             int rawBed = RiverWaterPlane.bedUnderPlane(waterForResolve, depthForResolve, minBuildY);
             int cappedBed = RiverBankFit.capBedIncision(originalSurfaceY, rawBed);
             if (oceanW > 0.0f) {
-                int oceanBed = waterFloorY(data, heightWindow, x, z, oceanDeepFloorY(), cache);
+                int oceanBed = Math.min(
+                    waterFloorY(data, heightWindow, x, z, oceanDeepFloorY(), cache),
+                    RiverOceanTransition.estuaryShelfY(seaLevelY, edgeDistance)
+                );
                 cappedBed = RiverOceanTransition.blendBedTowardOceanFloor(cappedBed, oceanBed, oceanW);
             } else if (sampleDecimetresOrNodata(heightWindow, x, z) <= 0) {
                 cappedBed = Math.min(cappedBed, originalSurfaceY);
