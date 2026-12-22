@@ -47,3 +47,6 @@ type = "optional"
 ordering = "AFTER"
 side = "BOTH"
 
+
+[[mixins]]
+config = "ukgeo.mixins.json"
