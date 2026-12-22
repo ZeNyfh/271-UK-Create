@@ -18,13 +18,15 @@ class SurfaceGeologyExposureTest {
 
     @Test
     void cliffColumnsReachDownToTheirExposedFloor() {
-        // A 45-block chalk cliff: the top is at y 90, the beach below the face at y 45.
-        int floor = ChunkTerrainPlanner.geologyFloorY(90, 45);
-        assertEquals(43, floor);
-        // Flat ground keeps only the shallow layer: the floor sits above the deep fill.
-        assertTrue(ChunkTerrainPlanner.geologyFloorY(90, 89) > 90 - 12);
+        // A 45-block cliff in shallow geology: the top is at y 90, the beach below the face at y 45.
+        assertEquals(43, ChunkTerrainPlanner.geologyFloorY(90, 45, 12));
+        // Flat ground keeps the normal depth.
+        assertEquals(90 - 12, ChunkTerrainPlanner.geologyFloorY(90, 89, 12));
+        assertEquals(90 - 72, ChunkTerrainPlanner.geologyFloorY(90, 89, 72));
         // A very tall face is capped.
-        assertEquals(90 - ChunkTerrainPlanner.MAX_EXPOSED_GEOLOGY_DEPTH, ChunkTerrainPlanner.geologyFloorY(90, -40));
+        assertEquals(90 - ChunkTerrainPlanner.MAX_EXPOSED_GEOLOGY_DEPTH, ChunkTerrainPlanner.geologyFloorY(90, -40, 12));
+        assertTrue(ChunkTerrainPlanner.isCliffColumn(90, 85));
+        assertTrue(!ChunkTerrainPlanner.isCliffColumn(90, 87));
     }
 
     @Test

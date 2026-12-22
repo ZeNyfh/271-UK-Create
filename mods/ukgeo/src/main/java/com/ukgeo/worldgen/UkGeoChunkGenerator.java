@@ -8577,7 +8577,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 }
             }
             if (carving == GenerationStep.Carving.AIR) {
-                ChunkLifecycleMetrics.VeinScanStats vein2 = stripFloatingCaveVeins(chunk, chunk.getMinBuildHeight(), chunk.getMaxBuildHeight() - 1, detailed);
+                ChunkLifecycleMetrics.VeinScanStats vein2 = stripFloatingCaveVeins(chunk, chunk.getMinBuildHeight(), chunk.getMaxBuildHeight() - 1, detailed, hostRocks(plan));
                 if (vein2 != null) {
                     perf.recordVeinScan2(vein2);
                 }
@@ -9546,7 +9546,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         }
         if (eligibleColumnCount == 0) {
             long tEarly = detailed ? System.nanoTime() : 0L;
-            ChunkLifecycleMetrics.VeinScanStats vein1 = stripFloatingCaveVeins(chunk, minY, maxY, detailed);
+            ChunkLifecycleMetrics.VeinScanStats vein1 = stripFloatingCaveVeins(chunk, minY, maxY, detailed, hostRocks(plan));
             long caveNanos = System.nanoTime() - startNanos;
             if (detailed) {
                 perf.recordNoiseCaveDetails(
@@ -9798,7 +9798,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 }
             }
             long t9 = detailed ? System.nanoTime() : 0L;
-            ChunkLifecycleMetrics.VeinScanStats vein1 = stripFloatingCaveVeins(chunk, minY, maxY, detailed);
+            ChunkLifecycleMetrics.VeinScanStats vein1 = stripFloatingCaveVeins(chunk, minY, maxY, detailed, hostRocks(plan));
         if (DEBUG_CAVES) {
             UkGeoMod.LOGGER.info(
                 "UKGeo cave debug applied demoted fast smoothed 3D noise caves chunk={} range={}..{} edits={} smoothingEdits={} aquiferDemoteEdits={} candidates={} thresholdBin={} thresholdKeep={}/{} budget={} air={} water={} lava={} bottom={} cellXZ={} cellY={} aquiferMax={} cheeseThreshold={} spaghettiThickness={} noodleThickness={}",
@@ -9953,6 +9953,26 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     }
 
     static ChunkLifecycleMetrics.VeinScanStats stripFloatingCaveVeins(ChunkAccess chunk, int minY, int maxY, boolean detailed) {
+        return stripFloatingCaveVeins(chunk, minY, maxY, detailed, null);
+    }
+
+    /**
+     * Each column's geology rock, which is the host rock and never a floating vein. Without this,
+     * a deep chalk, limestone or granite column touching a cave was eaten upwards block by block.
+     */
+    static Block[] hostRocks(ChunkTerrainPlanner.Plan plan) {
+        if (plan == null || plan.columns() == null) {
+            return null;
+        }
+        Block[] rocks = new Block[256];
+        ChunkTerrainPlanner.ColumnPlan[] columns = plan.columns();
+        for (int i = 0; i < 256 && i < columns.length; i++) {
+            rocks[i] = columns[i] == null || columns[i].surfaceRock() == null ? null : columns[i].surfaceRock().getBlock();
+        }
+        return rocks;
+    }
+
+    static ChunkLifecycleMetrics.VeinScanStats stripFloatingCaveVeins(ChunkAccess chunk, int minY, int maxY, boolean detailed, Block[] hostRocks) {
         if (minY > maxY) {
             return detailed ? new ChunkLifecycleMetrics.VeinScanStats() : null;
         }
@@ -10025,6 +10045,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                         }
                         if (!stripable) {
                             lastFalseBlock = block;
+                            continue;
+                        }
+                        if (hostRocks != null && hostRocks[localZ * 16 + localX] == block) {
                             continue;
                         }
                         if (stats != null) {

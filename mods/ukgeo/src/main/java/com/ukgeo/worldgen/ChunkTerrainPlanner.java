@@ -3311,7 +3311,12 @@ final class ChunkTerrainPlanner {
                 continue;
             }
             BlockState current = chunk.getBlockState(cursor.set(placement.localX(), placement.y(), placement.localZ()));
-            if (current.is(Blocks.STONE) || current.is(Blocks.DEEPSLATE)) {
+            // Veins sit in the host rock too, now that geology runs deep (chalk, limestone, mudstone...).
+            boolean hostRock = column.hasHeightData()
+                && placement.y() < column.terrainTop() - 4
+                && !isLooseGround(column.surfaceRock())
+                && current.is(column.surfaceRock().getBlock());
+            if (current.is(Blocks.STONE) || current.is(Blocks.DEEPSLATE) || hostRock) {
                 if (hasAirOrWaterNeighbor(chunk, cursor, placement.localX(), placement.y(), placement.localZ())) {
                     continue;
                 }
@@ -3383,9 +3388,35 @@ final class ChunkTerrainPlanner {
         return y < 0 ? Blocks.DEEPSLATE.defaultBlockState() : Blocks.STONE.defaultBlockState();
     }
 
-    /** Lowest Y the geology reaches in a column whose terrain top is {@code terrainTop}. */
-    static int geologyFloorY(int terrainTop, int rockFloorY) {
-        return Math.max(terrainTop - MAX_EXPOSED_GEOLOGY_DEPTH, rockFloorY - 2);
+    /**
+     * Lowest Y the geology reaches in a column: its normal depth below the terrain top, or further
+     * down to the foot of an exposed face beside it, never more than MAX_EXPOSED_GEOLOGY_DEPTH.
+     */
+    static int geologyFloorY(int terrainTop, int rockFloorY, int geologyDepth) {
+        return Math.max(terrainTop - MAX_EXPOSED_GEOLOGY_DEPTH, Math.min(terrainTop - geologyDepth, rockFloorY - 2));
+    }
+
+    /**
+     * How deep a column's geology runs on flat ground. Bedrock geology (chalk, limestone, sandstone,
+     * mudstone, granite...) runs MINERAL_DEPOSIT_SURFACE_DEPTH blocks; loose ground (sand, gravel,
+     * clay, mud) stays a shallow 12-block skin over stone.
+     */
+    static int geologyDepth(BlockState surfaceRock) {
+        if (surfaceRock.is(Blocks.STONE) || surfaceRock.is(Blocks.DEEPSLATE) || isLooseGround(surfaceRock)) {
+            return 12;
+        }
+        return MINERAL_DEPOSIT_SURFACE_DEPTH;
+    }
+
+    private static boolean isLooseGround(BlockState state) {
+        return state.is(Blocks.SAND) || state.is(Blocks.GRAVEL) || state.is(Blocks.CLAY) || state.is(Blocks.MUD) || state.is(Blocks.DIRT);
+    }
+
+    /** A column with ground at least this much lower within ROCK_FLOOR_RADIUS is a cliff: no soil under its grass. */
+    static final int CLIFF_DROP = 5;
+
+    static boolean isCliffColumn(int terrainTop, int rockFloorY) {
+        return terrainTop - rockFloorY >= CLIFF_DROP;
     }
 
     private static boolean isSteep(int[] surfaceGrid, int gridSize, int gx, int gz, int seaLevelY) {
@@ -3447,7 +3478,9 @@ final class ChunkTerrainPlanner {
 
         setBlock(chunk, cursor, sectionCache, sectionCursor, localX, minBuildY, localZ, Blocks.BEDROCK.defaultBlockState());
         int stoneTop = Math.max(minBuildY + 1, terrainTop - 12);
-        int geologyFloorY = column.hasHeightData() ? geologyFloorY(terrainTop, rockFloorY) : Integer.MAX_VALUE;
+        int geologyFloorY = column.hasHeightData() ? geologyFloorY(terrainTop, rockFloorY, geologyDepth(surfaceRock)) : Integer.MAX_VALUE;
+        // Cliff faces show bare rock under the grass edge instead of a dirt band.
+        boolean bareCliff = column.hasHeightData() && !river.hasWater() && isCliffColumn(terrainTop, rockFloorY);
         for (int y = minBuildY + 1; y < stoneTop; y++) {
             boolean allowCave = !steep || y < terrainTop - 8;
             CaveState caveState = y <= terrainTop && allowCave && caveMask.mayCarveAtY(y, vanillaTop)
@@ -3491,6 +3524,11 @@ final class ChunkTerrainPlanner {
                 continue;
             }
             BlockState state = columnStateFor(y, terrainTop, minBuildY, surfaceRock, exposedSurfaceRock, steep, river, originalSurfaceY, beachSandDepth, vegetationClass, seaLevelY);
+            if (bareCliff && y < terrainTop && state.is(Blocks.DIRT)) {
+                state = deepRockState(y, Integer.MIN_VALUE, surfaceRock);
+            } else if (y < terrainTop - 3 && (state.is(Blocks.STONE) || state.is(Blocks.DEEPSLATE))) {
+                state = deepRockState(y, geologyFloorY, surfaceRock);
+            }
             setBlock(chunk, cursor, sectionCache, sectionCursor, localX, y, localZ, state);
         }
     }
