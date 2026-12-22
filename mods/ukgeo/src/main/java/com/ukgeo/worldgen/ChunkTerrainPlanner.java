@@ -28,6 +28,10 @@ import net.minecraft.world.level.material.Fluids;
 final class ChunkTerrainPlanner {
     private static final int CHUNK_SIZE = 16;
     private static final int BORDER = 4;
+    /** How far (blocks) a column looks for lower ground to find its exposed cliff face. Must be <= BORDER. */
+    static final int ROCK_FLOOR_RADIUS = 2;
+    /** Deepest a cliff face shows its geology before plain stone (blocks below the terrain top). */
+    static final int MAX_EXPOSED_GEOLOGY_DEPTH = 96;
     private static final int WATERBED_PROTECTION_DEPTH = 6;
     private static final boolean DEBUG_GEN_TIMINGS = Boolean.getBoolean("ukgeo.debugGenTimings");
     private static final boolean DEBUG_FULL_TIMING_SPAM = Boolean.getBoolean("ukgeo.debugTimingSpam");
@@ -175,6 +179,7 @@ final class ChunkTerrainPlanner {
             int localX = index - localZ * CHUNK_SIZE;
             steepFlags[index] = isSteep(surfaceGrid, gridSize, localX + BORDER, localZ + BORDER, seaLevelY);
         }
+        int[] rockFloorY = buildRockFloorY(surfaceGrid, gridSize);
         long beachStartNanos = detailed ? System.nanoTime() : 0L;
         int[] beachDepths = rawSurfaceGrid == null
             ? null
@@ -218,7 +223,7 @@ final class ChunkTerrainPlanner {
             generator.perf.recordWaterPlanStats(waterStats);
         }
         long oreStartNanos = System.nanoTime();
-        Plan plan = new Plan(columns, generator.buildOrePlacements(data, chunk, columns), generator.seaLevel(), caveCornerSurfaceY);
+        Plan plan = new Plan(columns, generator.buildOrePlacements(data, chunk, columns), generator.seaLevel(), caveCornerSurfaceY, rockFloorY);
         long oreElapsedNanos = System.nanoTime() - oreStartNanos;
         logTiming("ChunkTerrainPlanner.orePlanning", chunk, oreStartNanos);
         long totalElapsedNanos = System.nanoTime() - startNanos;
@@ -427,7 +432,8 @@ final class ChunkTerrainPlanner {
                     protection,
                     plan.seaLevelY(),
                     caveMask,
-                    vanillaTop
+                    vanillaTop,
+                    plan.rockFloorY() == null ? Integer.MAX_VALUE : plan.rockFloorY()[localZ * CHUNK_SIZE + localX]
                 );
                 if (DEBUG_GEN_TIMINGS) {
                     fillNanos += System.nanoTime() - fillStartNanos;
@@ -3340,6 +3346,48 @@ final class ChunkTerrainPlanner {
      * or above sea level. Otherwise WG dry-land ocean seeding (deeper shelves where DEM does not
      * emerge) would mark every normal beach as a cliff and suppress sand.
      */
+    /**
+     * Lowest surface within {@link #ROCK_FLOOR_RADIUS} blocks of each column (pre-river grid). Where a
+     * neighbour is much lower, this column's side is a cliff face, and its geology must reach down to
+     * that floor or the face shows plain stone under a thin cap (the White Cliffs of Dover, 22 Dec 2026).
+     */
+    static int[] buildRockFloorY(int[] surfaceGrid, int gridSize) {
+        int[] floor = new int[CHUNK_SIZE * CHUNK_SIZE];
+        for (int localZ = 0; localZ < CHUNK_SIZE; localZ++) {
+            for (int localX = 0; localX < CHUNK_SIZE; localX++) {
+                int min = Integer.MAX_VALUE;
+                for (int dz = -ROCK_FLOOR_RADIUS; dz <= ROCK_FLOOR_RADIUS; dz++) {
+                    int row = (localZ + BORDER + dz) * gridSize + BORDER + localX;
+                    for (int dx = -ROCK_FLOOR_RADIUS; dx <= ROCK_FLOOR_RADIUS; dx++) {
+                        min = Math.min(min, surfaceGrid[row + dx]);
+                    }
+                }
+                floor[localZ * CHUNK_SIZE + localX] = min;
+            }
+        }
+        return floor;
+    }
+
+    /**
+     * Rock below the shallow geology layer: the column's geology where its side is exposed (down to
+     * {@code geologyFloorY}), otherwise stone or deepslate. Loose sand becomes sandstone so cliff
+     * faces do not collapse.
+     */
+    static BlockState deepRockState(int y, int geologyFloorY, BlockState surfaceRock) {
+        if (y >= geologyFloorY && !surfaceRock.is(Blocks.STONE) && !surfaceRock.is(Blocks.DEEPSLATE)) {
+            if (surfaceRock.is(Blocks.SAND) || surfaceRock.is(Blocks.GRAVEL)) {
+                return Blocks.SANDSTONE.defaultBlockState();
+            }
+            return surfaceRock;
+        }
+        return y < 0 ? Blocks.DEEPSLATE.defaultBlockState() : Blocks.STONE.defaultBlockState();
+    }
+
+    /** Lowest Y the geology reaches in a column whose terrain top is {@code terrainTop}. */
+    static int geologyFloorY(int terrainTop, int rockFloorY) {
+        return Math.max(terrainTop - MAX_EXPOSED_GEOLOGY_DEPTH, rockFloorY - 2);
+    }
+
     private static boolean isSteep(int[] surfaceGrid, int gridSize, int gx, int gz, int seaLevelY) {
         int center = surfaceGrid[gz * gridSize + gx];
         int max = center;
@@ -3383,7 +3431,8 @@ final class ChunkTerrainPlanner {
         WaterProtection protection,
         int seaLevelY,
         CaveMask caveMask,
-        int vanillaTop
+        int vanillaTop,
+        int rockFloorY
     ) {
         int terrainTop = column.terrainTop();
         int columnTop = column.columnTop();
@@ -3398,6 +3447,7 @@ final class ChunkTerrainPlanner {
 
         setBlock(chunk, cursor, sectionCache, sectionCursor, localX, minBuildY, localZ, Blocks.BEDROCK.defaultBlockState());
         int stoneTop = Math.max(minBuildY + 1, terrainTop - 12);
+        int geologyFloorY = column.hasHeightData() ? geologyFloorY(terrainTop, rockFloorY) : Integer.MAX_VALUE;
         for (int y = minBuildY + 1; y < stoneTop; y++) {
             boolean allowCave = !steep || y < terrainTop - 8;
             CaveState caveState = y <= terrainTop && allowCave && caveMask.mayCarveAtY(y, vanillaTop)
@@ -3418,7 +3468,7 @@ final class ChunkTerrainPlanner {
                 setBlock(chunk, cursor, sectionCache, sectionCursor, localX, y, localZ, Blocks.LAVA.defaultBlockState());
                 continue;
             }
-            setBlock(chunk, cursor, sectionCache, sectionCursor, localX, y, localZ, y < 0 ? Blocks.DEEPSLATE.defaultBlockState() : Blocks.STONE.defaultBlockState());
+            setBlock(chunk, cursor, sectionCache, sectionCursor, localX, y, localZ, deepRockState(y, geologyFloorY, surfaceRock));
         }
         for (int y = stoneTop; y <= clearTop; y++) {
             boolean allowCave = !steep || y < terrainTop - 8;
@@ -3628,7 +3678,7 @@ final class ChunkTerrainPlanner {
             return exposedSurfaceRock;
         }
         if (steep && y >= surfaceY - 4) {
-            return steepSubsurfaceState(y, surfaceY, exposedSurfaceRock);
+            return steepSubsurfaceState(y, surfaceY, surfaceRock, exposedSurfaceRock);
         }
         if (y == surfaceY) {
             // Rare coherent mineral patches may break the grass cover; otherwise grass.
@@ -3650,18 +3700,19 @@ final class ChunkTerrainPlanner {
     /**
      * Resolve the shallow subsurface transition on steep terrain.
      *
-     * A grass result from exposedSurfaceRock means a restricted geological
-     * material was deliberately rejected at this position. Falling back to
-     * the original surfaceRock here bypasses that decision and exposes the
-     * restricted material in a four-block band below the surface.
+     * A grass result from exposedSurfaceRock means the geology was kept off the
+     * top block at this position. Below a thin soil the slope still shows the
+     * column's own rock: steep ground is where real bedrock is exposed, and a
+     * plain-stone band here turned chalk and limestone cliffs grey.
      */
-    static BlockState steepSubsurfaceState(int y, int surfaceY, BlockState exposedSurfaceRock) {
+    static BlockState steepSubsurfaceState(int y, int surfaceY, BlockState surfaceRock, BlockState exposedSurfaceRock) {
         if (!exposedSurfaceRock.is(Blocks.GRASS_BLOCK)) {
             return exposedSurfaceRock;
         }
-        return steepSubsurfaceMaterial(y, surfaceY) == SteepSubsurfaceMaterial.DIRT
-            ? Blocks.DIRT.defaultBlockState()
-            : (y < 0 ? Blocks.DEEPSLATE.defaultBlockState() : Blocks.STONE.defaultBlockState());
+        if (steepSubsurfaceMaterial(y, surfaceY) == SteepSubsurfaceMaterial.DIRT) {
+            return Blocks.DIRT.defaultBlockState();
+        }
+        return deepRockState(y, Integer.MIN_VALUE, surfaceRock);
     }
 
     /**
@@ -3669,12 +3720,12 @@ final class ChunkTerrainPlanner {
      * Kept independent of Minecraft registries so it can be tested in plain JUnit.
      */
     static SteepSubsurfaceMaterial steepSubsurfaceMaterial(int y, int surfaceY) {
-        return y >= surfaceY - 3 ? SteepSubsurfaceMaterial.DIRT : SteepSubsurfaceMaterial.STONE;
+        return y >= surfaceY - 3 ? SteepSubsurfaceMaterial.DIRT : SteepSubsurfaceMaterial.ROCK;
     }
 
     enum SteepSubsurfaceMaterial {
         DIRT,
-        STONE
+        ROCK
     }
 
     static BlockState exposedSurfaceRock(int worldX, int worldZ, BlockState surfaceRock) {
@@ -3808,9 +3859,17 @@ final class ChunkTerrainPlanner {
     record OrePlacement(int localX, int y, int localZ, BlockState state) {
     }
 
-    record Plan(ColumnPlan[] columns, OrePlacement[] orePlacements, int seaLevelY, int[] caveCornerSurfaceY) {
+    /**
+     * @param rockFloorY per column, the lowest ground within {@link #ROCK_FLOOR_RADIUS} blocks: how far
+     *     down this column's side is open to the air (a cliff face), or null to use only the shallow layer.
+     */
+    record Plan(ColumnPlan[] columns, OrePlacement[] orePlacements, int seaLevelY, int[] caveCornerSurfaceY, int[] rockFloorY) {
         Plan(ColumnPlan[] columns, OrePlacement[] orePlacements, int seaLevelY) {
-            this(columns, orePlacements, seaLevelY, null);
+            this(columns, orePlacements, seaLevelY, null, null);
+        }
+
+        Plan(ColumnPlan[] columns, OrePlacement[] orePlacements, int seaLevelY, int[] caveCornerSurfaceY) {
+            this(columns, orePlacements, seaLevelY, caveCornerSurfaceY, null);
         }
     }
 

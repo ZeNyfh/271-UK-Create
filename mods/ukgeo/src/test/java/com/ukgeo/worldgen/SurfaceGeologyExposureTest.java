@@ -7,13 +7,37 @@ import org.junit.jupiter.api.Test;
 
 class SurfaceGeologyExposureTest {
     @Test
-    void rejectedSteepGeologyFallsBackToDirtAndStone() {
+    void rejectedSteepGeologyFallsBackToDirtThenRock() {
         assertEquals(ChunkTerrainPlanner.SteepSubsurfaceMaterial.DIRT,
             ChunkTerrainPlanner.steepSubsurfaceMaterial(99, 100));
         assertEquals(ChunkTerrainPlanner.SteepSubsurfaceMaterial.DIRT,
             ChunkTerrainPlanner.steepSubsurfaceMaterial(97, 100));
-        assertEquals(ChunkTerrainPlanner.SteepSubsurfaceMaterial.STONE,
+        assertEquals(ChunkTerrainPlanner.SteepSubsurfaceMaterial.ROCK,
             ChunkTerrainPlanner.steepSubsurfaceMaterial(96, 100));
+    }
+
+    @Test
+    void cliffColumnsReachDownToTheirExposedFloor() {
+        // A 45-block chalk cliff: the top is at y 90, the beach below the face at y 45.
+        int floor = ChunkTerrainPlanner.geologyFloorY(90, 45);
+        assertEquals(43, floor);
+        // Flat ground keeps only the shallow layer: the floor sits above the deep fill.
+        assertTrue(ChunkTerrainPlanner.geologyFloorY(90, 89) > 90 - 12);
+        // A very tall face is capped.
+        assertEquals(90 - ChunkTerrainPlanner.MAX_EXPOSED_GEOLOGY_DEPTH, ChunkTerrainPlanner.geologyFloorY(90, -40));
+    }
+
+    @Test
+    void rockFloorIsTheLowestNearbySurface() {
+        int border = 4;
+        int grid = 16 + 2 * border;
+        int[] surface = new int[grid * grid];
+        java.util.Arrays.fill(surface, 90);
+        surface[(border + 5) * grid + border + 7] = 40; // one low column two blocks east of (5, 5)
+        int[] floor = ChunkTerrainPlanner.buildRockFloorY(surface, grid);
+        assertEquals(40, floor[5 * 16 + 5]);
+        assertEquals(40, floor[5 * 16 + 9]);
+        assertEquals(90, floor[5 * 16 + 2]);
     }
 
     @Test
