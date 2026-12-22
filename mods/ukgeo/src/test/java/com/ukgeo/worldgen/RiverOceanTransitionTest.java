@@ -43,12 +43,15 @@ class RiverOceanTransitionTest {
     }
 
     @Test
-    void taperMaxDepthTowardShelf() {
-        assertEquals(8, RiverOceanTransition.taperMaxDepth(8, 0.0f));
-        assertEquals(RiverOceanTransition.MOUTH_SHELF_DEPTH, RiverOceanTransition.taperMaxDepth(8, 1.0f));
-        int mid = RiverOceanTransition.taperMaxDepth(8, 0.5f);
-        assertTrue(mid > RiverOceanTransition.MOUTH_SHELF_DEPTH && mid < 8, "mid=" + mid);
-        assertEquals(RiverOceanTransition.MOUTH_SHELF_DEPTH, RiverOceanTransition.taperMaxDepth(1, 1.0f));
+    void mouthChannelDepthFollowsTheShoreSlope() {
+        assertEquals(6, RiverOceanTransition.mouthChannelDepth(6, 3.0, 0.0f));
+        // Fully blended: the bank slope from dry land, independent of the inland bowl.
+        assertEquals(1, RiverOceanTransition.mouthChannelDepth(6, 0.5, 1.0f));
+        int far = RiverOceanTransition.mouthChannelDepth(2, 12.0, 1.0f);
+        assertEquals((int) Math.round(RiverOceanTransition.shoreSlopeDepth(12.0)), far);
+        assertTrue(far >= 7, "a bank beside deep tidal water keeps sloping down, far=" + far);
+        int mid = RiverOceanTransition.mouthChannelDepth(6, 0.5, 0.5f);
+        assertTrue(mid > 1 && mid < 6, "mid=" + mid);
     }
 
     @Test
@@ -73,7 +76,7 @@ class RiverOceanTransitionTest {
                 0.0
             );
             assertEquals(RiverOceanTransition.mouthHalfWidth(5, 0.75f), RiverOceanTransition.mouthHalfWidth(5, 0.75f));
-            assertEquals(RiverOceanTransition.taperMaxDepth(6, 0.4f), RiverOceanTransition.taperMaxDepth(6, 0.4f));
+            assertEquals(RiverOceanTransition.mouthChannelDepth(6, 4.0, 0.4f), RiverOceanTransition.mouthChannelDepth(6, 4.0, 0.4f));
             assertEquals(
                 RiverOceanTransition.estuaryOceanFloor(12, 62, 0.3f),
                 RiverOceanTransition.estuaryOceanFloor(12, 62, 0.3f)

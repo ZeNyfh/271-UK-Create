@@ -14,8 +14,15 @@ final class RiverOceanTransition {
     static final int WATERFALL_ELEV_GAP = 8;
     /** How far estuary weight propagates from the river/ocean interface into open ocean. */
     static final double ESTUARY_INTO_OCEAN_RADIUS = 12.0;
-    /** Target channel depth at a fully blended mouth (matches shallow coastal shelf). */
+    /** Shallowest estuary floor next to dry land (matches the shallow coastal shelf). */
     static final int MOUTH_SHELF_DEPTH = 2;
+    /**
+     * Depth gained per block away from dry land across a river mouth. River and estuary
+     * columns share it, so where a river runs beside deep tidal water (the Thames through
+     * London has no height data mid-channel) the bank slopes into the deep water instead
+     * of forming a flat shallow shelf.
+     */
+    static final double SHORE_SLOPE_PER_BLOCK = 0.6;
 
     private RiverOceanTransition() {
     }
@@ -78,11 +85,25 @@ final class RiverOceanTransition {
         return Math.max(base, (int) Math.round(base * flare));
     }
 
-    /** Taper inland max depth toward a shallow coastal shelf depth. */
-    static int taperMaxDepth(int inlandMaxDepth, float oceanMouthWeight) {
-        int inland = Math.max(1, inlandMaxDepth);
+    /** Depth of a bank sloping down from dry land, {@code edgeDistance} blocks out from it. */
+    static double shoreSlopeDepth(double edgeDistance) {
+        return 1.0 + Math.max(0.0, edgeDistance - 0.5) * SHORE_SLOPE_PER_BLOCK;
+    }
+
+    /** Estuary shelf floor Y: the shore slope, never shallower than the coastal shelf. */
+    static int estuaryShelfY(int seaLevelY, double edgeDistance) {
+        int depth = Math.max(MOUTH_SHELF_DEPTH, (int) Math.round(shoreSlopeDepth(edgeDistance)));
+        return seaLevelY - depth;
+    }
+
+    /**
+     * Blend the inland bowl depth toward the shore slope as a river meets the sea, so the
+     * channel meets the estuary floor ({@link #estuaryShelfY}) at the same depth.
+     */
+    static int mouthChannelDepth(int inlandBowlDepth, double edgeDistance, float oceanMouthWeight) {
+        int inland = Math.max(1, inlandBowlDepth);
         double t = smoothstep(clamp01(oceanMouthWeight));
-        return Math.max(1, (int) Math.round(lerp(inland, MOUTH_SHELF_DEPTH, t)));
+        return Math.max(1, (int) Math.round(lerp(inland, shoreSlopeDepth(edgeDistance), t)));
     }
 
     /** Stretch dry-bank carve reach so mouth walls soften into beach/shelf. */
