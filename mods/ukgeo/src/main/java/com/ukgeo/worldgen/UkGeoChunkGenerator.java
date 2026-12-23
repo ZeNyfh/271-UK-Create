@@ -2492,6 +2492,39 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         return data.vegetationLayer.sampleOrDefault(x, z, 0);
     }
 
+    /**
+     * What covers this land column, see {@link RockCover}. Null when the dataset has no greenness
+     * layer: the caller then keeps the older rule based on in-game steepness and rock type.
+     */
+    RockCover.Cover groundCover(RuntimeData data, HeightTileWindow heightWindow, int x, int z, int vegetationClass) {
+        if (data.greennessLayer == null) {
+            return null;
+        }
+        int step = RockCover.SLOPE_STEP;
+        double slope = RockCover.slopeDegrees(
+            landMetres(data, heightWindow, x - step, z), landMetres(data, heightWindow, x + step, z),
+            landMetres(data, heightWindow, x, z - step), landMetres(data, heightWindow, x, z + step));
+        return RockCover.cover(x, z, data.greennessLayer.sampleOrDefault(x, z, 0), slope,
+            landMetres(data, heightWindow, x, z), vegetationClass, isNearSea(data, heightWindow, x, z));
+    }
+
+    /** Real height in metres; sea counts as 0. */
+    private static double landMetres(RuntimeData data, HeightTileWindow heightWindow, int x, int z) {
+        return Math.max(0, HeightTileWindow.sampleDecimetresOrNodata(heightWindow, data.height, x, z)) / 10.0;
+    }
+
+    private static boolean isNearSea(RuntimeData data, HeightTileWindow heightWindow, int x, int z) {
+        int step = RockCover.COAST_REACH / 2;
+        for (int dz = -RockCover.COAST_REACH; dz <= RockCover.COAST_REACH; dz += step) {
+            for (int dx = -RockCover.COAST_REACH; dx <= RockCover.COAST_REACH; dx += step) {
+                if (HeightTileWindow.sampleDecimetresOrNodata(heightWindow, data.height, x + dx, z + dz) <= 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     boolean hasHeightData(RuntimeData data, HeightTileWindow heightWindow, int x, int z) {
         return hasHeightData(data, heightWindow, x, z, null);
     }
@@ -4756,6 +4789,12 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             if (hasHeight) {
                 steep = isLodSteep(x, z, surface);
                 coastalBeach = lodBeachSandDepth(runtime, x, z, steep) > 0;
+                RockCover.Cover cover = groundCover(runtime, null, x, z, vegetationClass);
+                if (cover != null) {
+                    // Covered rocky ground goes through the steep path too, which shows its grass.
+                    steep = steep || cover != RockCover.Cover.GRASS || vegetationClass == VEGETATION_ROCKY;
+                    exposedSurfaceRock = ChunkTerrainPlanner.coverState(cover, surfaceRock);
+                }
             }
         }
 
@@ -5661,6 +5700,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 U8OreTileLayer vegetationLayer = manifest.vegetationPath == null
                     ? null
                     : new U8OreTileLayer(manifest, "vegetation", manifest.vegetationPath, manifest.vegetationCellBlocks, manifest.paddedWidth, manifest.paddedDepth);
+                U8OreTileLayer greennessLayer = manifest.greennessPath == null
+                    ? null
+                    : new U8OreTileLayer(manifest, "greenness", manifest.greennessPath, manifest.greennessCellBlocks, manifest.paddedWidth, manifest.paddedDepth);
                 U8OreTileLayer biomeRegionLayer = manifest.biomeRegionsPath == null
                     ? null
                     : new U8OreTileLayer(manifest, "biome_regions", manifest.biomeRegionsPath, manifest.biomeRegionsCellBlocks, manifest.paddedWidth, manifest.paddedDepth);
@@ -5684,7 +5726,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                     riverFlowAzimuthLayer = new U8OreTileLayer(manifest, "river_flow_azimuth", manifest.riverFlowAzimuthPath);
                     UkGeoMod.LOGGER.info("UKGeo river stations enabled schema={}", manifest.stationSchemaVersion);
                 }
-                RuntimeData loaded = new RuntimeData(manifest, new R16HeightTileLayer(manifest), surfaceLayer, vegetationLayer, biomeRegionLayer, riverLayer, riverOrderLayer, riverHalfWidthLayer, riverDistanceLayer, riverNearestHalfWidthLayer, riverReachIdLayer, riverStationIdLayer, riverWaterYLayer, riverFlowAzimuthLayer, riverStationsEnabled, layers, OreSettings.defaults());
+                RuntimeData loaded = new RuntimeData(manifest, new R16HeightTileLayer(manifest), surfaceLayer, vegetationLayer, greennessLayer, biomeRegionLayer, riverLayer, riverOrderLayer, riverHalfWidthLayer, riverDistanceLayer, riverNearestHalfWidthLayer, riverReachIdLayer, riverStationIdLayer, riverWaterYLayer, riverFlowAzimuthLayer, riverStationsEnabled, layers, OreSettings.defaults());
                 lakeSurface = new LakeSurface(manifest.minecraftMinX, manifest.minecraftMinZ,
                     manifest.vegetationCellBlocks, manifest.width, manifest.depth, (x, z) -> {
                         if (!isLakeSourceCell(loaded, x, z, null)) {
@@ -5844,6 +5886,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             if (d.height != null) d.height.resetCacheStats();
             if (d.surfaceLayer != null) d.surfaceLayer.resetCacheStats();
             if (d.vegetationLayer != null) d.vegetationLayer.resetCacheStats();
+            if (d.greennessLayer != null) d.greennessLayer.resetCacheStats();
             if (d.biomeRegionLayer != null) d.biomeRegionLayer.resetCacheStats();
             if (d.riverLayer != null) d.riverLayer.resetCacheStats();
             if (d.riverOrderLayer != null) d.riverOrderLayer.resetCacheStats();
@@ -5889,6 +5932,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         appendCacheSnapshot(sb, "height", d.height == null ? null : d.height.cacheSnapshot());
         appendCacheSnapshot(sb, "surface", d.surfaceLayer == null ? null : d.surfaceLayer.cacheSnapshot());
         appendCacheSnapshot(sb, "veg", d.vegetationLayer == null ? null : d.vegetationLayer.cacheSnapshot());
+        appendCacheSnapshot(sb, "green", d.greennessLayer == null ? null : d.greennessLayer.cacheSnapshot());
         appendCacheSnapshot(sb, "biomeReg", d.biomeRegionLayer == null ? null : d.biomeRegionLayer.cacheSnapshot());
         appendCacheSnapshot(sb, "rivers", d.riverLayer == null ? null : d.riverLayer.cacheSnapshot());
         appendCacheSnapshot(sb, "riverDist", d.riverDistanceLayer == null ? null : d.riverDistanceLayer.cacheSnapshot());
@@ -11423,6 +11467,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         R16HeightTileLayer height,
         U8OreTileLayer surfaceLayer,
         U8OreTileLayer vegetationLayer,
+        U8OreTileLayer greennessLayer,
         U8OreTileLayer biomeRegionLayer,
         U8OreTileLayer riverLayer,
         U8OreTileLayer riverOrderLayer,

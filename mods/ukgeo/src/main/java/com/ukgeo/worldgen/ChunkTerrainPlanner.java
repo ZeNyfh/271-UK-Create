@@ -180,6 +180,7 @@ final class ChunkTerrainPlanner {
             steepFlags[index] = isSteep(surfaceGrid, gridSize, localX + BORDER, localZ + BORDER, seaLevelY);
         }
         int[] rockFloorY = buildRockFloorY(surfaceGrid, gridSize);
+        int[] turfFloorY = data.greennessLayer() == null ? null : buildTurfFloorY(surfaceGrid, gridSize);
         long beachStartNanos = detailed ? System.nanoTime() : 0L;
         int[] beachDepths = rawSurfaceGrid == null
             ? null
@@ -223,7 +224,7 @@ final class ChunkTerrainPlanner {
             generator.perf.recordWaterPlanStats(waterStats);
         }
         long oreStartNanos = System.nanoTime();
-        Plan plan = new Plan(columns, generator.buildOrePlacements(data, chunk, columns), generator.seaLevel(), caveCornerSurfaceY, rockFloorY);
+        Plan plan = new Plan(columns, generator.buildOrePlacements(data, chunk, columns), generator.seaLevel(), caveCornerSurfaceY, rockFloorY, turfFloorY);
         long oreElapsedNanos = System.nanoTime() - oreStartNanos;
         logTiming("ChunkTerrainPlanner.orePlanning", chunk, oreStartNanos);
         long totalElapsedNanos = System.nanoTime() - startNanos;
@@ -358,6 +359,13 @@ final class ChunkTerrainPlanner {
         );
         BlockState surfaceRock = hasHeightData ? generator.sampleSurfaceRock(data, worldX, worldZ, terrainTop) : generator.defaultBaseRock(terrainTop);
         BlockState exposedSurfaceRock = exposedSurfaceRock(worldX, worldZ, surfaceRock);
+        RockCover.Cover cover = hasHeightData ? generator.groundCover(data, heightWindow, worldX, worldZ, vegetationClass) : null;
+        if (cover != null) {
+            // The real place decides, not the rock type or the in-game slope. Rock and turf are written like a
+            // steep column, whose top block is exposedSurfaceRock.
+            steep = steep || cover != RockCover.Cover.GRASS;
+            exposedSurfaceRock = coverState(cover, surfaceRock);
+        }
         columns[index] = new ColumnPlan(top, terrainTop, columnTop, steep, beachSandDepth, river, vegetationClass, surfaceRock, exposedSurfaceRock, hasHeightData);
     }
 
@@ -433,7 +441,8 @@ final class ChunkTerrainPlanner {
                     plan.seaLevelY(),
                     caveMask,
                     vanillaTop,
-                    plan.rockFloorY() == null ? Integer.MAX_VALUE : plan.rockFloorY()[localZ * CHUNK_SIZE + localX]
+                    plan.rockFloorY() == null ? Integer.MAX_VALUE : plan.rockFloorY()[localZ * CHUNK_SIZE + localX],
+                    plan.turfFloorY() == null ? Integer.MAX_VALUE : plan.turfFloorY()[localZ * CHUNK_SIZE + localX]
                 );
                 if (DEBUG_GEN_TIMINGS) {
                     fillNanos += System.nanoTime() - fillStartNanos;
@@ -3373,6 +3382,28 @@ final class ChunkTerrainPlanner {
         return floor;
     }
 
+    /** Lowest ground directly beside each column (pre-river grid): its sides are open to the air down to there. */
+    static int[] buildTurfFloorY(int[] surfaceGrid, int gridSize) {
+        int[] floor = new int[CHUNK_SIZE * CHUNK_SIZE];
+        for (int localZ = 0; localZ < CHUNK_SIZE; localZ++) {
+            for (int localX = 0; localX < CHUNK_SIZE; localX++) {
+                int at = (localZ + BORDER) * gridSize + BORDER + localX;
+                floor[localZ * CHUNK_SIZE + localX] = Math.min(
+                    Math.min(surfaceGrid[at - 1], surfaceGrid[at + 1]),
+                    Math.min(surfaceGrid[at - gridSize], surfaceGrid[at + gridSize]));
+            }
+        }
+        return floor;
+    }
+
+    /** A step taller than this is a rock face, not a grassy bank. */
+    static final int MAX_TURF_STEP = 5;
+
+    static boolean hasTurfSides(int terrainTop, int turfFloorY) {
+        int step = terrainTop - turfFloorY;
+        return step >= 2 && step <= MAX_TURF_STEP;
+    }
+
     /**
      * Rock below the shallow geology layer: the column's geology where its side is exposed (down to
      * {@code geologyFloorY}), otherwise stone or deepslate. Loose sand becomes sandstone so cliff
@@ -3463,7 +3494,8 @@ final class ChunkTerrainPlanner {
         int seaLevelY,
         CaveMask caveMask,
         int vanillaTop,
-        int rockFloorY
+        int rockFloorY,
+        int turfFloorY
     ) {
         int terrainTop = column.terrainTop();
         int columnTop = column.columnTop();
@@ -3481,6 +3513,9 @@ final class ChunkTerrainPlanner {
         int geologyFloorY = column.hasHeightData() ? geologyFloorY(terrainTop, rockFloorY, geologyDepth(surfaceRock)) : Integer.MAX_VALUE;
         // Cliff faces show bare rock under the grass edge instead of a dirt band.
         boolean bareCliff = column.hasHeightData() && !river.hasWater() && isCliffColumn(terrainTop, rockFloorY);
+        // Grassy slopes stay green down each step, where dirt would show as brown stripes.
+        boolean turfSides = column.hasHeightData() && !river.hasWater() && column.beachSandDepth() == 0
+            && isGreen(exposedSurfaceRock) && hasTurfSides(terrainTop, turfFloorY);
         for (int y = minBuildY + 1; y < stoneTop; y++) {
             boolean allowCave = !steep || y < terrainTop - 8;
             CaveState caveState = y <= terrainTop && allowCave && caveMask.mayCarveAtY(y, vanillaTop)
@@ -3524,7 +3559,9 @@ final class ChunkTerrainPlanner {
                 continue;
             }
             BlockState state = columnStateFor(y, terrainTop, minBuildY, surfaceRock, exposedSurfaceRock, steep, river, originalSurfaceY, beachSandDepth, vegetationClass, seaLevelY);
-            if (bareCliff && y < terrainTop && state.is(Blocks.DIRT)) {
+            if (turfSides && y < terrainTop && y > turfFloorY && !state.isAir()) {
+                state = Blocks.MOSS_BLOCK.defaultBlockState();
+            } else if (bareCliff && y < terrainTop && state.is(Blocks.DIRT)) {
                 state = deepRockState(y, Integer.MIN_VALUE, surfaceRock);
             } else if (y < terrainTop - 3 && (state.is(Blocks.STONE) || state.is(Blocks.DEEPSLATE))) {
                 state = deepRockState(y, geologyFloorY, surfaceRock);
@@ -3744,7 +3781,7 @@ final class ChunkTerrainPlanner {
      * plain-stone band here turned chalk and limestone cliffs grey.
      */
     static BlockState steepSubsurfaceState(int y, int surfaceY, BlockState surfaceRock, BlockState exposedSurfaceRock) {
-        if (!exposedSurfaceRock.is(Blocks.GRASS_BLOCK)) {
+        if (!isGreen(exposedSurfaceRock)) {
             return exposedSurfaceRock;
         }
         if (steepSubsurfaceMaterial(y, surfaceY) == SteepSubsurfaceMaterial.DIRT) {
@@ -3764,6 +3801,18 @@ final class ChunkTerrainPlanner {
     enum SteepSubsurfaceMaterial {
         DIRT,
         ROCK
+    }
+
+    static BlockState coverState(RockCover.Cover cover, BlockState surfaceRock) {
+        return switch (cover) {
+            case ROCK -> surfaceRock;
+            case TURF -> Blocks.MOSS_BLOCK.defaultBlockState();
+            case GRASS -> Blocks.GRASS_BLOCK.defaultBlockState();
+        };
+    }
+
+    private static boolean isGreen(BlockState state) {
+        return state.is(Blocks.GRASS_BLOCK) || state.is(Blocks.MOSS_BLOCK);
     }
 
     static BlockState exposedSurfaceRock(int worldX, int worldZ, BlockState surfaceRock) {
@@ -3901,13 +3950,13 @@ final class ChunkTerrainPlanner {
      * @param rockFloorY per column, the lowest ground within {@link #ROCK_FLOOR_RADIUS} blocks: how far
      *     down this column's side is open to the air (a cliff face), or null to use only the shallow layer.
      */
-    record Plan(ColumnPlan[] columns, OrePlacement[] orePlacements, int seaLevelY, int[] caveCornerSurfaceY, int[] rockFloorY) {
+    record Plan(ColumnPlan[] columns, OrePlacement[] orePlacements, int seaLevelY, int[] caveCornerSurfaceY, int[] rockFloorY, int[] turfFloorY) {
         Plan(ColumnPlan[] columns, OrePlacement[] orePlacements, int seaLevelY) {
-            this(columns, orePlacements, seaLevelY, null, null);
+            this(columns, orePlacements, seaLevelY, null, null, null);
         }
 
         Plan(ColumnPlan[] columns, OrePlacement[] orePlacements, int seaLevelY, int[] caveCornerSurfaceY) {
-            this(columns, orePlacements, seaLevelY, caveCornerSurfaceY, null);
+            this(columns, orePlacements, seaLevelY, caveCornerSurfaceY, null, null);
         }
     }
 

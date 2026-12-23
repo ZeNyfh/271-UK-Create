@@ -299,3 +299,10 @@ The mod does not compile against Create. Zinc ore block ids are resolved by regi
 ## BlueMap UK border markers
 
 The live web map's UK outline is generated from the height layer by `tools/ukgeo-tools/scripts/export_bluemap_uk_border.py`. Setup, sync and `/bluemap reload` steps: [`config/server/README.md`](../../config/server/README.md#bluemap-live-web-map).
+
+## Grass or bare rock
+
+When the dataset has a `greenness` layer (built by ukgeo-tools `make-greenness-tiles`), `RockCover` decides what covers each
+land column: bare geology, turf (moss, green on its sides too) or ordinary grass. It uses how green the place is in
+satellite data and how steep it really is, never the rock type. Sea cliffs turn to rock at a gentler slope than inland
+ones. Without the layer the older rule applies: in-game steepness, with some rock types mostly kept under grass.

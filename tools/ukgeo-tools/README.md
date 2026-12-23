@@ -237,6 +237,19 @@ Build a Chunky CSV of chunks that intersect metal ore layers (default coal/iron/
 
 Copy the CSV to `config/chunky/ores_metals.csv` on the server and run `chunky pattern csv ores_metals` then `chunky start`. See [mods/ukgeo README](../../mods/ukgeo/README.md#ore-only-chunky-pregen-csv).
 
+## Greenness (grass or bare rock)
+
+`make-greenness-tiles` adds a `greenness` layer, 2 blocks per cell, one byte per cell: `0` is no data, otherwise the
+greenest NDVI of the year is `value * 0.008 - 1`. The mod's `RockCover` combines it with the real slope to decide
+whether a hillside shows its rock or keeps its grass. Without the layer the mod uses its older steepness rule.
+
+```bash
+.venv/bin/ukgeo make-greenness-tiles --root uk_world_data_gb
+```
+
+It reads the parts it needs straight from ESA's public bucket. Source: ESA WorldCover 2021 v200 NDVI composite, CC BY 4.0,
+contains modified Copernicus Sentinel data (2021).
+
 ## Trees layer
 
 CORINE (the vegetation layer) only maps areas of 25 ha or more, so most real trees are missing from it.

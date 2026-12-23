@@ -46,6 +46,9 @@ public final class TileManifest {
     public final String vegetationExtension;
     public final int vegetationCellBlocks;
     public final Map<Integer, VegetationClass> vegetationClasses;
+    public final String greennessPath;
+    public final String greennessExtension;
+    public final int greennessCellBlocks;
     public final String biomeRegionsPath;
     public final String biomeRegionsExtension;
     public final int biomeRegionsCellBlocks;
@@ -138,6 +141,17 @@ public final class TileManifest {
             this.vegetationPath = null;
             this.vegetationExtension = DEFAULT_U8_EXTENSION;
             this.vegetationCellBlocks = 1;
+        }
+        JsonObject greenness = json.getAsJsonObject("greenness");
+        if (greenness != null) {
+            this.greennessPath = greenness.get("path").getAsString();
+            this.greennessExtension = extension(greenness, DEFAULT_U8_EXTENSION);
+            this.u8Storages.put("greenness", LayerStorage.fromLayer(greenness, this.greennessPath, this.greennessExtension, ".u8rg", 0));
+            this.greennessCellBlocks = greenness.has("cell_blocks") ? Math.max(1, greenness.get("cell_blocks").getAsInt()) : 1;
+        } else {
+            this.greennessPath = null;
+            this.greennessExtension = DEFAULT_U8_EXTENSION;
+            this.greennessCellBlocks = 1;
         }
         this.biomeRegionClasses = new LinkedHashMap<>();
         JsonObject biomeRegions = json.getAsJsonObject("biome_regions");
@@ -266,6 +280,7 @@ public final class TileManifest {
         return switch (layerName) {
             case "surface_geology" -> surfaceGeologyExtension;
             case "vegetation" -> vegetationExtension;
+            case "greenness" -> greennessExtension;
             case "biome_regions" -> biomeRegionsExtension;
             case "rivers", "river_order", "river_half_width", "river_distance", "river_nearest_half_width" -> riversExtension;
             case "river_flow_azimuth" -> riverFlowAzimuthExtension;

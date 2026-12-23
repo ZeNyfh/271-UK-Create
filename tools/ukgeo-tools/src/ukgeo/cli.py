@@ -42,6 +42,7 @@ from .surface import make_surface_geology_tiles as make_surface_geology_tiles_im
 from .ni_height import add_osni_height_tiles as add_osni_height_tiles_impl
 from .tidal_flats import mark_tidal_strip_as_sea as mark_tidal_strip_as_sea_impl
 from .vegetation import make_vegetation_tiles as make_vegetation_tiles_impl
+from .greenness import make_greenness_tiles as make_greenness_tiles_impl
 from .trees import make_tree_tiles as make_tree_tiles_impl
 from .trees import make_yew_points as make_yew_points_impl
 from .trees import make_cherry_spots as make_cherry_spots_impl
@@ -454,6 +455,15 @@ def make_tree_tiles(
 ) -> None:
     """Write the trees layer (density + tree type per vegetation cell) and add it to the manifest."""
     console.print(make_tree_tiles_impl(root, nfi, list(osm), jobs=jobs))
+
+
+@app.command("make-greenness-tiles")
+def make_greenness_tiles(
+    root: Path = typer.Option(..., "--root", help="Dataset folder with manifest.json and the vegetation layer (e.g. uk_world_data_gb)."),
+    jobs: int = typer.Option(6, "--jobs", help="Tiles to fetch and resample in parallel."),
+) -> None:
+    """Write the greenness layer (satellite NDVI, tells grassy slopes from bare rock) and add it to the manifest."""
+    console.print(make_greenness_tiles_impl(root, jobs=jobs))
 
 
 @app.command("make-yew-points")
