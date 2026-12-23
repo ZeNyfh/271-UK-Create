@@ -7,8 +7,8 @@
 # filled from the nearest BGS class (`coast_fill_blocks`), so cliff edges keep their rock.
 #
 # Block choice is visual first, geology second:
-#   chalk -> calcite (white), limestone -> create:limestone (cream), Old/New Red Sandstone and the
-#   Mercia Mudstone -> red_sandstone / terracotta, younger grey mudstone and shale (Lias, Gault,
+#   chalk -> calcite (white), limestone -> create:limestone (cream), all sandstone -> sandstone, the
+#   Mercia Mudstone and other red mudstone -> terracotta, younger grey mudstone and shale (Lias, Gault,
 #   Wealden, Coal Measures) -> tuff (dull grey), only old cleaved mudstone/slate/pelite/schist
 #   (Wales, Lake District, Southern Uplands, Cornwall killas, Highlands) -> deepslate.
 classes:
@@ -79,9 +79,10 @@ classes:
     color: "#4b3728"
   red_sandstone:
     id: 13
-    block: minecraft:red_sandstone
+    # Red sandstone was far too orange for real cliffs such as Nottingham's Castle Rock.
+    block: minecraft:sandstone
     fallback_block: minecraft:sandstone
-    color: "#b5622f"
+    color: "#c6ad68"
   red_mudstone:
     id: 14
     block: minecraft:terracotta

@@ -96,7 +96,7 @@ Generate a categorical surface geology skin from the same 625k data:
   --out ./uk_world_data
 ```
 
-`examples/surface_geology_625k.yml` classifies each bedrock polygon by its dominant (first-listed) rock in `RCS_D`, its age and its group (`classifier.rules`, first match wins), so a mudstone-led unit is mudstone even if it also lists limestone. Every BGS polygon gets a class (`bedrock_stone` when nothing matches), and gaps of up to `coast_fill_blocks` between the polygons and the coastline take the nearest BGS class, so cliff edges keep their rock. Blocks: chalk = calcite, limestone = Create limestone, red beds (Old/New Red Sandstone, Mercia Mudstone) = red sandstone / terracotta, younger grey mudstone and shale = tuff, and only pre-Carboniferous mudstone, slate, pelite and schist = deepslate.
+`examples/surface_geology_625k.yml` classifies each bedrock polygon by its dominant (first-listed) rock in `RCS_D`, its age and its group (`classifier.rules`, first match wins), so a mudstone-led unit is mudstone even if it also lists limestone. Every BGS polygon gets a class (`bedrock_stone` when nothing matches), and gaps of up to `coast_fill_blocks` between the polygons and the coastline take the nearest BGS class, so cliff edges keep their rock. Blocks: chalk = calcite, limestone = Create limestone, all sandstone, including Old/New Red Sandstone = sandstone, red mudstone (Mercia Mudstone) = terracotta, younger grey mudstone and shale = tuff, and only pre-Carboniferous mudstone, slate, pelite and schist = deepslate.
 
 Fill Republic of Ireland zeros from EGDI without overwriting BGS GB/NI. `--fill-only` only paints zero cells; `pack_layer_regions` then merge-packs sparse raws into existing regions:
 
