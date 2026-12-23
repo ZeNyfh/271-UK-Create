@@ -233,6 +233,11 @@ fi
   --manifest "$TMP_ROOT/manifest.json" \
   --out "$TMP_ROOT"
 
+# After every step that reads or writes heights: keeps fen marsh off the coast.
+"$UKGEO" mark-tidal-strip-as-sea \
+  --manifest "$TMP_ROOT/manifest.json" \
+  --out "$TMP_ROOT"
+
 if [[ "$PACK_TILE_REGIONS" == "true" ]]; then
   pack_args=(pack-tile-regions "$TMP_ROOT" --region-tiles "$PACK_REGION_TILES")
   if [[ "$PACK_DELETE_RAW" == "true" ]]; then

@@ -40,6 +40,7 @@ from .rivers import load_river_edges as load_river_edges_impl
 from .rivers import make_river_tiles as make_river_tiles_impl
 from .surface import make_surface_geology_tiles as make_surface_geology_tiles_impl
 from .ni_height import add_osni_height_tiles as add_osni_height_tiles_impl
+from .tidal_flats import mark_tidal_strip_as_sea as mark_tidal_strip_as_sea_impl
 from .vegetation import make_vegetation_tiles as make_vegetation_tiles_impl
 from .trees import make_tree_tiles as make_tree_tiles_impl
 from .trees import make_yew_points as make_yew_points_impl
@@ -526,6 +527,14 @@ def mask_height_to_bgs_land(
         preserve_height_overlays=preserve_height_overlays,
         debug_geotiff=debug_geotiff,
     )
+
+
+@app.command("mark-tidal-strip-as-sea")
+def mark_tidal_strip_as_sea(
+    manifest: Path = typer.Option(..., "--manifest"),
+    out: Path = typer.Option(..., "--out"),
+) -> None:
+    mark_tidal_strip_as_sea_impl(manifest_path=manifest, out=out)
 
 
 @app.command("validate-tiles")

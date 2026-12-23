@@ -134,6 +134,16 @@ The old Northern Ireland OSNI 50m DTM overlay remains available for manual legac
   --resampling bilinear
 ```
 
+Mark the flat tidal strip along the coast as open sea. Run it once, after all other steps that read or write heights; it works on raw or packed tiles:
+
+```bash
+.venv/bin/ukgeo mark-tidal-strip-as-sea \
+  --manifest ./uk_world_data/manifest.json \
+  --out ./uk_world_data
+```
+
+OS Terrain 50 gives the sea next to the shore a constant height such as -2.4 m, which the mod would otherwise turn into fen marsh. Flat below-zero patches that touch the sea, or larger ones close to it, are set to -6 m; sloping beaches and inland fens keep their heights.
+
 Generate GB river mask tiles from OS Open Rivers:
 
 ```bash
