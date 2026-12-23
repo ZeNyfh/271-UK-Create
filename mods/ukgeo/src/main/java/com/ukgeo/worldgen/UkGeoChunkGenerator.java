@@ -72,6 +72,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoublePlantBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
+import net.minecraft.world.level.block.state.properties.IntegerProperty;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
@@ -432,47 +433,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             return flat;
         });
     }
-    private static final String[] MODDED_ARABLE_PLANTS = {
-        "farmersdelight:wild_cabbages",
-        "farmersdelight:wild_onions",
-        "farmersdelight:wild_tomatoes",
-        "farmersdelight:wild_carrots",
-        "farmersdelight:wild_potatoes",
-        "farmersdelight:wild_beetroots"
-    };
-    private static final String[] MODDED_GRASSLAND_PLANTS = {
-        "farmersdelight:wild_cabbages",
-        "farmersdelight:wild_onions",
-        "farmersdelight:wild_carrots",
-        "farmersdelight:wild_potatoes",
-        "wildernature:bluebell",
-        "wildernature:lavender",
-        "wildernature:thistle"
-    };
-    private static final String[] MODDED_HEATH_PLANTS = {
-        "wildernature:heather",
-        "wildernature:lavender",
-        "wildernature:thistle",
-        "wildernature:bluebell"
-    };
-    private static final String[] MODDED_WETLAND_PLANTS = {
-        "wildernature:cattail",
-        "wildernature:reed",
-        "wildernature:sedge"
-    };
-    private static final String[] MODDED_BROADLEAF_PLANTS = {
-        "farmersdelight:brown_mushroom_colony",
-        "farmersdelight:red_mushroom_colony",
-        "wildernature:bluebell",
-        "wildernature:small_fern",
-        "wildernature:fern"
-    };
-    private static final String[] MODDED_CONIFER_PLANTS = {
-        "farmersdelight:brown_mushroom_colony",
-        "farmersdelight:red_mushroom_colony",
-        "wildernature:small_fern",
-        "wildernature:fern"
-    };
     private static final List<ResourceKey<PlacedFeature>> VANILLA_TREE_FEATURES = List.of(
         VegetationPlacements.TREES_PLAINS,
         VegetationPlacements.TREES_BIRCH_AND_OAK,
@@ -5662,6 +5622,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     private OptionalBlock blockState(String id) {
         Block block = BuiltInRegistries.BLOCK.get(ResourceLocation.parse(id));
         if (block == Blocks.AIR && !"minecraft:air".equals(id)) {
+            // Once per id (the result is cached): a mod is missing or renamed the block.
+            UkGeoMod.LOGGER.warn("UKGeo optional plant {} is not a registered block; it will not generate", id);
             return new OptionalBlock(null);
         }
         return new OptionalBlock(block.defaultBlockState());
@@ -6933,6 +6895,13 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 if (!column.hasHeightData()) {
                     continue;
                 }
+                if (column.coastalBeach()) {
+                    // Ground flora skips beaches; they only get the odd sandy shrub.
+                    if (placeBeachShrub(chunk, cursor, column, surfaceMap, localX, localZ, worldX, worldZ)) {
+                        placedCount++;
+                    }
+                    continue;
+                }
                 int vegetationClass = column.vegetationClass();
                 if (vegetationClass == 0 || vegetationClass == VEGETATION_FRESHWATER) {
                     continue;
@@ -7762,8 +7731,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             case VEGETATION_ARABLE -> 0.18;
             case VEGETATION_IMPROVED_GRASSLAND, VEGETATION_NEUTRAL_GRASSLAND -> 0.08;
             case VEGETATION_CALCAREOUS_GRASSLAND -> 0.07;
-            case VEGETATION_ACID_GRASSLAND, VEGETATION_HEATH -> 0.09;
-            case VEGETATION_WETLAND -> 0.12;
             case VEGETATION_BROADLEAF_WOODLAND, VEGETATION_CONIFER_WOODLAND -> 0.06;
             default -> 0.0;
         };
@@ -7772,12 +7739,10 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         }
 
         String[] candidates = switch (vegetationClass) {
-            case VEGETATION_ARABLE -> MODDED_ARABLE_PLANTS;
-            case VEGETATION_IMPROVED_GRASSLAND, VEGETATION_NEUTRAL_GRASSLAND, VEGETATION_CALCAREOUS_GRASSLAND -> MODDED_GRASSLAND_PLANTS;
-            case VEGETATION_ACID_GRASSLAND, VEGETATION_HEATH -> MODDED_HEATH_PLANTS;
-            case VEGETATION_WETLAND -> MODDED_WETLAND_PLANTS;
-            case VEGETATION_BROADLEAF_WOODLAND -> MODDED_BROADLEAF_PLANTS;
-            case VEGETATION_CONIFER_WOODLAND -> MODDED_CONIFER_PLANTS;
+            case VEGETATION_ARABLE -> ModdedFlora.ARABLE;
+            case VEGETATION_IMPROVED_GRASSLAND, VEGETATION_NEUTRAL_GRASSLAND, VEGETATION_CALCAREOUS_GRASSLAND -> ModdedFlora.GRASSLAND;
+            case VEGETATION_BROADLEAF_WOODLAND -> ModdedFlora.BROADLEAF;
+            case VEGETATION_CONIFER_WOODLAND -> ModdedFlora.CONIFER;
             default -> null;
         };
         if (candidates == null || candidates.length == 0) {
@@ -7788,10 +7753,53 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             String id = candidates[(start + i) % candidates.length];
             BlockState state = optionalPlantState(id);
             if (state != null) {
+                if (ModdedFlora.HAZELNUT_BUSH.equals(id)) {
+                    return withAge(state, ModdedFlora.hazelAge(hashUnit(worldX, worldZ, 0x48415a454c414745L)));
+                }
                 return state;
             }
         }
         return null;
+    }
+
+    private static BlockState withAge(BlockState state, int age) {
+        if (state.getBlock().getStateDefinition().getProperty("age") instanceof IntegerProperty ageProperty
+            && ageProperty.getPossibleValues().contains(age)) {
+            return state.setValue(ageProperty, age);
+        }
+        return state;
+    }
+
+    /** Sandy shrub on dry coastal beach sand, in clumps (ground flora never runs on beaches). */
+    private boolean placeBeachShrub(
+        ChunkAccess chunk,
+        BlockPos.MutableBlockPos cursor,
+        ChunkTerrainPlanner.ColumnPlan column,
+        Heightmap surfaceMap,
+        int localX,
+        int localZ,
+        int worldX,
+        int worldZ
+    ) {
+        if (!ENABLE_SAFE_MODDED_PLANTS || column.steep() || column.river().hasWater()) {
+            return false;
+        }
+        double patch = (valueNoise(worldX, worldZ, 0.06, 0x5348525542504154L) + 1.0) * 0.5;
+        if (!ModdedFlora.beachShrubAt(patch, hashUnit(worldX, worldZ, 0x5348525542524f4cL))) {
+            return false;
+        }
+        BlockState shrub = optionalPlantState(ModdedFlora.SANDY_SHRUB);
+        if (shrub == null) {
+            return false;
+        }
+        int top = surfaceMap.getHighestTaken(localX, localZ);
+        if (top <= seaLevelY || top < chunk.getMinBuildHeight() + 1 || top >= chunk.getMaxBuildHeight() - 2) {
+            return false;
+        }
+        if (!chunk.getBlockState(cursor.set(localX, top, localZ)).is(BlockTags.SAND)) {
+            return false;
+        }
+        return placePlant(chunk, cursor, localX, top + 1, localZ, shrub);
     }
 
     private BlockState optionalPlantState(String id) {
