@@ -18,6 +18,7 @@ import net.neoforged.neoforge.event.level.ChunkWatchEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import com.ukgeo.worldgen.pregen.ChunkyPregenWatchdog;
+import net.neoforged.neoforge.registries.NeoForgeRegistries;
 import net.neoforged.neoforge.registries.RegisterEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -42,6 +43,9 @@ public final class UkGeoMod {
         NeoForge.EVENT_BUS.addListener(UkGeoMod::onChunkLoad);
         NeoForge.EVENT_BUS.addListener(UkGeoMod::onChunkWatch);
         NeoForge.EVENT_BUS.addListener(UkGeoMod::onChunkSent);
+        NeoForge.EVENT_BUS.addListener(FloraBackfill::onChunkLoad);
+        NeoForge.EVENT_BUS.addListener(FloraBackfill::onServerTick);
+        NeoForge.EVENT_BUS.addListener(FloraBackfill::onRegisterCommands);
         maybeInitDistantHorizonsLodGenerator();
     }
 
@@ -104,5 +108,6 @@ public final class UkGeoMod {
     private void register(RegisterEvent event) {
         event.register(Registries.CHUNK_GENERATOR, HEIGHTMAP_ID, () -> (MapCodec<? extends ChunkGenerator>) UkGeoChunkGenerator.CODEC);
         event.register(Registries.BIOME_SOURCE, VEGETATION_BIOME_SOURCE_ID, () -> (MapCodec<? extends BiomeSource>) UkGeoVegetationBiomeSource.CODEC);
+        event.register(NeoForgeRegistries.Keys.ATTACHMENT_TYPES, FloraBackfill.DONE_ID, () -> FloraBackfill.DONE);
     }
 }

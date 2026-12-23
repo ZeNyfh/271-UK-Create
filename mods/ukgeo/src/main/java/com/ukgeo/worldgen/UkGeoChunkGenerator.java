@@ -56,6 +56,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.NaturalSpawner;
 import net.minecraft.world.level.NoiseColumn;
@@ -6910,9 +6911,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 if (baseDensity <= 0.0) {
                     continue;
                 }
-                double patch = (valueNoise(worldX, worldZ, 0.045, 0x464c4f5241504154L) + 1.0) * 0.5;
-                double cluster = patch < FLORA_CLUSTER_THRESHOLD ? 0.0 : smoothstep((patch - FLORA_CLUSTER_THRESHOLD) / (1.0 - FLORA_CLUSTER_THRESHOLD));
-                double clusterRoll = hashUnit(worldX, worldZ, pos.toLong() ^ 0x464c4f52414d4943L);
+                double cluster = floraCluster(worldX, worldZ);
+                double clusterRoll = floraClusterRoll(pos, worldX, worldZ);
                 double ambientRoll = hashUnit(worldX, worldZ, pos.toLong() ^ 0x414d42464c4f5241L);
                 if (!shouldEvaluateFloraColumn(vegetationClass, baseDensity, cluster, clusterRoll, ambientRoll)) {
                     continue;
@@ -7530,14 +7530,10 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         double clusterRoll,
         double ambientRoll
     ) {
-        if (cluster <= 0.0) {
+        double choice = clusterFloraChoice(chunkPos, baseDensity, cluster, clusterRoll, worldX, worldZ);
+        if (Double.isNaN(choice)) {
             return placeAmbientGroundFlora(chunk, cursor, chunkPos, vegetationClass, localX, y, localZ, worldX, worldZ, ambientRoll);
         }
-        double density = Math.clamp(baseDensity * FLORA_DENSITY_MULTIPLIER * lerp(0.35, 1.0, cluster) * FLORA_CLUSTER_FILL_MULTIPLIER, 0.0, 0.48);
-        if (clusterRoll > density) {
-            return placeAmbientGroundFlora(chunk, cursor, chunkPos, vegetationClass, localX, y, localZ, worldX, worldZ, ambientRoll);
-        }
-        double choice = hashUnit(worldX, worldZ, chunkPos.toLong() ^ 0x464c4f524143484fL);
         BlockState plant = plannedGroundFloraState(vegetationClass, worldX, worldZ, choice);
         if (plant == null) {
             return false;
@@ -7550,6 +7546,27 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             return placeDoublePlant(chunk, cursor, localX, y, localZ, Blocks.LARGE_FERN.defaultBlockState());
         }
         return placePlant(chunk, cursor, localX, y, localZ, plant);
+    }
+
+    private static double floraCluster(int worldX, int worldZ) {
+        double patch = (valueNoise(worldX, worldZ, 0.045, 0x464c4f5241504154L) + 1.0) * 0.5;
+        return patch < FLORA_CLUSTER_THRESHOLD ? 0.0 : smoothstep((patch - FLORA_CLUSTER_THRESHOLD) / (1.0 - FLORA_CLUSTER_THRESHOLD));
+    }
+
+    private static double floraClusterRoll(ChunkPos chunkPos, int worldX, int worldZ) {
+        return hashUnit(worldX, worldZ, chunkPos.toLong() ^ 0x464c4f52414d4943L);
+    }
+
+    /** The cluster-path plant choice for a flora column, or NaN when it takes the ambient path. */
+    private static double clusterFloraChoice(ChunkPos chunkPos, double baseDensity, double cluster, double clusterRoll, int worldX, int worldZ) {
+        if (cluster <= 0.0) {
+            return Double.NaN;
+        }
+        double density = Math.clamp(baseDensity * FLORA_DENSITY_MULTIPLIER * lerp(0.35, 1.0, cluster) * FLORA_CLUSTER_FILL_MULTIPLIER, 0.0, 0.48);
+        if (clusterRoll > density) {
+            return Double.NaN;
+        }
+        return hashUnit(worldX, worldZ, chunkPos.toLong() ^ 0x464c4f524143484fL);
     }
 
     private boolean placeAmbientGroundFlora(
@@ -7770,6 +7787,107 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         return state;
     }
 
+    private static boolean beachShrubRoll(int worldX, int worldZ) {
+        double patch = (valueNoise(worldX, worldZ, 0.06, 0x5348525542504154L) + 1.0) * 0.5;
+        return ModdedFlora.beachShrubAt(patch, hashUnit(worldX, worldZ, 0x5348525542524f4cL));
+    }
+
+    /**
+     * Flora backfill for a chunk generated before {@link ModdedFlora}: puts hazel and sandy shrub in the
+     * columns new generation would, on undisturbed ground, replacing at most a short plant. Column checks
+     * use {@link #sampleLodColumn}, which mirrors the chunk planner. Returns the number of blocks placed.
+     */
+    public int backfillModdedFlora(ServerLevel level, LevelChunk chunk) {
+        RuntimeData data = data();
+        if (!ENABLE_SAFE_MODDED_PLANTS || data == null || data.vegetationLayer == null) {
+            return 0;
+        }
+        ChunkPos pos = chunk.getPos();
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        int maxY = chunk.getMaxBuildHeight() - 2;
+        int placed = 0;
+        for (int localZ = 0; localZ < 16; localZ++) {
+            for (int localX = 0; localX < 16; localX++) {
+                int worldX = pos.getMinBlockX() + localX;
+                int worldZ = pos.getMinBlockZ() + localZ;
+                int top = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, localX, localZ);
+                if (top <= seaLevelY || top + 1 >= maxY) {
+                    continue;
+                }
+                BlockState ground = chunk.getBlockState(cursor.set(localX, top, localZ));
+                BlockState want;
+                if (ground.is(BlockTags.SAND)) {
+                    want = backfillBeachShrub(worldX, worldZ, top);
+                } else if (isFloraGround(ground)) {
+                    want = backfillHazel(data, pos, worldX, worldZ, top);
+                } else {
+                    continue;
+                }
+                if (want == null) {
+                    continue;
+                }
+                BlockState spot = chunk.getBlockState(cursor.set(localX, top + 1, localZ));
+                if (spot.is(want.getBlock()) || !backfillReplaceable(spot)) {
+                    continue;
+                }
+                level.setBlock(cursor.set(worldX, top + 1, worldZ), want, Block.UPDATE_CLIENTS);
+                placed++;
+            }
+        }
+        return placed;
+    }
+
+    private BlockState backfillHazel(RuntimeData data, ChunkPos pos, int worldX, int worldZ, int top) {
+        int vegetationClass = sampleVegetationClass(data, worldX, worldZ);
+        if (vegetationClass != VEGETATION_BROADLEAF_WOODLAND) {
+            return null;
+        }
+        double choice = clusterFloraChoice(pos, floraBaseDensity(vegetationClass), floraCluster(worldX, worldZ),
+            floraClusterRoll(pos, worldX, worldZ), worldX, worldZ);
+        if (Double.isNaN(choice) || choice < tallFloraChance(vegetationClass, floraCluster(worldX, worldZ))) {
+            return null; // ambient flora, or a large fern takes the column
+        }
+        BlockState plant = moddedPlantForClass(vegetationClass, worldX, worldZ);
+        BlockState hazel = optionalPlantState(ModdedFlora.HAZELNUT_BUSH);
+        if (plant == null || hazel == null || !plant.is(hazel.getBlock())) {
+            return null;
+        }
+        LodColumnSample column = sampleLodColumn(worldX, worldZ);
+        if (column.steep() || column.coastalBeach() || column.riverWater() || column.terrainFloorY() != top) {
+            return null;
+        }
+        return plant;
+    }
+
+    private BlockState backfillBeachShrub(int worldX, int worldZ, int top) {
+        if (!beachShrubRoll(worldX, worldZ)) {
+            return null;
+        }
+        BlockState shrub = optionalPlantState(ModdedFlora.SANDY_SHRUB);
+        if (shrub == null) {
+            return null;
+        }
+        LodColumnSample column = sampleLodColumn(worldX, worldZ);
+        if (!column.coastalBeach() || column.steep() || column.riverWater()) {
+            return null;
+        }
+        return shrub;
+    }
+
+    /** Air or a short plant ground flora could have placed; never a double plant or anything built. */
+    private boolean backfillReplaceable(BlockState spot) {
+        if (spot.isAir() || spot.is(Blocks.SHORT_GRASS) || spot.is(Blocks.FERN) || spot.is(Blocks.DEAD_BUSH) || spot.is(BlockTags.SMALL_FLOWERS)) {
+            return true;
+        }
+        for (String id : ModdedFlora.CONIFER) { // the mushroom colonies
+            BlockState colony = optionalPlantState(id);
+            if (colony != null && spot.is(colony.getBlock())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Sandy shrub on dry coastal beach sand, in clumps (ground flora never runs on beaches). */
     private boolean placeBeachShrub(
         ChunkAccess chunk,
@@ -7784,8 +7902,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         if (!ENABLE_SAFE_MODDED_PLANTS || column.steep() || column.river().hasWater()) {
             return false;
         }
-        double patch = (valueNoise(worldX, worldZ, 0.06, 0x5348525542504154L) + 1.0) * 0.5;
-        if (!ModdedFlora.beachShrubAt(patch, hashUnit(worldX, worldZ, 0x5348525542524f4cL))) {
+        if (!beachShrubRoll(worldX, worldZ)) {
             return false;
         }
         BlockState shrub = optionalPlantState(ModdedFlora.SANDY_SHRUB);

@@ -116,6 +116,12 @@ Every river slopes down from its bank with the same profile as a half-width-10 r
 
 Where a river meets ocean, the river bed and the estuary floor follow one slope away from dry land (`RiverOceanTransition.SHORE_SLOPE_PER_BLOCK`). The estuary floor is never shallower than the coastal shelf and never deeper than the open sea floor. Through London the tidal Thames has no height data mid-channel and is generated as ocean. Its banks now slope down into the deep middle; before this change they formed a flat shelf 2 blocks deep and about 25 blocks wide.
 
+### Modded flora and the flora backfill
+
+UKGeo plants Farmer's Delight and Wilder Nature flora itself (`ModdedFlora`); the mods' own biome features do not run (full biome decoration is opt-in). Arable and grassland get Farmer's Delight wild crops, woodland gets mushroom colonies, broadleaf woodland also gets hazelnut bushes, and dry coastal beach sand gets clumps of sandy shrub. A listed block that is not registered logs a warning once and is skipped. `ModdedFloraTest` checks the lists against the installed mod versions, so update it when a mod is upgraded.
+
+Chunks generated before hazel and sandy shrub were added get them from the flora backfill (`FloraBackfill`). Every chunk carries a saved `ukgeo:flora_v1` marker once it has this flora, whether generated or backfilled, so each chunk is backfilled once and a plant a player removes never returns. Chunks loaded from disk without the marker are backfilled on the server thread within a small per-tick budget, placing a plant only on undisturbed ground and replacing at most a short plant. Chunks with more than 10 minutes of inhabited time are left alone. To sweep the whole world, copy `flora_backfill.py` next to `pregen/nfqueue.py` and run it instead of nfqueue while nobody is online; `/florabackfill status` shows progress. Disable with `-Dukgeo.disableFloraBackfill=true`.
+
 ### River regression checks and previews
 
 From the repository root, with JDK 21 (the system default may be newer):
