@@ -437,6 +437,12 @@ final class HeightTileWindow {
         if (!anyLand) {
             return field;
         }
+        squaredDistances(field, sizeX, sizeZ);
+        return field;
+    }
+
+    /** Exact squared distance to the nearest 0 cell, in place; other cells must start at {@link #INF_DIST_SQ}. */
+    static void squaredDistances(int[] field, int sizeX, int sizeZ) {
         EdtScratch scratch = EDT_SCRATCH.get();
         scratch.ensure(Math.max(sizeX, sizeZ));
         int[] line = scratch.line;
@@ -448,7 +454,6 @@ final class HeightTileWindow {
         for (int z = 0; z < sizeZ; z++) {
             squaredDistance1d(field, z * sizeX, 1, sizeX, line, envelope, zb);
         }
-        return field;
     }
 
     private boolean[] ensureOceanFloorSeeds() {
@@ -485,10 +490,10 @@ final class HeightTileWindow {
         if (candidateCount < OCEAN_FLOOR_MIN_LAND_COMPONENT) {
             return new boolean[candidates.length];
         }
-        return keepLargeFourConnectedComponents(candidates, OCEAN_FLOOR_MIN_LAND_COMPONENT);
+        return keepLargeFourConnectedComponents(candidates, sizeX, sizeZ, OCEAN_FLOOR_MIN_LAND_COMPONENT);
     }
 
-    private boolean[] keepLargeFourConnectedComponents(boolean[] candidates, int minSize) {
+    static boolean[] keepLargeFourConnectedComponents(boolean[] candidates, int sizeX, int sizeZ, int minSize) {
         int n = candidates.length;
         boolean[] kept = new boolean[n];
         boolean[] visited = new boolean[n];

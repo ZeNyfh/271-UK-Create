@@ -209,6 +209,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     );
     /** Minimum half-width (blocks from centerline). Order-1 brooks may be 1 block half-width. */
     private static final int MIN_RIVER_CHANNEL_HALF_WIDTH = Integer.getInteger("ukgeo.minRiverChannelHalfWidth", 1);
+    /** Half-width up to which water beside a small mapped river belongs to that river, not to a larger one it joins. */
+    private static final int SMALL_RIVER_HALF_WIDTH = 9;
+    private static final int SMALL_RIVER_ORDER = 3;
     private static final int MAX_RIVER_SURFACE_STEP = 1;
     private static final int RIVER_REACH_SMOOTHING_RADIUS = 8;
     private static final int RIVER_BANK_STRIP_EXTRA = 3;
@@ -511,6 +514,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     // so big lochs re-ran nearestRiver ~500x per cell without this.
     private final BoundedCache<Long, Integer> riverArtifactCellCache = new BoundedCache<>(262_144);
     private final BoundedCache<Long, CombinedWaterField> chunkWaterFieldCache = new BoundedCache<>(2_048);
+    /** About 170 KB per region that has such a river, next to nothing for the rest. */
+    private final BoundedCache<Long, WideRiverBed.LazyRegion> wideRiverRegions = new BoundedCache<>(64);
+    private final BoundedCache<Long, RiverBedBlocks.Square> riverBedSquares = new BoundedCache<>(256);
     private final BoundedCache<Long, Boolean> lodBeachChunkCache = new BoundedCache<>(4_096);
     private static final ThreadLocal<byte[]> BEACH_STATE_SCRATCH = ThreadLocal.withInitial(
         () -> new byte[CombinedWaterField.BEACH_SIZE * CombinedWaterField.BEACH_SIZE]
@@ -1024,6 +1030,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 double shoreDistance = Math.max(0.5, field.channelEdgeDistance(localIdx) - 0.5);
                 int shelf = RiverOceanTransition.estuaryShelfY(seaLevelY, shoreDistance);
                 int floor = RiverOceanTransition.estuaryOceanFloor(originalSurfaceY, shelf, estuaryW);
+                // Near a mapped river originalSurfaceY already meets the river bed; the shelf would only leave a ridge.
+                floor = towardRiverBed(floor, originalSurfaceY, wideRiverBed(data, x, z));
                 shape = RiverShape.none(floor);
             } else {
                 shape = RiverShape.none(originalSurfaceY);
@@ -1043,11 +1051,10 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             } else if (sampleDecimetresOrNodata(heightWindow, x, z) <= 0) {
                 bedY = Math.min(bedY, originalSurfaceY);
             }
+            double shoreDistance = field.channelEdgeDistance(localIdx);
+            double riverShare = riverShareInLake(data, x, z, shoreDistance, cache);
             shape = RiverShape.lakeBody(
-                bedY,
-                waterSurface,
-                stillWaterFloorMaterial(depth)
-            );
+                bedY, waterSurface, lakeBedBlock(data, x, z, shoreDistance, depth, riverShare, cache), riverShare);
             if (stats != null) {
                 stats.waterBranchLakeCount++;
                 stats.waterBranchLakeNanos += Math.max(0L, System.nanoTime() - startNanos);
@@ -1063,8 +1070,28 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             int mouthHw = RiverOceanTransition.mouthHalfWidth(halfWidth, oceanW);
             int maxDepth = riverMaxDepth(slope, order, halfWidth);
             int riverBowlDepth = RiverWaterPlane.smoothBowlDepth(edgeDistance, mouthHw, maxDepth, x, z);
+            WideRiverBed.Bed here = wideRiverBed(data, x, z);
+            if (here != null) {
+                riverBowlDepth = (int) Math.round(here.narrowDepth(riverBowlDepth));
+            }
+            // Inland only rivers mapped wider than the Trent have the wide bed; tidal ones all have one bed bank to bank.
+            WideRiverBed.Bed wideBed = oceanW > 0.0f || halfWidth > WideRiverBed.NARROW_MAPPED_HALF_WIDTH ? here : null;
+            if (waterForResolve > seaLevelY && waterForResolve <= seaLevelY + RiverOceanTransition.WATERFALL_ELEV_GAP) {
+                // The field lowers a river by its distance to sea cells. In a wide tidal river those are mid-channel, which
+                // leaves its sides higher than its middle. The banks are shaped from that level and keep their ground.
+                if (here != null && here.tideDistance() < Double.POSITIVE_INFINITY) {
+                    int baked = riverWaterSurfaceY(data, x, z).orElse(waterForResolve);
+                    waterForResolve = Math.clamp(
+                        RiverOceanTransition.levelTowardSea(baked, seaLevelY, here.tideDistance()),
+                        waterForResolve - RiverOceanTransition.maxTidalDrop(here.tideDistance()), waterForResolve);
+                }
+            }
             if (oceanW > 0.0f) {
-                riverBowlDepth = RiverOceanTransition.mouthChannelDepth(riverBowlDepth, edgeDistance, oceanW);
+                int mouthDepth = RiverOceanTransition.mouthChannelDepth(riverBowlDepth, edgeDistance, oceanW);
+                riverBowlDepth = towardRiverBed(mouthDepth, riverBowlDepth, wideBed);
+            }
+            if (wideBed != null) {
+                riverBowlDepth = wideBed.inlandDepth(riverBowlDepth, x, z);
             }
             float mouthWeight = field.lakeMouthWeight(localIdx);
             int depthForResolve = mouthWeight > 0.0f
@@ -1077,9 +1104,12 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             int cappedBed = RiverBankFit.capBedIncision(originalSurfaceY, rawBed);
             if (oceanW > 0.0f) {
                 int oceanBed = Math.min(
-                    waterFloorY(data, heightWindow, x, z, oceanDeepFloorY(), cache),
+                    seaFloorY(heightWindow, x, z, oceanDeepFloorY(), cache),
                     RiverOceanTransition.estuaryShelfY(seaLevelY, edgeDistance)
                 );
+                if (wideBed != null) {
+                    oceanBed = towardRiverBed(oceanBed, riverFloorY(wideBed, x, z, oceanDeepFloorY()), wideBed);
+                }
                 cappedBed = RiverOceanTransition.blendBedTowardOceanFloor(cappedBed, oceanBed, oceanW);
             } else if (sampleDecimetresOrNodata(heightWindow, x, z) <= 0) {
                 cappedBed = Math.min(cappedBed, originalSurfaceY);
@@ -1092,13 +1122,15 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 }
             } else {
                 int actualDepth = Math.max(1, waterForResolve - cappedBed);
-                double flowStrength = kind == CombinedWaterField.KIND_BRIDGED_MOUTH
-                    ? 0.20
-                    : Math.clamp(edgeDistance / Math.max(1.0, mouthHw + 0.5), 0.0, 1.0) * (1.0 - 0.65 * mouthWeight);
-                BlockState floor = mouthWeight > 0.85f
-                    ? stillWaterFloorMaterial(actualDepth)
-                    : waterFloorMaterial(x, z, vegetationClass, slope, true, flowStrength, actualDepth, edgeDistance);
-                shape = new RiverShape(true, true, cappedBed, waterForResolve, floor);
+                double inLake = mouthWeight > 0.0f ? riverShareOfLake(edgeDistance, 0.0, halfWidth) : 1.0;
+                double riverShare = wideBed == null ? inLake : inLake * (1.0 - wideBed.weight() * (1.0 - wideBed.bedBlockShare()));
+                double across = wideBed == null ? edgeDistance / (halfWidth + 0.5) : wideBed.across();
+                BlockState floor = riverBedBlock(
+                    data, x, z, across, slope, riverShare, isSmallRiver(data, x, z, halfWidth),
+                    mouthWeight > 0.0f ? stillWaterFloorMaterial(actualDepth) : Blocks.GRAVEL.defaultBlockState());
+                double seaShare = wideBed == null ? 0.0 : wideBed.weight() * (1.0 - wideBed.riverShare());
+                shape = new RiverShape(
+                    true, true, cappedBed, waterForResolve, floor, false, false, (float) (inLake * (1.0 - seaShare)));
                 if (stats != null) {
                     stats.waterBranchRiverCount++;
                     stats.waterBranchRiverNanos += Math.max(0L, System.nanoTime() - startNanos);
@@ -1163,7 +1195,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                             }
                         } else {
                             double slope = localSurfaceSlope(heightWindow, x, z, originalSurfaceY, cache);
-                            BlockState floor = waterFloorMaterial(x, z, vegetationClass, slope, true, 0.35, 1, dOut);
+                            BlockState floor = riverBedBlock(
+                                data, x, z, 0.0, slope, 1.0,
+                                isSmallRiver(data, x, z, resolveLocalRiverHalfWidth(data, x, z, cache)), Blocks.GRAVEL.defaultBlockState());
                             shape = new RiverShape(false, true, conformedY, waterPlane, floor);
                             if (stats != null) {
                                 stats.waterBranchRiverCount++;
@@ -1728,22 +1762,149 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         return slope;
     }
 
-    private BlockState waterFloorMaterial(int x, int z, int vegetationClass, double slope, boolean river, double flowStrength, int depth, double edgeDistance) {
-        if (!river) {
-            return stillWaterFloorMaterial(depth);
+    /**
+     * Bed block of any river column, tidal or not ({@link RiverBedBlocks}).
+     *
+     * @param across     0 at the bank, 1 mid-channel
+     * @param riverShare how far this column is river and not the lake or sea it runs into, whose block is {@code elsewhere}
+     */
+    private BlockState riverBedBlock(
+        RuntimeData data, int x, int z, double across, double slope, double riverShare, boolean small, BlockState elsewhere
+    ) {
+        return RiverBedBlocks.at(
+            new RiverBedBlocks.Ground() {
+                @Override
+                public RiverBedBlocks.Rocks<RiverBedBlocks.Mix> rocks(int rockX, int rockZ) {
+                    RiverBedBlocks.Rocks<Integer> classes = riverBedGround(data, rockX, rockZ).rocks(rockX, rockZ);
+                    return new RiverBedBlocks.Rocks<>(mix(classes.most()), mix(classes.second()), classes.lead());
+                }
+
+                private RiverBedBlocks.Mix mix(int rockClass) {
+                    SurfaceGeologyClass known = data.manifest.surfaceGeologyClasses.get(rockClass);
+                    return RiverBedBlocks.mixFor(known == null ? "" : known.name());
+                }
+
+                @Override
+                public boolean upland(int rockX, int rockZ) {
+                    return riverBedGround(data, rockX, rockZ).upland(rockX, rockZ);
+                }
+
+                @Override
+                public boolean river(int riverX, int riverZ, boolean smallOne) {
+                    int order = riverOrder(data, riverX, riverZ);
+                    return order > 0
+                        && order <= SMALL_RIVER_ORDER == smallOne
+                        && riverReachIdAt(data, riverX, riverZ) != 0
+                        && !isEffectiveLakeCell(data, riverX, riverZ, null)
+                        && data.height.sampleDecimetresOrNodata(riverX, riverZ) > 0;
+                }
+
+                @Override
+                public RiverBedBlocks.Channel channel(int riverX, int riverZ) {
+                    WideRiverBed.Bed bed = wideRiverBed(data, riverX, riverZ);
+                    return bed == null || bed.bankDistance() <= 0.0 ? null : new RiverBedBlocks.Channel(bed.halfWidth(), bed.across());
+                }
+            },
+            x, z, across, smoothstep((slope - 0.5) / 1.5), riverShare, small, elsewhere);
+    }
+
+    /** Lake land cover also marks stretches of rivers. @return how far a lake column is one of those, 0 in a real lake */
+    private double riverShareInLake(RuntimeData data, int x, int z, double shoreDistance, WaterShapeCache cache) {
+        double riverDistance = data.riverStationsEnabled ? riverDistanceBlocks(data, x, z) : Double.POSITIVE_INFINITY;
+        double near = WideRiverBed.lakeWeight(riverDistance);
+        if (near <= 0.0) {
+            return 0.0;
         }
-        if (slope > 2.0 || vegetationClass == VEGETATION_ROCKY) {
-            return Blocks.GRAVEL.defaultBlockState();
+        int halfWidth = resolveLocalRiverHalfWidth(data, x, z, cache);
+        double riverShare = near * riverShareOfLake(Math.max(0.5, shoreDistance - 0.5), riverDistance, halfWidth);
+        if (riverShare > 0.0) {
+            // Along the edges of a river mapped through a lake the shore can be as close as in a river. A circle wider
+            // than the river tells them apart: in a river most of it is land, in a lake most of it is water.
+            riverShare *= 1.0 - smoothstep((waterAround(data, x, z, 3.2 * (halfWidth + 1.5)) - 0.4) / 0.15);
         }
-        if (flowStrength > 0.78 && depth >= 4) {
-            return Blocks.GRAVEL.defaultBlockState();
+        return riverShare;
+    }
+
+    /** Stretches of river marked as lake have the river's bed, real lakes their own. */
+    private BlockState lakeBedBlock(
+        RuntimeData data, int x, int z, double shoreDistance, int depth, double riverShare, WaterShapeCache cache
+    ) {
+        BlockState lakeBed = stillWaterFloorMaterial(depth);
+        if (riverShare <= 0.0) {
+            return lakeBed;
         }
-        if (vegetationClass == VEGETATION_HEATH
-            || vegetationClass == VEGETATION_ACID_GRASSLAND
-            || vegetationClass == VEGETATION_CALCAREOUS_GRASSLAND) {
-            return Blocks.DIRT.defaultBlockState();
+        int halfWidth = resolveLocalRiverHalfWidth(data, x, z, cache);
+        double edgeDistance = Math.max(0.5, shoreDistance - 0.5);
+        return riverBedBlock(
+            data, x, z, edgeDistance / (halfWidth + 0.5), 0.0, riverShare,
+            isSmallRiver(data, x, z, halfWidth) && edgeDistance + riverDistanceBlocks(data, x, z) <= SMALL_RIVER_HALF_WIDTH, lakeBed);
+    }
+
+    /**
+     * How far lake-marked water is a river of this mapped half-width: all of it up to about 1.5 times as wide, none of it
+     * from about 2. Beside the mapped river its half-width is the way to the shore plus the way to mid-river; on it, at
+     * least the way to the shore.
+     */
+    private static double riverShareOfLake(double edgeDistance, double riverDistance, int halfWidth) {
+        double water = riverDistance > 0.0 ? edgeDistance + riverDistance + halfWidth : edgeDistance;
+        return 1.0 - smoothstep((water / (halfWidth + 1.5) - 1.5) / 0.6);
+    }
+
+    /** Share of a circle around a column that is lake, river or sea. */
+    private double waterAround(RuntimeData data, int x, int z, double radius) {
+        int samples = 24;
+        int water = 0;
+        for (int k = 0; k < samples; k++) {
+            int sx = x + (int) Math.round(radius * Math.cos(k * 2.0 * Math.PI / samples));
+            int sz = z + (int) Math.round(radius * Math.sin(k * 2.0 * Math.PI / samples));
+            if (isEffectiveLakeCell(data, sx, sz, null)
+                || riverReachIdAt(data, sx, sz) != 0
+                || data.height.sampleDecimetresOrNodata(sx, sz) == R16HeightTileLayer.NODATA) {
+                water++;
+            }
         }
-        return Blocks.DIRT.defaultBlockState();
+        return water / (double) samples;
+    }
+
+    /** A sea column with the bed block of the tidal river it is in, if any ({@link WideRiverBed}). */
+    RiverShape withTidalBed(RuntimeData data, int x, int z, RiverShape sea) {
+        WideRiverBed.Bed bed = wideRiverBed(data, x, z);
+        if (bed == null || bed.bankDistance() <= 0.0) {
+            return sea;
+        }
+        boolean small = bed.halfWidth() <= SMALL_RIVER_HALF_WIDTH
+            && isSmallRiver(data, x, z, resolveLocalRiverHalfWidth(data, x, z, null));
+        BlockState floor = riverBedBlock(
+            data, x, z, bed.across(), 0.0, bed.weight() * bed.bedBlockShare(), small, sea.floorMaterial());
+        return RiverShape.tidalBed(sea.terrainSurfaceY(), floor, bed.weight() * bed.riverShare());
+    }
+
+    /** Strahler orders 1 to 3, or beside the mapped river the half-widths those have. */
+    private static boolean isSmallRiver(RuntimeData data, int x, int z, int halfWidth) {
+        int order = riverOrder(data, x, z);
+        return order > 0 ? order <= SMALL_RIVER_ORDER : halfWidth > 0 && halfWidth <= 4;
+    }
+
+    /** Strahler order of a mapped river column, 0 where there is none. */
+    private static int riverOrder(RuntimeData data, int x, int z) {
+        return data.riverOrderLayer == null ? 0 : data.riverOrderLayer.sampleOrDefault(x, z, 0);
+    }
+
+    private static int surfaceRockClass(RuntimeData data, int x, int z) {
+        return data.surfaceLayer == null ? 0 : data.surfaceLayer.sampleOrDefault(x, z, 0);
+    }
+
+    private RiverBedBlocks.Square riverBedGround(RuntimeData data, int x, int z) {
+        int squareX = Math.floorDiv(x, RiverBedBlocks.Square.SIZE);
+        int squareZ = Math.floorDiv(z, RiverBedBlocks.Square.SIZE);
+        long key = cacheKey(squareX, squareZ);
+        RiverBedBlocks.Square square = riverBedSquares.get(key);
+        if (square == null) {
+            square = new RiverBedBlocks.Square(
+                squareX, squareZ, (cx, cz) -> surfaceRockClass(data, cx, cz), data.height::sampleDecimetresOrNodata);
+            riverBedSquares.putIfAbsent(key, square);
+        }
+        return square;
     }
 
     private static BlockState stillWaterFloorMaterial(int depth) {
@@ -3355,9 +3516,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                         continue;
                     }
                     float oceanW = RiverOceanTransition.oceanMouthWeight(dOcean, span);
-                    double u = Math.clamp((dOcean - 1.5) / Math.max(1.0, span - 1.5), 0.0, 1.0);
-                    double smooth = u * u * (3.0 - 2.0 * u);
-                    water64[i64] = (short) Math.round((float) (seaLevelY + (rawW - seaLevelY) * smooth));
+                    water64[i64] = (short) RiverOceanTransition.levelTowardSea(rawW, seaLevelY, dOcean);
                     if (oceanW > oceanW64[i64]) {
                         oceanW64[i64] = oceanW;
                     }
@@ -4981,6 +5140,35 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     }
 
     int computeSurfaceY(RuntimeData data, HeightTileWindow heightWindow, int x, int z, WaterShapeCache cache) {
+        return computeSurfaceY(data, heightWindow, x, z, cache, true);
+    }
+
+    /** Surface with the plain sea floor under tidal rivers. Bank and beach rules read this one, so river beds never move them. */
+    int computeSurfaceYWithoutRiverBeds(RuntimeData data, HeightTileWindow heightWindow, int x, int z) {
+        return computeSurfaceY(data, heightWindow, x, z, null, false);
+    }
+
+    /** @return {@code surfaces} with the beds of tidal rivers put in, or the same array when there are none. */
+    int[] withRiverBeds(RuntimeData data, HeightTileWindow heightWindow, int[] surfaces, int gridSize, int minX, int minZ) {
+        int[] result = surfaces;
+        for (int index = 0; index < surfaces.length; index++) {
+            int x = minX + index % gridSize;
+            int z = minZ + index / gridSize;
+            if (surfaces[index] >= seaLevelY || wideRiverBed(data, x, z) == null) {
+                continue;
+            }
+            int surfaceY = computeSurfaceY(data, heightWindow, x, z);
+            if (surfaceY != surfaces[index]) {
+                if (result == surfaces) {
+                    result = surfaces.clone();
+                }
+                result[index] = surfaceY;
+            }
+        }
+        return result;
+    }
+
+    private int computeSurfaceY(RuntimeData data, HeightTileWindow heightWindow, int x, int z, WaterShapeCache cache, boolean riverBeds) {
         // Structure/base-height queries have no chunk window; use the cached dataset then.
         int decimetres = sampleDecimetresOrNodata(heightWindow, x, z);
         // NODATA / dm<=0 / river-claimed or near-NODATA micro-heights → open-ocean floor.
@@ -4991,7 +5179,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             if (rawDecimetres != HeightTileWindow.NODATA && isFenlandColumn(heightWindow, data, x, z, rawDecimetres, cache)) {
                 return Fenland.surfaceY(seaLevelY, x, z, rawDecimetres);
             }
-            return waterFloorY(data, heightWindow, x, z, oceanDeepFloorY(), cache);
+            return waterFloorY(riverBeds ? data : null, heightWindow, x, z, oceanDeepFloorY(), cache);
         }
         if (!isEffectiveDryLand(heightWindow, data, x, z)) {
             // DEM exactly 0 m inland: same shallow marsh.
@@ -5001,7 +5189,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             if (decimetres <= 0
                 || hasActiveRiverWetClaim(data, x, z, cache)
                 || nearOpenOceanNodata(heightWindow, data, x, z)) {
-                return waterFloorY(data, heightWindow, x, z, oceanDeepFloorY(), cache);
+                return waterFloorY(riverBeds ? data : null, heightWindow, x, z, oceanDeepFloorY(), cache);
             }
             return seaLevelY;
         }
@@ -5049,7 +5237,182 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         return waterFloorY(data, heightWindow, x, z, deepFloorY, null);
     }
 
+    /**
+     * Floor of a sea column: the sea floor, or a river bed where the water is a tidal river ({@link WideRiverBed}).
+     * Without {@code data} it is always the plain sea floor.
+     */
     private int waterFloorY(RuntimeData data, HeightTileWindow heightWindow, int x, int z, int deepFloorY, WaterShapeCache cache) {
+        WideRiverBed.Bed bed = wideRiverBed(data, x, z);
+        int seaFloor = seaFloorY(heightWindow, x, z, deepFloorY, cache);
+        return bed == null ? seaFloor : towardRiverBed(seaFloor, riverFloorY(bed, x, z, deepFloorY), bed);
+    }
+
+    /** @return null where {@link WideRiverBed} does not apply */
+    private WideRiverBed.Region wideRiverRegion(RuntimeData data, int x, int z) {
+        if (data == null || !data.riverStationsEnabled || data.riverHalfWidthLayer == null || data.height == null) {
+            return null;
+        }
+        int regionX = Math.floorDiv(x, WideRiverBed.REGION);
+        int regionZ = Math.floorDiv(z, WideRiverBed.REGION);
+        long key = cacheKey(regionX, regionZ);
+        WideRiverBed.LazyRegion region = wideRiverRegions.get(key);
+        if (region == null) {
+            WideRiverBed.LazyRegion created = new WideRiverBed.LazyRegion();
+            WideRiverBed.LazyRegion existing = wideRiverRegions.putIfAbsent(key, created);
+            region = existing == null ? created : existing;
+        }
+        return region.get(() -> buildWideRiverRegion(data, regionX, regionZ));
+    }
+
+    /**
+     * How many blocks from the top down of each column are a river's bank, which caves must not break: near the water all
+     * of it down to {@link #WATERBED_PROTECTION_DEPTH} blocks below the water level, as deep as they stay out of the bed.
+     *
+     * @return null if the chunk has no such bank
+     */
+    int[] riverBankDepths(
+        RuntimeData data, ChunkTerrainPlanner.ColumnPlan[] columns, int chunkMinX, int chunkMinZ,
+        LazyCombinedWaterField waterField, ChunkLifecycleMetrics.WaterPlanStats stats
+    ) {
+        WideRiverBed.Region region = wideRiverRegion(data, chunkMinX, chunkMinZ);
+        int[] depths = null;
+        for (int index = 0; region != null && index < columns.length; index++) {
+            int x = chunkMinX + index % 16;
+            int z = chunkMinZ + index / 16;
+            double share = region.bankShare(x, z);
+            if (share <= 0.0 || ChunkTerrainPlanner.plannedWaterSurfaceY(columns[index], seaLevelY) != Integer.MIN_VALUE) {
+                continue;
+            }
+            CombinedWaterField field = waterField.getOrBuild(stats);
+            // The field measures to rivers and lakes only; where the sea in a tidal river is nearer, that is the water.
+            int waterY = field.shoreOrBankDistance(index) > region.waterDistance(x, z) + 1.0 ? seaLevelY : field.waterY(index);
+            if (depths == null) {
+                depths = new int[columns.length];
+            }
+            depths[index] = (int) Math.round(share * (WATERBED_PROTECTION_DEPTH + Math.max(0, columns[index].terrainTop() - waterY)));
+        }
+        return depths;
+    }
+
+    private WideRiverBed.Bed wideRiverBed(RuntimeData data, int x, int z) {
+        WideRiverBed.Region region = wideRiverRegion(data, x, z);
+        WideRiverBed.Bed bed = region == null ? null : region.at(x, z);
+        if (bed != null && isEffectiveLakeCell(data, x, z, null)
+            && data.height.sampleState(x, z) == R16HeightTileLayer.HeightSampleState.VALID) {
+            // Land cover marks parts of the river itself as lake. Those are river; lagoons further off stay lakes.
+            return bed.scaled(WideRiverBed.lakeWeight(riverDistanceBlocks(data, x, z)));
+        }
+        return bed;
+    }
+
+    /** Blocks to the mapped river, or infinity beyond the dataset's search radius. */
+    private double riverDistanceBlocks(RuntimeData data, int x, int z) {
+        if (riverReachIdAt(data, x, z) != 0) {
+            return 0.0;
+        }
+        int halfBlocks = data.riverDistanceLayer == null ? 255 : data.riverDistanceLayer.sampleOrDefault(x, z, 255);
+        return halfBlocks >= 255 ? Double.POSITIVE_INFINITY : halfBlocks * 0.5;
+    }
+
+    private WideRiverBed.Region buildWideRiverRegion(RuntimeData data, int regionX, int regionZ) {
+        return WideRiverBed.build(new WideRiverBed.Cells() {
+            private final DryLandSeedPolicy landPolicy = dryLandSeedPolicy();
+            private HeightTileWindow heights;
+
+            /** Asked of wet columns only. Same rules as {@link CombinedWaterField#KIND_OCEAN}: missing height data is no sea. */
+            @Override
+            public boolean sea(int x, int z) {
+                R16HeightTileLayer.HeightSampleState state = heights.sampleState(x, z);
+                if (state != R16HeightTileLayer.HeightSampleState.VALID) {
+                    return state.isRepresentedOcean();
+                }
+                return !isDryLandSeedAt(heights, landPolicy, x, z)
+                    && (data.vegetationLayer == null || data.vegetationLayer.sampleOrDefault(x, z, 0) != VEGETATION_FRESHWATER)
+                    && (heights.rawDecimetresOrNodata(x, z) <= 0
+                        || hasActiveRiverWetClaim(data, x, z, null)
+                        || nearOpenOceanNodata(heights, data, x, z));
+            }
+
+            @Override
+            public boolean wet(int x, int z) {
+                loadHeights();
+                // Lagoons and fen marsh are banks: their shallow water must not be dug out to river depth.
+                if (!isDryLandSeedAt(heights, landPolicy, x, z)
+                    && !(Fenland.ENABLED
+                        && Fenland.isFenDecimetres(heights.rawDecimetresOrNodata(x, z))
+                        && farFromOpenSea(heights, data, x, z))) {
+                    return true;
+                }
+                return hasActiveRiverWetClaim(data, x, z, null)
+                    // Raw land cover, not LakeSurface: its shared cache would be flushed by a scan this wide.
+                    || data.vegetationLayer != null
+                        && data.vegetationLayer.sampleOrDefault(x, z, 0) == VEGETATION_FRESHWATER
+                        && WideRiverBed.lakeWeight(riverDistanceBlocks(data, x, z)) >= 0.5;
+            }
+
+            @Override
+            public boolean shapesSeaFloor(int x, int z) {
+                // Column by column: the window's own land map would cover everything it holds.
+                return HeightTileWindow.isOceanFloorLandSeedSample(
+                    landPolicy,
+                    heights.decimetresOrNodata(x, z),
+                    heights.decimetresOrNodata(x - 1, z),
+                    heights.decimetresOrNodata(x + 1, z),
+                    heights.decimetresOrNodata(x, z - 1),
+                    heights.decimetresOrNodata(x, z + 1),
+                    heights.decimetresOrNodata(x - 1, z - 1),
+                    heights.decimetresOrNodata(x + 1, z - 1),
+                    heights.decimetresOrNodata(x - 1, z + 1),
+                    heights.decimetresOrNodata(x + 1, z + 1));
+            }
+
+            @Override
+            public int riverHalfWidth(int x, int z) {
+                return data.riverHalfWidthLayer.sampleOrDefault(x, z, 0);
+            }
+
+            @Override
+            public int riverDepth(int x, int z) {
+                loadHeights();
+                int halfWidth = resolveLocalRiverHalfWidth(data, x, z, null);
+                int surfaceY = rawSurfaceY(heights, x, z, Math.max(0, sampleDecimetresOrNodata(heights, x, z)));
+                return riverMaxDepth(
+                    localSurfaceSlope(heights, x, z, surfaceY), resolveLocalRiverOrder(data, x, z, halfWidth, null), halfWidth);
+            }
+
+            private void loadHeights() {
+                if (heights == null) {
+                    heights = wideRegionHeights(data, regionX, regionZ);
+                }
+            }
+        }, regionX, regionZ, OCEAN_FLOOR_SLOPE_RADIUS);
+    }
+
+    private HeightTileWindow wideRegionHeights(RuntimeData data, int regionX, int regionZ) {
+        // forChunk windows are a 16-block centre plus a margin; centre one on the region.
+        int inset = (WideRiverBed.REGION - 16) / 2;
+        int minX = regionX * WideRiverBed.REGION + inset;
+        int minZ = regionZ * WideRiverBed.REGION + inset;
+        try {
+            HeightTileWindow heights = HeightTileWindow.forChunk(data.height, data.manifest, minX, minZ, inset + WideRiverBed.halo() + 2);
+            // Same land test as the chunk planner's own window.
+            heights.setLandSeedPolicy(dryLandSeedPolicy());
+            return heights;
+        } catch (IOException ex) {
+            throw new java.io.UncheckedIOException(ex);
+        }
+    }
+
+    private int riverFloorY(WideRiverBed.Bed bed, int x, int z, int deepFloorY) {
+        double seaDepth = seaLevelY - seaFloorAt(bed.landDistance(), Math.min(deepFloorY, oceanDeepFloorY()));
+        return seaLevelY - (int) Math.round(bed.depth(seaDepth, x, z));
+    }
+
+    private static int towardRiverBed(int value, int riverValue, WideRiverBed.Bed bed) {
+        return bed == null ? value : (int) Math.round(lerp(value, riverValue, bed.weight()));
+    }
+
+    private int seaFloorY(HeightTileWindow heightWindow, int x, int z, int deepFloorY, WaterShapeCache cache) {
         ChunkLifecycleMetrics.WaterPlanStats stats = activeWaterStats(cache);
         long startNanos = stats != null ? System.nanoTime() : 0L;
         int targetDeepFloorY = Math.min(deepFloorY, oceanDeepFloorY());
@@ -5061,11 +5424,15 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             return targetDeepFloorY;
         }
 
-        double distanceFraction = Math.clamp(nearestLand.get().blocks() / Math.max(1.0, OCEAN_FLOOR_SLOPE_RADIUS), 0.0, 1.0);
+        return Math.round((float) seaFloorAt(nearestLand.get().blocks(), targetDeepFloorY));
+    }
+
+    private double seaFloorAt(double landBlocks, int targetDeepFloorY) {
+        double distanceFraction = Math.clamp(landBlocks / Math.max(1.0, OCEAN_FLOOR_SLOPE_RADIUS), 0.0, 1.0);
         // curve < 1 deepens sooner from shore (less long flat shelf); avoid vertical rim cliff.
         double slopeWeight = Math.pow(smoothstep(distanceFraction), Math.max(0.2D, OCEAN_FLOOR_SLOPE_CURVE));
         int shoreFloorY = seaLevelY - SHALLOW_WATER_DEPTH;
-        return Math.round((float) lerp(shoreFloorY, targetDeepFloorY, slopeWeight));
+        return lerp(shoreFloorY, targetDeepFloorY, slopeWeight);
     }
 
     private int waterFloorY(RuntimeData data, int x, int z, int deepFloorY) {
@@ -5321,12 +5688,16 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         if (state != R16HeightTileLayer.HeightSampleState.VALID && state != R16HeightTileLayer.HeightSampleState.NEGATIVE_BATHY) {
             return false;
         }
-        if (!fenlandClearance.farFromOpenSea(x, z, (px, pz) -> Fenland.isOpenSea(
-            CombinedWaterField.sampleHeightStateSafe(heightWindow, data, px, pz),
-            rawDecimetresSafe(heightWindow, data, px, pz)))) {
+        if (!farFromOpenSea(heightWindow, data, x, z)) {
             return false;
         }
         return !isEffectiveLakeCell(data, x, z, cache) && !hasActiveRiverWetClaim(data, x, z, cache);
+    }
+
+    private boolean farFromOpenSea(HeightTileWindow heightWindow, RuntimeData data, int x, int z) {
+        return fenlandClearance.farFromOpenSea(x, z, (px, pz) -> Fenland.isOpenSea(
+            CombinedWaterField.sampleHeightStateSafe(heightWindow, data, px, pz),
+            rawDecimetresSafe(heightWindow, data, px, pz)));
     }
 
     /** Raw DEM decimetres (negative samples kept) from the chunk window when it covers (x, z), else the dataset. */
@@ -5738,6 +6109,8 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 riverArtifactCoarseCache.clear();
                 riverArtifactCellCache.clear();
                 chunkWaterFieldCache.clear();
+                wideRiverRegions.clear();
+                riverBedSquares.clear();
                 // Publish the lake model before another generation thread can see the data.
                 runtimeData = loaded;
                 UkGeoMod.LOGGER.info("Loaded ukgeo manifest at {} with {}x{} tiles", root, manifest.tilesX(), manifest.tilesZ());
@@ -8711,6 +9084,12 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         boolean success = false;
         try {
             NoiseCaveMode activeCaveMode = effectiveNoiseCaveMode();
+            long planKey = chunkPos.toLong();
+            ChunkTerrainPlanner.Plan plan = decorationWaterPlans.get(planKey);
+            if (plan == null) {
+                plan = chunkPlans.get(planKey);
+            }
+            BlockState[][] riverGround = plan == null ? null : ChunkTerrainPlanner.copyRiverGround(plan, chunk);
             if (ENABLE_VANILLA_CARVERS) {
                 if (DEBUG_CAVES) {
                     UkGeoMod.LOGGER.info(
@@ -8734,11 +9113,6 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
             } else if (DEBUG_CAVES) {
                 UkGeoMod.LOGGER.info("UKGeo cave debug skipped vanilla delegate carvers chunk={} step={}", chunkPos, carving);
             }
-            long planKey = chunkPos.toLong();
-            ChunkTerrainPlanner.Plan plan = decorationWaterPlans.get(planKey);
-            if (plan == null) {
-                plan = chunkPlans.get(planKey);
-            }
             if (activeCaveMode != NoiseCaveMode.OFF && carving == GenerationStep.Carving.AIR) {
                 applyNoiseCaves(level, seed, random, chunk, plan, activeCaveMode);
             }
@@ -8748,6 +9122,9 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
                 if (detailed) {
                     perf.deepCaveNanos.add(Math.max(0L, System.nanoTime() - deepStart));
                 }
+            }
+            if (riverGround != null) {
+                ChunkTerrainPlanner.restoreRiverGround(plan, chunk, riverGround);
             }
             if (carving == GenerationStep.Carving.AIR) {
                 ChunkLifecycleMetrics.VeinScanStats vein2 = stripFloatingCaveVeins(chunk, chunk.getMinBuildHeight(), chunk.getMaxBuildHeight() - 1, detailed, hostRocks(plan));
@@ -11484,24 +11861,43 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
     ) {
     }
 
+    /**
+     * @param tidalBed   sea water in a tidal river: planned like the sea, on a river's bed block
+     * @param riverShare how far this water is a river: 0 in real lakes and the open sea. Caves stay out of that much of the
+     *                   ground right below the bed.
+     */
     public record RiverShape(
         boolean hasWater,
         boolean influenced,
         int terrainSurfaceY,
         int waterSurfaceY,
         BlockState floorMaterial,
-        boolean lake
+        boolean lake,
+        boolean tidalBed,
+        float riverShare
     ) {
         public RiverShape(boolean hasWater, boolean influenced, int terrainSurfaceY, int waterSurfaceY, BlockState floorMaterial) {
             this(hasWater, influenced, terrainSurfaceY, waterSurfaceY, floorMaterial, false);
+        }
+
+        public RiverShape(boolean hasWater, boolean influenced, int terrainSurfaceY, int waterSurfaceY, BlockState floorMaterial, boolean lake) {
+            this(hasWater, influenced, terrainSurfaceY, waterSurfaceY, floorMaterial, lake, false, hasWater && !lake ? 1.0f : 0.0f);
+        }
+
+        static RiverShape tidalBed(int surfaceY, BlockState floor, double riverShare) {
+            return new RiverShape(false, false, surfaceY, surfaceY, floor, false, true, (float) riverShare);
         }
 
         static RiverShape none(int surfaceY) {
             return new RiverShape(false, false, surfaceY, surfaceY, Blocks.GRAVEL.defaultBlockState(), false);
         }
 
-        static RiverShape lakeBody(int bedY, int waterY, BlockState floor) {
-            return new RiverShape(true, true, bedY, waterY, floor, true);
+        static RiverShape lakeBody(int bedY, int waterY, BlockState floor, double riverShare) {
+            return new RiverShape(true, true, bedY, waterY, floor, true, false, (float) riverShare);
+        }
+
+        RiverShape withBedAndWater(int bedY, int waterY) {
+            return new RiverShape(true, influenced, bedY, waterY, floorMaterial, lake, tidalBed, riverShare);
         }
     }
 

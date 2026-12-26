@@ -20,6 +20,7 @@ import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeGenerationSettings;
 import net.minecraft.world.level.biome.BiomeSpecialEffects;
 import net.minecraft.world.level.biome.MobSpawnSettings;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ProtoChunk;
@@ -518,6 +519,129 @@ class CaveCleanupPaletteTest {
         for (int y = 40; y <= 45; y++) {
             assertTrue(chunk.getBlockState(pos.set(7, y, 8)).isAir(),
                 "sealed pocket must stay air at y=" + y);
+        }
+    }
+
+    @Test
+    void sandAndGravelNeverLieOverACave() {
+        for (boolean tidal : new boolean[]{false, true}) {
+            for (int cave = 60; cave <= 62; cave++) {
+                ProtoChunk chunk = new ProtoChunk(
+                    new ChunkPos(0, 0), UpgradeData.EMPTY, LevelHeightAccessor.create(-64, 384), biomeRegistry, (BlendingData) null);
+                BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+                for (int y = 0; y <= 61; y++) {
+                    chunk.setBlockState(pos.set(8, y, 8), Blocks.STONE.defaultBlockState(), false);
+                }
+                chunk.setBlockState(pos.set(8, 61, 8), Blocks.GRAVEL.defaultBlockState(), false);
+                chunk.setBlockState(pos.set(8, 62, 8), Blocks.GRAVEL.defaultBlockState(), false);
+                if (cave < 62) {
+                    chunk.setBlockState(pos.set(8, cave, 8), Blocks.AIR.defaultBlockState(), false);
+                }
+                BlockState gravel = Blocks.GRAVEL.defaultBlockState();
+                ChunkTerrainPlanner.ColumnPlan[] columns = new ChunkTerrainPlanner.ColumnPlan[256];
+                java.util.Arrays.fill(columns, new ChunkTerrainPlanner.ColumnPlan(66, 66, 66, false, 0,
+                    UkGeoChunkGenerator.RiverShape.none(66), 0, Blocks.STONE.defaultBlockState(), Blocks.GRASS_BLOCK.defaultBlockState(), true));
+                columns[8 * 16 + 8] = new ChunkTerrainPlanner.ColumnPlan(62, 62, 64, false, 0,
+                    tidal ? UkGeoChunkGenerator.RiverShape.tidalBed(62, gravel, 1.0) : new UkGeoChunkGenerator.RiverShape(true, true, 62, 64, gravel),
+                    0, Blocks.STONE.defaultBlockState(), Blocks.GRASS_BLOCK.defaultBlockState(), true);
+                ChunkTerrainPlanner.enforceWaterColumns(
+                    new ChunkTerrainPlanner.Plan(columns, new ChunkTerrainPlanner.OrePlacement[0], 64), chunk);
+
+                assertEquals(cave == 61 ? Blocks.COARSE_DIRT : Blocks.GRAVEL, chunk.getBlockState(pos.set(8, 62, 8)).getBlock(), "top, cave " + cave);
+                Block lower = chunk.getBlockState(pos.set(8, 61, 8)).getBlock();
+                if (cave == 60) {
+                    assertEquals(Blocks.COARSE_DIRT, lower, "lower layer over a cave");
+                } else if (cave == 62) {
+                    assertEquals(Blocks.GRAVEL, lower, "no cave");
+                }
+            }
+        }
+    }
+
+    @Test
+    void cavesStayOutOfRiverBedsButNotOutOfLakesOrTheSea() {
+        ProtoChunk chunk = new ProtoChunk(
+            new ChunkPos(0, 0), UpgradeData.EMPTY, LevelHeightAccessor.create(-64, 384), biomeRegistry, (BlendingData) null);
+        BlockState gravel = Blocks.GRAVEL.defaultBlockState();
+        ChunkTerrainPlanner.ColumnPlan[] columns = new ChunkTerrainPlanner.ColumnPlan[256];
+        java.util.Arrays.fill(columns, column(66, false, 0));
+        UkGeoChunkGenerator.RiverShape[] shapes = {
+            new UkGeoChunkGenerator.RiverShape(true, true, 55, 64, gravel),
+            UkGeoChunkGenerator.RiverShape.tidalBed(55, gravel, 1.0),
+            UkGeoChunkGenerator.RiverShape.lakeBody(55, 64, gravel, 1.0),
+            UkGeoChunkGenerator.RiverShape.tidalBed(55, gravel, 0.5),
+            UkGeoChunkGenerator.RiverShape.lakeBody(55, 64, gravel, 0.0),
+            UkGeoChunkGenerator.RiverShape.none(55)
+        };
+        int[] kept = {6, 6, 6, 3, 0, 0};
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        for (int x = 0; x < shapes.length; x++) {
+            columns[x] = new ChunkTerrainPlanner.ColumnPlan(55, 55, 64, false, 0, shapes[x], 0,
+                Blocks.STONE.defaultBlockState(), Blocks.GRASS_BLOCK.defaultBlockState(), true);
+            for (int y = 0; y <= 64; y++) {
+                chunk.setBlockState(pos.set(x, y, 0), (y > 55 ? Blocks.WATER : y == 55 ? Blocks.GRAVEL : Blocks.STONE).defaultBlockState(), false);
+            }
+        }
+        ChunkTerrainPlanner.Plan plan = new ChunkTerrainPlanner.Plan(columns, new ChunkTerrainPlanner.OrePlacement[0], 64);
+
+        BlockState[][] beds = ChunkTerrainPlanner.copyRiverGround(plan, chunk);
+        for (int x = 0; x < shapes.length; x++) {
+            for (int y = 30; y <= 60; y++) {
+                chunk.setBlockState(pos.set(x, y, 0), Blocks.CAVE_AIR.defaultBlockState(), false);
+            }
+        }
+        ChunkTerrainPlanner.restoreRiverGround(plan, chunk, beds);
+
+        for (int x = 0; x < shapes.length; x++) {
+            for (int y = 30; y <= 55; y++) {
+                BlockState state = chunk.getBlockState(pos.set(x, y, 0));
+                if (y <= 55 - kept[x]) {
+                    assertTrue(state.isAir(), "column " + x + " y " + y + " " + state);
+                } else {
+                    assertEquals(y == 55 ? Blocks.GRAVEL : Blocks.STONE, state.getBlock(), "column " + x + " y " + y);
+                }
+            }
+        }
+        java.util.Arrays.fill(columns, column(66, false, 0));
+        assertEquals(null, ChunkTerrainPlanner.copyRiverGround(plan, chunk), "no river, nothing to keep");
+    }
+
+    @Test
+    void cavesDoNotBreakRiverBanks() {
+        ProtoChunk chunk = new ProtoChunk(
+            new ChunkPos(0, 0), UpgradeData.EMPTY, LevelHeightAccessor.create(-64, 384), biomeRegistry, (BlendingData) null);
+        ChunkTerrainPlanner.ColumnPlan[] columns = new ChunkTerrainPlanner.ColumnPlan[256];
+        java.util.Arrays.fill(columns, column(66, false, 0));
+        // The whole bank, a thinner part of it, one block of grass, inland ground, and one block of a sandy bank.
+        int[] depths = new int[256];
+        System.arraycopy(new int[] {8, 3, 1, 0, 1}, 0, depths, 0, 5);
+        int[] kept = {8, 3, 1, 0, 4};
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        for (int x = 0; x < kept.length; x++) {
+            for (int y = 0; y <= 66; y++) {
+                chunk.setBlockState(pos.set(x, y, 0), (x == 4 && y > 63 ? Blocks.SAND : y == 66 ? Blocks.GRASS_BLOCK : Blocks.STONE).defaultBlockState(), false);
+            }
+        }
+        ChunkTerrainPlanner.Plan plan = new ChunkTerrainPlanner.Plan(
+            columns, new ChunkTerrainPlanner.OrePlacement[0], 64, null, null, null, depths);
+
+        BlockState[][] ground = ChunkTerrainPlanner.copyRiverGround(plan, chunk);
+        for (int x = 0; x < kept.length; x++) {
+            for (int y = 40; y <= 66; y++) {
+                chunk.setBlockState(pos.set(x, y, 0), (y < 60 ? Blocks.WATER : Blocks.CAVE_AIR).defaultBlockState(), false);
+            }
+        }
+        ChunkTerrainPlanner.restoreRiverGround(plan, chunk, ground);
+
+        for (int x = 0; x < kept.length; x++) {
+            for (int y = 40; y <= 66; y++) {
+                BlockState state = chunk.getBlockState(pos.set(x, y, 0));
+                if (y <= 66 - kept[x]) {
+                    assertTrue(state.isAir() || state.is(Blocks.WATER), "column " + x + " y " + y + " " + state);
+                } else {
+                    assertEquals(x == 4 && y > 63 ? Blocks.SAND : y == 66 ? Blocks.GRASS_BLOCK : Blocks.STONE, state.getBlock(), "column " + x + " y " + y);
+                }
+            }
         }
     }
 

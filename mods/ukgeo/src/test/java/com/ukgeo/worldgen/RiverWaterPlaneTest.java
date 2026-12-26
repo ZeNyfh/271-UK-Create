@@ -3,7 +3,6 @@ package com.ukgeo.worldgen;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import net.minecraft.world.level.block.Blocks;
 import org.junit.jupiter.api.Test;
 
 class RiverWaterPlaneTest {
@@ -69,29 +68,5 @@ class RiverWaterPlaneTest {
     void conformBankTopFarHighBankTalusNotFullCarve() {
         int far = RiverWaterPlane.conformBankTop(110, 100, 7.5, RiverBankFit.BANK_CARVE_REACH);
         assertTrue(far > 100 && far <= 110);
-    }
-
-    @Test
-    void preferHigherNeighborRaisesSingleStepWhenDemAllows() {
-        ChunkTerrainPlanner.ColumnPlan[] cols = new ChunkTerrainPlanner.ColumnPlan[256];
-        for (int i = 0; i < cols.length; i++) {
-            cols[i] = new ChunkTerrainPlanner.ColumnPlan(
-                105, 105, 105, false, 0, UkGeoChunkGenerator.RiverShape.none(105), 0,
-                Blocks.STONE.defaultBlockState(), Blocks.GRASS_BLOCK.defaultBlockState(), true
-            );
-        }
-        cols[8 * 16 + 8] = new ChunkTerrainPlanner.ColumnPlan(
-            105, 97, 99, false, 0,
-            new UkGeoChunkGenerator.RiverShape(true, true, 97, 99, Blocks.GRAVEL.defaultBlockState()),
-            0, Blocks.STONE.defaultBlockState(), Blocks.GRASS_BLOCK.defaultBlockState(), true
-        );
-        cols[8 * 16 + 9] = new ChunkTerrainPlanner.ColumnPlan(
-            105, 98, 100, false, 0,
-            new UkGeoChunkGenerator.RiverShape(true, true, 98, 100, Blocks.GRAVEL.defaultBlockState()),
-            0, Blocks.STONE.defaultBlockState(), Blocks.GRASS_BLOCK.defaultBlockState(), true
-        );
-        ChunkTerrainPlanner.preferHigherNeighborWhenSingleStep(cols, -64, 639);
-        assertEquals(100, cols[8 * 16 + 8].river().waterSurfaceY());
-        assertEquals(100, cols[8 * 16 + 9].river().waterSurfaceY());
     }
 }

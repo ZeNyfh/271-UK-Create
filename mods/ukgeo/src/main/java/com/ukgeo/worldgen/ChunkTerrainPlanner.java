@@ -15,6 +15,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
@@ -136,13 +137,13 @@ final class ChunkTerrainPlanner {
                     ChunkLifecycleMetrics.WaterPlanStats localStats = new ChunkLifecycleMetrics.WaterPlanStats();
                     UkGeoChunkGenerator.WaterPlanStatsScope.set(localStats);
                     try {
-                        surfaceGrid[index] = generator.computeSurfaceY(data, heightWindow, worldX, worldZ);
+                        surfaceGrid[index] = generator.computeSurfaceYWithoutRiverBeds(data, heightWindow, worldX, worldZ);
                     } finally {
                         UkGeoChunkGenerator.WaterPlanStatsScope.clear();
                         generator.perf.recordWaterPlanStats(localStats);
                     }
                 } else {
-                    surfaceGrid[index] = generator.computeSurfaceY(data, heightWindow, worldX, worldZ);
+                    surfaceGrid[index] = generator.computeSurfaceYWithoutRiverBeds(data, heightWindow, worldX, worldZ);
                 }
             });
         } else {
@@ -153,22 +154,31 @@ final class ChunkTerrainPlanner {
                     int gx = index - gz * gridSize;
                     int worldX = chunkMinX + gx - BORDER;
                     int worldZ = chunkMinZ + gz - BORDER;
-                    surfaceGrid[index] = generator.computeSurfaceY(data, heightWindow, worldX, worldZ);
+                    surfaceGrid[index] = generator.computeSurfaceYWithoutRiverBeds(data, heightWindow, worldX, worldZ);
                 }
             } finally {
                 UkGeoChunkGenerator.WaterPlanStatsScope.clear();
             }
         }
-        int[] caveCornerSurfaceY = buildCaveCornerSurfaceY(surfaceGrid, gridSize);
+        int[] undespikedGrid = surfaceGrid.clone();
+        int[] wideBedGrid = generator.withRiverBeds(data, heightWindow, undespikedGrid, gridSize, chunkMinX - BORDER, chunkMinZ - BORDER);
+        int[] caveCornerSurfaceY = buildCaveCornerSurfaceY(wideBedGrid, gridSize);
         long beachCheckStartNanos = detailed ? System.nanoTime() : 0L;
         // Beach rules read the undespiked surface: despiking skips the grid rim, so only raw
         // heights are identical in every chunk that samples a column.
         int[] rawSurfaceGrid = generator.beachWaterMayExist(data, heightWindow, chunkMinX, chunkMinZ, chunkLakeWindow)
-            ? Arrays.copyOf(surfaceGrid, surfaceGrid.length)
+            ? undespikedGrid
             : null;
         long beachCheckNanos = detailed ? System.nanoTime() - beachCheckStartNanos : 0L;
         long despikeStartNanos = detailed ? System.nanoTime() : 0L;
         despikeShoreGrid(surfaceGrid, gridSize, generator.seaLevel());
+        if (wideBedGrid != undespikedGrid) {
+            for (int index = 0; index < surfaceGrid.length; index++) {
+                if (wideBedGrid[index] != undespikedGrid[index]) {
+                    surfaceGrid[index] = wideBedGrid[index];
+                }
+            }
+        }
         if (detailed) {
             waterStats.surfaceDespikeNanos += Math.max(0L, System.nanoTime() - despikeStartNanos);
         }
@@ -214,7 +224,7 @@ final class ChunkTerrainPlanner {
         long waterElapsedNanos = System.nanoTime() - waterStartNanos;
         logTiming("ChunkTerrainPlanner.waterPlanning", chunk, waterStartNanos);
         // Baked station water Y is authoritative. Do not call fitWaterToBanks*
-        // or levelGentleReachWater; local ±1 median smooth + prefer-higher soften station noise.
+        // or levelGentleReachWater; the local ±1 median smooth softens station noise.
         long finishWaterStartNanos = detailed ? System.nanoTime() : 0L;
         finishWaterPlanning(columns, minBuildY, maxBuildY);
         containWaterBelowDryNeighbors(columns, generator.seaLevel(), minBuildY, maxBuildY);
@@ -224,7 +234,8 @@ final class ChunkTerrainPlanner {
             generator.perf.recordWaterPlanStats(waterStats);
         }
         long oreStartNanos = System.nanoTime();
-        Plan plan = new Plan(columns, generator.buildOrePlacements(data, chunk, columns), generator.seaLevel(), caveCornerSurfaceY, rockFloorY, turfFloorY);
+        Plan plan = new Plan(columns, generator.buildOrePlacements(data, chunk, columns), generator.seaLevel(), caveCornerSurfaceY, rockFloorY, turfFloorY,
+            generator.riverBankDepths(data, columns, chunkMinX, chunkMinZ, lazyCombinedWaterField, waterStats));
         long oreElapsedNanos = System.nanoTime() - oreStartNanos;
         logTiming("ChunkTerrainPlanner.orePlanning", chunk, oreStartNanos);
         long totalElapsedNanos = System.nanoTime() - startNanos;
@@ -246,7 +257,6 @@ final class ChunkTerrainPlanner {
         // carved height then raises isolated blocks and depends on chunk boundaries.
         smoothRiverBedsInComponents(columns, minBuildY, maxBuildY);
         smoothRiverWaterSurfacesLocally(columns, minBuildY, maxBuildY);
-        preferHigherNeighborWhenSingleStep(columns, minBuildY, maxBuildY);
     }
 
     // Still water may not top a dry bank, and at a step the upper column's water flows into the lower one
@@ -350,6 +360,9 @@ final class ChunkTerrainPlanner {
         UkGeoChunkGenerator.RiverShape river = hasHeightData
             ? generator.computeSurfaceWaterShape(data, heightWindow, worldX, worldZ, surfaceY, minBuildY, vegetationClass, waterShapeCache)
             : UkGeoChunkGenerator.RiverShape.none(surfaceY);
+        if (!river.hasWater() && !river.influenced() && river.terrainSurfaceY() < generator.seaLevel()) {
+            river = generator.withTidalBed(data, worldX, worldZ, river);
+        }
         int terrainTop = river.terrainSurfaceY();
         int top = Math.clamp(surfaceY, minBuildY + 1, maxBuildY);
         int columnTop = Math.clamp(
@@ -477,6 +490,58 @@ final class ChunkTerrainPlanner {
         return delegateMinY - 1;
     }
 
+    /**
+     * The beds and banks of rivers, taken before caves and ravines are carved so that {@link #restoreRiverGround} can
+     * close what they open there.
+     *
+     * @return per column its blocks from {@link ColumnPlan#terrainTop} down, null where there is nothing to keep;
+     *         or null if the chunk has no river ground
+     */
+    static BlockState[][] copyRiverGround(Plan plan, ChunkAccess chunk) {
+        BlockState[][] ground = null;
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        for (int index = 0; index < plan.columns.length; index++) {
+            ColumnPlan column = plan.columns[index];
+            // Toward the open sea and in real lakes the kept ground thins out to nothing.
+            int bed = Math.round(WATERBED_PROTECTION_DEPTH * column.river().riverShare());
+            int bank = plan.riverBankDepths() == null ? 0 : plan.riverBankDepths()[index];
+            int kept = Math.min(Math.max(bed, bank), column.terrainTop() - chunk.getMinBuildHeight());
+            if (kept <= 0) {
+                continue;
+            }
+            if (bank > 0) {
+                // Where the bank thins out over a cave, its last layer must not be loose sand.
+                while (kept < column.terrainTop() - chunk.getMinBuildHeight()
+                    && chunk.getBlockState(cursor.set(localX(index), column.terrainTop() - kept + 1, localZ(index))).getBlock() instanceof FallingBlock) {
+                    kept++;
+                }
+            }
+            BlockState[] states = new BlockState[kept];
+            for (int down = 0; down < kept; down++) {
+                states[down] = chunk.getBlockState(cursor.set(localX(index), column.terrainTop() - down, localZ(index)));
+            }
+            if (ground == null) {
+                ground = new BlockState[plan.columns.length][];
+            }
+            ground[index] = states;
+        }
+        return ground;
+    }
+
+    static void restoreRiverGround(Plan plan, ChunkAccess chunk, BlockState[][] ground) {
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        for (int index = 0; index < ground.length; index++) {
+            for (int down = 0; ground[index] != null && down < ground[index].length; down++) {
+                BlockState state = ground[index][down];
+                int y = plan.columns[index].terrainTop() - down;
+                if (!state.isAir() && state.getFluidState().isEmpty()
+                    && chunk.getBlockState(cursor.set(localX(index), y, localZ(index))) != state) {
+                    setBlock(chunk, cursor, localX(index), y, localZ(index), state);
+                }
+            }
+        }
+    }
+
     static void enforceWaterColumns(Plan plan, ChunkAccess chunk) {
         enforceWaterColumns(plan, chunk, null);
     }
@@ -544,12 +609,14 @@ final class ChunkTerrainPlanner {
                 if (!foundSolid) {
                     solidContact = minBuildY;
                 }
-                BlockState floor = column.river().hasWater()
-                    ? column.river().floorMaterial()
-                    : Blocks.GRAVEL.defaultBlockState();
+                boolean riverBed = column.river().hasWater() || column.river().tidalBed();
+                BlockState floor = riverBed ? column.river().floorMaterial() : Blocks.GRAVEL.defaultBlockState();
                 if (floor == null || floor.isAir()) {
                     // Ocean-channel / open-ocean beds must stay solid; AIR would open a dry gap in the water column.
                     floor = Blocks.SAND.defaultBlockState();
+                }
+                if (riverBed) {
+                    floor = keepBedFromFalling(chunk, cursor, localX, solidContact, localZ, minBuildY, floor);
                 }
                 if (solidContact >= minBuildY) {
                     setBlock(chunk, cursor, localX, solidContact, localZ, floor);
@@ -568,6 +635,24 @@ final class ChunkTerrainPlanner {
             floodSurfaceConnectedCaves(plan, chunk, region);
         }
         logTiming("ChunkTerrainPlanner.enforceWaterColumns", chunk, startNanos);
+    }
+
+    /** Sand and gravel over a cave would drop into it: the bed's lower layer, then its top, get a block that stays. */
+    private static BlockState keepBedFromFalling(
+        ChunkAccess chunk, BlockPos.MutableBlockPos cursor, int localX, int bedY, int localZ, int minBuildY, BlockState floor
+    ) {
+        if (bedY - 2 < minBuildY) {
+            return floor;
+        }
+        BlockState below = chunk.getBlockState(cursor.set(localX, bedY - 1, localZ));
+        if (!isSolidContactCandidate(below)) {
+            return RiverBedBlocks.standing(floor);
+        }
+        BlockState standing = RiverBedBlocks.standing(below);
+        if (standing != below && !isSolidContactCandidate(chunk.getBlockState(cursor.set(localX, bedY - 2, localZ)))) {
+            setBlock(chunk, cursor, localX, bedY - 1, localZ, standing);
+        }
+        return floor;
     }
 
     static void fillOpenOceanCaves(ChunkAccess chunk, BlockPos.MutableBlockPos cursor, int minBuildY, int seaLevelY) {
@@ -1897,64 +1982,6 @@ final class ChunkTerrainPlanner {
     }
 
     /**
-     * Delay a single-block water-surface drop: if a cardinal wet neighbor sits one Y higher,
-     * raise this column when DEM/bank can hold it.
-     */
-    static void preferHigherNeighborWhenSingleStep(ColumnPlan[] columns, int minBuildY, int maxBuildY) {
-        int[] waterY = new int[columns.length];
-        boolean[] hasWater = new boolean[columns.length];
-        for (int i = 0; i < columns.length; i++) {
-            hasWater[i] = columns[i].river().hasWater();
-            waterY[i] = hasWater[i] ? columns[i].river().waterSurfaceY() : Integer.MIN_VALUE;
-        }
-        final int[] cdx = {1, -1, 0, 0};
-        final int[] cdz = {0, 0, 1, -1};
-        for (int index = 0; index < columns.length; index++) {
-            if (!hasWater[index]) {
-                continue;
-            }
-            int current = waterY[index];
-            int localZ = index / CHUNK_SIZE;
-            int localX = index - localZ * CHUNK_SIZE;
-            boolean hasHigher = false;
-            boolean hasLower = false;
-            for (int i = 0; i < 4; i++) {
-                int nx = localX + cdx[i];
-                int nz = localZ + cdz[i];
-                if (nx < 0 || nz < 0 || nx >= CHUNK_SIZE || nz >= CHUNK_SIZE) {
-                    continue;
-                }
-                int n = nz * CHUNK_SIZE + nx;
-                if (!hasWater[n]) {
-                    continue;
-                }
-                int nw = waterY[n];
-                if (nw == current + 1) {
-                    hasHigher = true;
-                } else if (nw < current) {
-                    hasLower = true;
-                }
-            }
-            // Only delay a premature single-step drop (plateau edge), not mid-cascade stairs.
-            if (!hasHigher || hasLower) {
-                continue;
-            }
-            int target = current + 1;
-            ColumnPlan column = columns[index];
-            if (column.originalSurfaceY() < target
-                && column.originalSurfaceY() + RiverBankFit.MAX_BANK_RAISE < target) {
-                continue;
-            }
-            UkGeoChunkGenerator.RiverShape river = column.river();
-            int depth = Math.max(1, river.waterSurfaceY() - river.terrainSurfaceY());
-            int newBed = RiverBankFit.bedForWater(target, depth, minBuildY);
-            columns[index] = withRiverBedAndWater(column, newBed, target, minBuildY, maxBuildY);
-            waterY[index] = target;
-        }
-    }
-
-
-    /**
      * Fit each river water column to adjacent dry banks independently.
      * Raise banks by at most {@link RiverBankFit#MAX_BANK_RAISE}, otherwise lower that column's water.
      * Does not force a shared plane across a band or component.
@@ -3201,14 +3228,7 @@ final class ChunkTerrainPlanner {
                 continue;
             }
             // Beds only: copy the baked water Y and never raise it to follow the bed.
-            UkGeoChunkGenerator.RiverShape shaped = new UkGeoChunkGenerator.RiverShape(
-                true,
-                river.influenced(),
-                newBed,
-                waterY,
-                river.floorMaterial(),
-                river.lake()
-            );
+            UkGeoChunkGenerator.RiverShape shaped = river.withBedAndWater(newBed, waterY);
             int columnTop = Math.clamp(Math.max(column.columnTop(), waterY), minBuildY, maxBuildY);
             columns[index] = new ColumnPlan(
                 column.originalSurfaceY(),
@@ -3238,14 +3258,7 @@ final class ChunkTerrainPlanner {
     ) {
         UkGeoChunkGenerator.RiverShape river = column.river();
         waterY = Math.max(waterY, newBed + 1);
-        UkGeoChunkGenerator.RiverShape shaped = new UkGeoChunkGenerator.RiverShape(
-            true,
-            river.influenced(),
-            newBed,
-            waterY,
-            river.floorMaterial(),
-            river.lake()
-        );
+        UkGeoChunkGenerator.RiverShape shaped = river.withBedAndWater(newBed, waterY);
         int columnTop = Math.clamp(Math.max(column.columnTop(), waterY), minBuildY, maxBuildY);
         return new ColumnPlan(
             column.originalSurfaceY(),
@@ -3949,14 +3962,18 @@ final class ChunkTerrainPlanner {
     /**
      * @param rockFloorY per column, the lowest ground within {@link #ROCK_FLOOR_RADIUS} blocks: how far
      *     down this column's side is open to the air (a cliff face), or null to use only the shallow layer.
+     * @param riverBankDepths per column, how many blocks from the top down are a river's bank, or null if none are
      */
-    record Plan(ColumnPlan[] columns, OrePlacement[] orePlacements, int seaLevelY, int[] caveCornerSurfaceY, int[] rockFloorY, int[] turfFloorY) {
+    record Plan(
+        ColumnPlan[] columns, OrePlacement[] orePlacements, int seaLevelY, int[] caveCornerSurfaceY, int[] rockFloorY, int[] turfFloorY,
+        int[] riverBankDepths
+    ) {
         Plan(ColumnPlan[] columns, OrePlacement[] orePlacements, int seaLevelY) {
-            this(columns, orePlacements, seaLevelY, null, null, null);
+            this(columns, orePlacements, seaLevelY, null, null, null, null);
         }
 
         Plan(ColumnPlan[] columns, OrePlacement[] orePlacements, int seaLevelY, int[] caveCornerSurfaceY) {
-            this(columns, orePlacements, seaLevelY, caveCornerSurfaceY, null, null);
+            this(columns, orePlacements, seaLevelY, caveCornerSurfaceY, null, null, null);
         }
     }
 

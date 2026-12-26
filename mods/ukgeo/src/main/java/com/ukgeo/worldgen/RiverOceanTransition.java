@@ -42,6 +42,22 @@ final class RiverOceanTransition {
         return Math.min(40.0, widthSpan + nearSeaBoost);
     }
 
+    /** River level this many blocks along the water from the sea: comes down to sea level over {@link #mouthBlendSpan}. */
+    static int levelTowardSea(int waterY, int seaLevelY, double blocks) {
+        double span = mouthBlendSpan(waterY, seaLevelY, 4);
+        double u = Math.clamp((blocks - 1.5) / Math.max(1.0, span - 1.5), 0.0, 1.0);
+        return Math.round((float) (seaLevelY + (waterY - seaLevelY) * (u * u * (3.0 - 2.0 * u))));
+    }
+
+    /**
+     * Most blocks a river's water drops to be level with the tide: 3 in tidal water, and one from 8 blocks up a side stream.
+     * The banks keep their ground, at about the older level, so this is also how far they stand above the water. Water more
+     * than 3 above the sea belongs to steep side streams and rivers running downhill, which keep the rest of their slope.
+     */
+    static int maxTidalDrop(double blocks) {
+        return 1 + Math.max(0, 2 - (int) (blocks / 4.0));
+    }
+
     /** 1 at the ocean interface, 0 at/beyond {@code span}. */
     static float oceanMouthWeight(double oceanBlocks, double span) {
         if (span <= 0.0 || oceanBlocks <= 0.0) {

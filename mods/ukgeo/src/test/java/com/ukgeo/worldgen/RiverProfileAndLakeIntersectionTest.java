@@ -176,11 +176,15 @@ class RiverProfileAndLakeIntersectionTest {
 
         PlannedWorld world = new PlannedWorld(g.writeTo(temp.resolve("widths_diagonal")));
 
-        int prevDepth = 0;
+        double prevDepth = 0.0;
         for (int i = 0; i < xs.length; i++) {
-            ColumnSample center = world.sample(xs[i], 32);
-            assertTrue(center.hasWater, "Center must be wet for hw=" + hws[i]);
-            int depth = center.waterY - center.terrainY;
+            // Along the river, because any one place can be a pool or a shallow.
+            double depth = 0.0;
+            for (int z = 12; z <= 52; z++) {
+                ColumnSample center = world.sample(xs[i], z);
+                assertTrue(center.hasWater, "Center must be wet for hw=" + hws[i]);
+                depth += (center.waterY - center.terrainY) / 41.0;
+            }
             assertTrue(depth >= prevDepth,
                 "Thalweg depth should be non-decreasing with width/order: hw=" + hws[i] + " depth=" + depth + " prev=" + prevDepth);
             prevDepth = depth;
