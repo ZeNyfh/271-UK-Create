@@ -6680,7 +6680,7 @@ public final class UkGeoChunkGenerator extends ChunkGenerator {
         ChunkTerrainPlanner.Plan plan = decorationWaterPlans.remove(chunkPos.toLong());
         if (plan != null) {
             perf.decorationPlanHits.increment();
-            ChunkTerrainPlanner.enforceWaterColumns(plan, chunk);
+            ChunkTerrainPlanner.restoreWaterColumns(plan, chunk);
             long primeStartNanos = System.nanoTime();
             primeGenerationHeightmaps(chunk);
             logTiming("primeGenerationHeightmaps.preDecoration", chunk.getPos(), primeStartNanos);

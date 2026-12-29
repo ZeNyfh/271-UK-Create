@@ -566,10 +566,27 @@ final class ChunkTerrainPlanner {
 
     static void enforceWaterColumns(Plan plan, ChunkAccess chunk, WorldGenRegion region) {
         long startNanos = System.nanoTime();
+        boolean anyPlannedWater = restoreWaterColumns(plan, chunk);
+        if (isAllOpenOcean(plan)) {
+            // Open ocean has one flat water plane: fill every cave below it like vanilla aquifers, no BFS.
+            fillOpenOceanCaves(chunk, new BlockPos.MutableBlockPos(), chunk.getMinBuildHeight(), plan.seaLevelY());
+        } else if (anyPlannedWater || region != null) {
+            // No planned water and no neighbor region → flood cannot seed; skip BitSet/BFS entirely.
+            floodSurfaceConnectedCaves(plan, chunk, region);
+        }
+        logTiming("ChunkTerrainPlanner.enforceWaterColumns", chunk, startNanos);
+    }
+
+    /**
+     * Puts the planned river, lake and sea columns back, caves left alone. Decoration uses this: flooding there again,
+     * without the neighbours, refilled pools the carver flood had drained and cut them off at the chunk edge.
+     *
+     * @return whether any column has planned water
+     */
+    static boolean restoreWaterColumns(Plan plan, ChunkAccess chunk) {
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
         int minBuildY = chunk.getMinBuildHeight();
         boolean anyPlannedWater = false;
-        boolean allOpenOcean = isAllOpenOcean(plan);
         for (int localZ = 0; localZ < CHUNK_SIZE; localZ++) {
             for (int localX = 0; localX < CHUNK_SIZE; localX++) {
                 ColumnPlan column = plan.columns[localZ * CHUNK_SIZE + localX];
@@ -627,14 +644,7 @@ final class ChunkTerrainPlanner {
                 clearWaterAboveSurface(chunk, cursor, localX, localZ, waterSurfaceY);
             }
         }
-        if (allOpenOcean) {
-            // Open ocean has one flat water plane: fill every cave below it like vanilla aquifers, no BFS.
-            fillOpenOceanCaves(chunk, cursor, minBuildY, plan.seaLevelY());
-        } else if (anyPlannedWater || region != null) {
-            // No planned water and no neighbor region → flood cannot seed; skip BitSet/BFS entirely.
-            floodSurfaceConnectedCaves(plan, chunk, region);
-        }
-        logTiming("ChunkTerrainPlanner.enforceWaterColumns", chunk, startNanos);
+        return anyPlannedWater;
     }
 
     /** Sand and gravel over a cave would drop into it: the bed's lower layer, then its top, get a block that stays. */
@@ -1032,7 +1042,7 @@ final class ChunkTerrainPlanner {
             }
             ChunkAccess c = floodChunkAt(chunk, ring, BlockPos.getX(pos), BlockPos.getZ(pos));
             if (c != null) {
-                setBlock(c, cursor, BlockPos.getX(pos) & 15, y, BlockPos.getZ(pos) & 15, Blocks.AIR.defaultBlockState());
+                setFloodBlock(c, cursor, BlockPos.getX(pos) & 15, y, BlockPos.getZ(pos) & 15, Blocks.AIR.defaultBlockState());
                 removed.add(pos);
             }
         }
@@ -1046,7 +1056,7 @@ final class ChunkTerrainPlanner {
                 || isFloodWaterAt(chunk, ring, cursor, x - 1, y, z)
                 || isFloodWaterAt(chunk, ring, cursor, x, y, z + 1)
                 || isFloodWaterAt(chunk, ring, cursor, x, y, z - 1)) {
-                setBlock(floodChunkAt(chunk, ring, x, z), cursor, x & 15, y, z & 15, Blocks.STONE.defaultBlockState());
+                setFloodBlock(floodChunkAt(chunk, ring, x, z), cursor, x & 15, y, z & 15, Blocks.STONE.defaultBlockState());
             }
         }
     }
@@ -1379,6 +1389,25 @@ final class ChunkTerrainPlanner {
         }
     }
 
+    /**
+     * A flood write that may land in another chunk, which can already be saved: without marking it, its half of the
+     * pond is dropped on unload and the water ends in a wall at the chunk edge.
+     */
+    private static void setFloodBlock(ChunkAccess chunk, BlockPos.MutableBlockPos cursor, int localX, int y, int localZ, BlockState state) {
+        setBlock(chunk, cursor, localX, y, localZ, state);
+        chunk.setUnsaved(true);
+    }
+
+    /**
+     * Floods stop at these and drain. Finished chunks are never saved from here and may hold player builds; decorated ones
+     * with a structure have their half of it built dry, and water let in there ended in a wall where the next half began.
+     */
+    private static boolean isBuilt(ChunkAccess chunk) {
+        ChunkStatus status = chunk.getPersistedStatus();
+        return status.isOrAfter(ChunkStatus.FULL)
+            || status.isOrAfter(ChunkStatus.FEATURES) && chunk.hasAnyStructureReferences();
+    }
+
     /** Past the 3×3 ring: air only (placed water is the visited mark), into already-carved chunks. */
     private static void enqueueFarWorldFlood(
         WorldFloodRing ring,
@@ -1402,13 +1431,15 @@ final class ChunkTerrainPlanner {
             if (!far.getBlockState(worldCursor.set(lx, y, lz)).isAir()) {
                 return;
             }
-            if (y > far.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz)) {
-                if (sourceCave) {
+            // A cave running on past the limit is a leak like open sky: stopping there left a wall of water at the edge.
+            boolean closed = ring.isPastLimit(wx, wz) || isBuilt(far);
+            if (closed || y > far.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz)) {
+                if (closed || sourceCave) {
                     recordLeak(leakY, ring.minBuildY, ceiling, y);
                 }
                 return;
             }
-            setBlock(far, worldCursor, lx, y, lz, Blocks.WATER.defaultBlockState());
+            setFloodBlock(far, worldCursor, lx, y, lz, Blocks.WATER.defaultBlockState());
             recordPlaced(placed, wx, y, wz, ceiling);
             worldPosQueue.add(BlockPos.asLong(wx, y, wz));
             worldPosQueue.add(ceiling);
@@ -1458,13 +1489,14 @@ final class ChunkTerrainPlanner {
                 return; // solid never changes during the world walk (no leap); keep mark to skip retries
             }
             // Open-sky air is not a cave: flooding it with the origin's ceiling made chunk-square water sheets.
-            if (y > neighbor.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz)) {
-                if (sourceCave) {
+            boolean closed = isBuilt(neighbor);
+            if (closed || y > neighbor.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, lx, lz)) {
+                if (closed || sourceCave) {
                     recordLeak(leakY, minBuildY, ceiling, y);
                 }
                 return;
             }
-            setBlock(neighbor, worldCursor, lx, y, lz, Blocks.WATER.defaultBlockState());
+            setFloodBlock(neighbor, worldCursor, lx, y, lz, Blocks.WATER.defaultBlockState());
             recordPlaced(placed, wx, y, wz, ceiling);
             worldPosQueue.add(BlockPos.asLong(wx, y, wz));
             worldPosQueue.add(ceiling);
@@ -1615,6 +1647,11 @@ final class ChunkTerrainPlanner {
             return slot(wx, wz) < 0;
         }
 
+        boolean isPastLimit(int wx, int wz) {
+            return Math.abs(SectionPos.blockToSectionCoord(wx) - originChunkX) > FAR_FLOOD_RADIUS
+                || Math.abs(SectionPos.blockToSectionCoord(wz) - originChunkZ) > FAR_FLOOD_RADIUS;
+        }
+
         /**
          * Beyond the 3×3 ring: only chunks whose own carver flood already ran (status ≥ CARVERS).
          * Water reaching them now would otherwise stop at the seam (order-dependent chunk walls).
@@ -1622,8 +1659,9 @@ final class ChunkTerrainPlanner {
         private ChunkAccess farChunkAt(int wx, int wz) {
             int cx = SectionPos.blockToSectionCoord(wx);
             int cz = SectionPos.blockToSectionCoord(wz);
-            if (region == null || Math.abs(cx - originChunkX) > FAR_FLOOD_RADIUS
-                || Math.abs(cz - originChunkZ) > FAR_FLOOD_RADIUS) {
+            // One chunk more than the flood may enter, to see whether the cave goes on.
+            if (region == null || Math.abs(cx - originChunkX) > FAR_FLOOD_RADIUS + 1
+                || Math.abs(cz - originChunkZ) > FAR_FLOOD_RADIUS + 1) {
                 return null;
             }
             long key = ChunkPos.asLong(cx, cz);
